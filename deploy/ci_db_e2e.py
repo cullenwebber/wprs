@@ -6,6 +6,7 @@ import http.client
 from http.cookies import SimpleCookie
 import json
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -109,9 +110,15 @@ NONCE_SALT = "{'2'*64}"
         )
 
         print(f'[{driver}] 3. Serving WPRS on {url}...', flush=True)
+        site_root = td / 'site'
+        content = site_root / 'wp-content'
+        content.mkdir(parents=True)
+        for folder in ('themes', 'plugins'):
+            (content / folder).symlink_to(root / 'wp-content' / folder, target_is_directory=True)
+        (site_root / 'assets').symlink_to(root / 'assets', target_is_directory=True)
         log = (td / 'serve.log').open('w')
         proc = subprocess.Popen(
-            [str(binary), 'serve', '--config', str(cfg), '--root', str(root), '--listen', f'127.0.0.1:{port}', '--workers', '4'],
+            [str(binary), 'serve', '--config', str(cfg), '--root', str(site_root), '--listen', f'127.0.0.1:{port}', '--workers', '4'],
             cwd=root,
             stdout=log,
             stderr=log,
@@ -215,6 +222,51 @@ NONCE_SALT = "{'2'*64}"
                 headers={'X-WP-Nonce': nonce},
             )
             assert st == 200
+
+            st, _, media = http_req(
+                port, '/wp-json/wp/v2/media', method='POST',
+                body=(root / 'wp-content/themes/twentytwentythree/screenshot.png').read_bytes(),
+                cookie=auth_cookie,
+                headers={
+                    'Content-Type': 'image/png',
+                    'Content-Disposition': 'attachment; filename="site-icon.png"',
+                    'X-WP-Nonce': nonce,
+                },
+            )
+            assert st == 201, f'[{driver}] upload site icon failed: {st} {media[:300]}'
+            icon = json.loads(media)
+            settings_path = '/wp-admin/options-general.php'
+            for value in (icon['id'], 'false'):
+                st, _, settings = http_req(port, settings_path, cookie=auth_cookie)
+                assert st == 200, settings[:300]
+                settings_nonce = re.search(rb'name="_wpnonce" value="([^"]+)"', settings)
+                assert settings_nonce
+                st, _, response = http_req(
+                    port, '/wp-admin/options.php', method='POST',
+                    body=urlencode({
+                        'action': 'update', 'option_page': 'general',
+                        '_wpnonce': settings_nonce[1].decode(),
+                        '_wp_http_referer': settings_path,
+                        'blogname': title, 'home': url, 'siteurl': url,
+                        'admin_email': 'admin@example.test',
+                        'site_icon': value,
+                    }).encode(),
+                    cookie=auth_cookie,
+                    headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                )
+                assert st == 302, f'[{driver}] save site icon failed: {st} {response[:300]}'
+                st, _, settings = http_req(port, settings_path, cookie=auth_cookie)
+                assert st == 200, settings[:300]
+                if value == icon['id']:
+                    assert b'site-icon-preview settings has-site-icon' in settings
+                    for preview in ('app', 'browser'):
+                        assert f'id="{preview}-icon-preview" src="{icon["source_url"]}"'.encode() in settings
+                    assert b'data-state="1"' in settings
+                    assert b'remove-site-icon hidden' not in settings
+                else:
+                    assert b'site-icon-preview settings hidden' in settings
+                    assert b'id="app-icon-preview" src=""' in settings
+                    assert b'remove-site-icon hidden' in settings
             print(f'[{driver}] ALL LIVE WPRS E2E CHECKS PASSED!', flush=True)
         finally:
             proc.terminate()

@@ -658,7 +658,7 @@ fn image_editor(ctx: &mut Ctx, admin: &mut Admin, post: &Row) -> Result<String> 
 }
 
 /// get_post_meta( $id, '_wp_attachment_image_alt', true ).
-fn attachment_alt(ctx: &mut Ctx, id: i64) -> Result<Vec<u8>> {
+pub(super) fn attachment_alt(ctx: &mut Ctx, id: i64) -> Result<Vec<u8>> {
     let p = ctx.table_prefix();
     Ok(ctx
         .query_column(&format!(
