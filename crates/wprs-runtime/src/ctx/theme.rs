@@ -4,6 +4,17 @@ impl wprs_theme::ThemeContext for Ctx {
     fn theme_state(&mut self) -> &mut wprs_theme::ThemeState {
         &mut self.theme
     }
+    fn site_icon_attachment_url(
+        &mut self,
+        url: Vec<u8>,
+    ) -> Result<Vec<u8>, wprs_theme::ThemeError> {
+        if self.is_ssl() {
+            login::set_url_scheme(self, &url, Some("https"))
+                .map_err(wprs_theme::ThemeError::Unsupported)
+        } else {
+            Ok(url)
+        }
+    }
     fn navigation_fallback(&mut self) -> Result<Option<i64>, wprs_theme::ThemeError> {
         wprs_rest::navigation_fallback::get_fallback(self).map_err(|error| match error {
             wprs_rest::RestError::Unsupported(part) => wprs_theme::ThemeError::Unsupported(part),

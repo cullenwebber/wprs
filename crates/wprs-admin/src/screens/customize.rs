@@ -1857,12 +1857,9 @@ fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> 
     let mut head_buf = Vec::new();
     wprs_scripts::print_admin_styles(ctx, &mut admin.styles, &concat_settings, &mut head_buf)
         .map_err(|e| e.to_string())?;
-    // wp_site_icon(): in the customizer, serves default /favicon.ico when no site_icon option is set.
-    let site_icon_opt = option_bytes(ctx, "site_icon")?;
-    if site_icon_opt.is_empty() || site_icon_opt == b"0" {
-        head_buf
-            .extend_from_slice(b"<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"32x32\" />\n");
-    }
+    head_buf.extend(
+        wprs_theme::page::site_icon_tags_with_preview(ctx, true).map_err(|e| e.to_string())?,
+    );
     // customize_controls_print_scripts: print_head_scripts (20)
     wprs_scripts::wp_print_head_scripts(ctx, &mut admin.scripts, &concat_settings, &mut head_buf)
         .map_err(|e| e.to_string())?;

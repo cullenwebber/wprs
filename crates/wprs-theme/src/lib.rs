@@ -254,6 +254,10 @@ pub trait ThemeContext:
     + wprs_options::transients::TransientContext
 {
     fn theme_state(&mut self) -> &mut ThemeState;
+    /// Apply the request scheme to a resolved Site Icon attachment URL.
+    fn site_icon_attachment_url(&mut self, url: Vec<u8>) -> Result<Vec<u8>, ThemeError> {
+        Ok(url)
+    }
     /// `$_COOKIE` for the current request, as (name, value) pairs.
     fn request_cookies(&self) -> Vec<(Vec<u8>, Vec<u8>)>;
     /// time() for the current request (current_time() reads it).

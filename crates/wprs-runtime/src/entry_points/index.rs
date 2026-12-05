@@ -393,19 +393,9 @@ fn do_favicon(
 ) -> Result<wprs_feeds::Response, String> {
     wprs_feeds::robots::dispatch_do_favicon(ctx);
     wprs_hooks::do_action(ctx, "do_faviconico", &[]);
-    if option_text(ctx, "site_icon") != b"" && option_text(ctx, "site_icon") != b"0" {
-        return Err("Theme rendering is not implemented: site icon favicons".into());
-    }
     let fallback = login::includes_url(ctx, "images/w-logo-gray-white-bg.png")?;
-    let url = match wprs_hooks::apply_filters(
-        ctx,
-        "get_site_icon_url",
-        wprs_php::Value::String(fallback),
-        &[wprs_php::Value::Int(32), wprs_php::Value::Int(0)],
-    ) {
-        wprs_php::Value::String(url) => url,
-        _ => return Err("Theme rendering is not implemented: non-string site icon URLs".into()),
-    };
+    let url =
+        wprs_theme::page::site_icon_url_with(ctx, 32, &fallback, 0).map_err(|e| e.to_string())?;
     let charset = String::from_utf8_lossy(&option_text(ctx, "blog_charset")).into_owned();
     let mut headers = vec![(
         "Content-Type".to_string(),

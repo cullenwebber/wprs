@@ -2510,7 +2510,7 @@ pub fn site_icon_url_with<C: ThemeContext>(
             crate::attachment::image_url_for_box(ctx, id, size, size)?.unwrap_or_default()
         };
         if !attachment_url.is_empty() {
-            url = attachment_url;
+            url = ctx.site_icon_attachment_url(attachment_url)?;
         }
     }
     let filtered = apply_filters(
@@ -2524,8 +2524,17 @@ pub fn site_icon_url_with<C: ThemeContext>(
 
 /// wp_site_icon(): the icon link and meta tags.
 pub fn site_icon_tags<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeError> {
+    let preview = crate::customize_preview::is_active(ctx);
+    site_icon_tags_with_preview(ctx, preview)
+}
+
+/// Site icon tags for a page or the Customizer controls.
+pub fn site_icon_tags_with_preview<C: ThemeContext>(
+    ctx: &mut C,
+    preview: bool,
+) -> Result<Vec<u8>, ThemeError> {
     // has_site_icon(): (bool) get_site_icon_url( 512 ).
-    if site_icon_url(ctx, 512)?.is_empty() {
+    if site_icon_url(ctx, 512)?.is_empty() && !preview {
         return Ok(Vec::new());
     }
     let mut meta_tags = PhpArray::new();
@@ -2538,7 +2547,10 @@ pub fn site_icon_tags<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeErro
             "<meta name=\"msapplication-TileImage\" content=\"{}\" />",
         ),
     ] {
-        let url = site_icon_url(ctx, size)?;
+        let mut url = site_icon_url(ctx, size)?;
+        if size == 32 && preview && url.is_empty() {
+            url = b"/favicon.ico".to_vec();
+        }
         if url.is_empty() {
             continue;
         }
