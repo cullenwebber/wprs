@@ -203,6 +203,8 @@ struct ImporterState<'a> {
     comments_inserted: usize,
     notices: Vec<String>,
     html_notices: Vec<String>,
+    /// Set once a published post or page has cleared `fresh_site`.
+    fresh_site_cleared: bool,
 }
 
 /// Extract authors from a parsed [`WxrDocument`] the same way
@@ -282,6 +284,7 @@ impl<'a> ImporterState<'a> {
             comments_inserted: 0,
             notices: Vec::new(),
             html_notices: Vec::new(),
+            fresh_site_cleared: false,
         }
     }
 
@@ -1086,6 +1089,18 @@ impl<'a> ImporterState<'a> {
             if default_cat > 0 {
                 self.set_object_terms(ctx, post_id, &[default_cat], "category", false)?;
             }
+        }
+
+        // wp_transition_post_status()'s publish_post / publish_page actions run
+        // _delete_option_fresh_site() (default-filters.php). Repeat calls only
+        // rewrite the same '0', so do it once per import.
+        if !self.fresh_site_cleared
+            && post_status == b"publish"
+            && matches!(post_type, "post" | "page")
+        {
+            wprs_options::delete_option_fresh_site(ctx)
+                .map_err(|e| ImportError::Database(e.to_string()))?;
+            self.fresh_site_cleared = true;
         }
 
         // Set default GUID if empty.
