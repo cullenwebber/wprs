@@ -42,6 +42,8 @@ cargo build -p wprs --bin wprs
 python3 deploy/ci_db_e2e.py --binary target/debug/wprs --driver sqlite
 ```
 
+To run the same suite against an empty PostgreSQL or MySQL database, pass `--driver postgres --postgres-url <url>` or `--driver mysql --mysql-url mysql://user:pass@127.0.0.1:3306/db`.
+
 ## Writing Plugins and Themes
 
 See [docs/EXTENSIONS.md](docs/EXTENSIONS.md) for the `wprs-sdk` guide covering Rust plugins, classic themes, and block themes.
