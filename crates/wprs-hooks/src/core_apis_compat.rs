@@ -1438,3 +1438,35 @@ pub fn wp_ai_client_prompt(prompt: Option<&str>) -> AiPromptBuilder {
         prompt: prompt.map(ToString::to_string),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::wp_update_https_migration_required as required;
+
+    #[test]
+    fn https_migration_required_only_for_the_https_version_of_home() {
+        // The HTTPS version of the old URL: required unless the site is fresh.
+        assert_eq!(
+            required(false, "http://a.test", "https://a.test", false),
+            Some(true)
+        );
+        assert_eq!(
+            required(false, "http://a.test/", "https://a.test/", true),
+            Some(false)
+        );
+        // Any other change resets the option.
+        assert_eq!(
+            required(false, "http://a.test", "https://b.test", false),
+            None
+        );
+        assert_eq!(
+            required(false, "https://a.test", "http://a.test", false),
+            None
+        );
+        // Nothing happens while WordPress is being installed.
+        assert_eq!(
+            required(true, "http://a.test", "https://a.test", false),
+            None
+        );
+    }
+}

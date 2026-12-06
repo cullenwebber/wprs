@@ -3,7 +3,7 @@
 use super::format::{Formatter, arg_string, truthy};
 use super::{Arg, Assoc, Cli, Command, Halt, Param, unsupported};
 use std::cmp::Ordering;
-use wprs_options::OptionsWriteContext;
+use wprs_options::{OptionsContext, OptionsWriteContext};
 use wprs_php::{Key, PhpArray, Value};
 
 const AUTOLOAD: &[&str] = &["on", "off", "yes", "no"];
@@ -210,28 +210,55 @@ fn update(cli: &mut Cli, args: &[String], assoc: &Assoc) -> Result<(), Halt> {
         value = Value::String(text[..end].to_vec());
     }
     let current = wprs_options::get(&mut cli.ctx, key, None).map_err(option_error)?;
-    let old = sanitize(cli, key, current)?;
+    let old = sanitize(cli, key, current.clone())?;
     if value == old && autoload.is_none() {
         cli.success(&format!("Value passed for '{key}' option is unchanged."));
         return Ok(());
     }
     // Core's update_option_{$option} callbacks that write more than the
     // option (default-filters.php, update.php).
-    if value != old && key == "home" {
-        return Err(unsupported(
-            "wp_update_https_migration_required() for a changed home",
-        ));
-    }
     if key == "WPLANG" {
         return Err(unsupported("wp_clean_update_cache() for WPLANG"));
     }
     let autoload = autoload.map_or(Value::Null, |a| Value::String(a.into_bytes()));
-    if wprs_options::update(&mut cli.ctx, key, value, &autoload).map_err(option_error)? {
+    if wprs_options::update(&mut cli.ctx, key, value.clone(), &autoload).map_err(option_error)? {
+        if key == "home" {
+            update_https_migration_required(cli, &current, &value)?;
+        }
         cli.success(&format!("Updated '{key}' option."));
         Ok(())
     } else {
         Err(cli.error(&format!("Could not update option '{key}'.")))
     }
+}
+
+/// The 'update_option_home' action's wp_update_https_migration_required()
+/// (default-filters.php), which update_option() fires once home has changed.
+fn update_https_migration_required(cli: &mut Cli, old: &Value, new: &Value) -> Result<(), Halt> {
+    let installing = cli.ctx.option_flags().installing;
+    let fresh_site = wprs_options::get(&mut cli.ctx, "fresh_site", None)
+        .map_err(option_error)?
+        .to_bool();
+    let old = String::from_utf8_lossy(&old.to_string_bytes()).into_owned();
+    let new = String::from_utf8_lossy(&new.to_string_bytes()).into_owned();
+    match wprs_hooks::core_apis_compat::wp_update_https_migration_required(
+        installing, &old, &new, fresh_site,
+    ) {
+        Some(required) => {
+            wprs_options::update(
+                &mut cli.ctx,
+                "https_migration_required",
+                Value::Bool(required),
+                &Value::Null,
+            )
+            .map_err(option_error)?;
+        }
+        None if !installing => {
+            wprs_options::delete(&mut cli.ctx, "https_migration_required").map_err(option_error)?;
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 fn get_autoload(cli: &mut Cli, args: &[String], _: &Assoc) -> Result<(), Halt> {
