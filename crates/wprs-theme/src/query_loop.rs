@@ -936,9 +936,6 @@ pub fn paginate_links<C: ThemeContext>(
     if total < 2 {
         return Ok(None);
     }
-    if total >= 1000 {
-        return unsupported("number_format_i18n page numbers");
-    }
     let end = 1;
     let mid = match mid_size {
         Some(mid) if mid >= 0 => mid,
@@ -958,10 +955,14 @@ pub fn paginate_links<C: ThemeContext>(
         let link = apply_filters(ctx, "paginate_links", Value::String(link), &[]).to_string_bytes();
         Ok(content::esc_url(ctx, &link)?)
     };
-    let number = |n: i64| -> Vec<u8> {
+    // $args['before_page_number'] . number_format_i18n( $n ) . $args['after_page_number']
+    let number = |ctx: &mut C, n: i64| -> Vec<u8> {
+        let display =
+            wprs_formatting::numbers::number_format_i18n(ctx, &Value::Int(n), &Value::Int(0))
+                .to_string_bytes();
         [
             extra.before_page_number,
-            n.to_string().as_bytes(),
+            display.as_slice(),
             extra.after_page_number,
         ]
         .concat()
@@ -987,7 +988,7 @@ pub fn paginate_links<C: ThemeContext>(
             links.push(
                 [
                     b"<span aria-current=\"page\" class=\"page-numbers current\">".as_slice(),
-                    &number(n),
+                    &number(ctx, n),
                     b"</span>",
                 ]
                 .concat(),
@@ -998,12 +999,13 @@ pub fn paginate_links<C: ThemeContext>(
             || n > total - end
         {
             let href = page_link(ctx, n, n == 1)?;
+            let display = number(ctx, n);
             links.push(
                 [
                     b"<a class=\"page-numbers\" href=\"".as_slice(),
                     &href,
                     b"\">",
-                    &number(n),
+                    &display,
                     b"</a>",
                 ]
                 .concat(),
