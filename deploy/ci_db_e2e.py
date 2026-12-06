@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live WPRS end-to-end smoke test for SQLite and PostgreSQL backends."""
+"""Live WPRS end-to-end smoke test for SQLite, PostgreSQL and MySQL backends."""
 
 import argparse
 import http.client
@@ -37,7 +37,7 @@ def http_req(port, path, method='GET', body=b'', cookie='', headers=None):
     return resp.status, raw_hdrs, data
 
 
-def run_suite(root: Path, binary: Path, driver: str, postgres_url: str = ''):
+def run_suite(root: Path, binary: Path, driver: str, postgres_url: str = '', mysql_url: str = ''):
     td = Path(tempfile.mkdtemp(prefix=f'wprs-{driver}-e2e-'))
     try:
         port = free_port()
@@ -49,6 +49,9 @@ def run_suite(root: Path, binary: Path, driver: str, postgres_url: str = ''):
         elif driver == 'postgres':
             db_block = f'[database]\ndriver = "postgres"\nurl = "{postgres_url}"\nprefix = "wp_"\n'
             title = 'Postgres WPRS'
+        elif driver == 'mysql':
+            db_block = f'[database]\ndriver = "mysql"\nurl = "{mysql_url}"\nprefix = "wp_"\n'
+            title = 'MySQL WPRS'
         else:
             raise ValueError(f'Unsupported driver: {driver}')
 
@@ -316,11 +319,12 @@ NONCE_SALT = "{'2'*64}"
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', required=True)
-    parser.add_argument('--driver', choices=['sqlite', 'postgres'], required=True)
+    parser.add_argument('--driver', choices=['sqlite', 'postgres', 'mysql'], required=True)
     parser.add_argument('--postgres-url', default='')
+    parser.add_argument('--mysql-url', default='')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    run_suite(root, Path(args.binary).resolve(), args.driver, args.postgres_url)
+    run_suite(root, Path(args.binary).resolve(), args.driver, args.postgres_url, args.mysql_url)
 
 
 if __name__ == '__main__':

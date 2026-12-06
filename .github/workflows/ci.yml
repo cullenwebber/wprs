@@ -43,7 +43,7 @@ jobs:
         run: cargo test --workspace --locked
 
   db-e2e:
-    name: Live SQLite & PostgreSQL 17 E2E
+    name: Live SQLite, PostgreSQL 17 & MySQL 8.0 E2E
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -59,6 +59,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: wprs_ci_root_password
+          MYSQL_USER: wprs
+          MYSQL_PASSWORD: wprs_ci_password
+          MYSQL_DATABASE: wprs_live
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pwprs_ci_root_password"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
 
@@ -87,3 +101,6 @@ jobs:
 
       - name: Run full live WPRS E2E on PostgreSQL 17
         run: python3 deploy/ci_db_e2e.py --binary target/debug/wprs --driver postgres --postgres-url "postgresql://wprs:wprs_ci_password@127.0.0.1:5432/wprs_live?sslmode=disable"
+
+      - name: Run full live WPRS E2E on MySQL 8.0
+        run: python3 deploy/ci_db_e2e.py --binary target/debug/wprs --driver mysql --mysql-url "mysql://wprs:wprs_ci_password@127.0.0.1:3306/wprs_live"
