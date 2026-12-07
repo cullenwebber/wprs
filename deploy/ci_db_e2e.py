@@ -111,6 +111,12 @@ NONCE_SALT = "{'2'*64}"
             [str(binary), 'wp', '--config', str(cfg), 'rewrite', 'flush'],
             cwd=root, check=True, capture_output=True, text=True, timeout=30,
         )
+        # One post per feed page, so the posts feed has a page 2 once a second
+        # post exists.
+        subprocess.run(
+            [str(binary), 'wp', '--config', str(cfg), 'option', 'update', 'posts_per_rss', '1'],
+            cwd=root, check=True, capture_output=True, text=True, timeout=30,
+        )
 
         print(f'[{driver}] 3. Serving WPRS on {url}...', flush=True)
         site_root = td / 'site'
@@ -255,6 +261,16 @@ NONCE_SALT = "{'2'*64}"
                 headers={'Content-Type': 'application/json', 'X-WP-Nonce': nonce},
             )
             assert st == 200 and f'Updated on {driver}'.encode() in updated
+
+            # Page 2 of the posts feed (two posts, posts_per_rss = 1). RDF,
+            # because RSS2 and Atom don't render site icons yet and this site
+            # has one.
+            st, headers, feed_page2 = http_req(port, '/?feed=rdf&paged=2')
+            if st == 301:
+                location = urlsplit({k.lower(): v for k, v in headers}['location'])
+                st, _, feed_page2 = http_req(port, location.path + (f'?{location.query}' if location.query else ''))
+            assert st == 200, f'[{driver}] paged feed: got {st}\n{feed_page2[:300]}'
+            assert f'<title>Page 2 &#8211; {title}</title>'.encode() in feed_page2, feed_page2[:400]
 
             st, _, _ = http_req(
                 port, f'/wp-json/wp/v2/posts/{new_id}?force=true', method='DELETE',
