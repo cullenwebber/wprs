@@ -2566,7 +2566,7 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
     }
     let mut confirm_admin_redirect: Option<Vec<u8>> = None;
     if action == "confirm_admin_email" {
-        let (user_id, _) = resolve_current_user(ctx)?;
+        let (user_id, token) = resolve_current_user(ctx)?;
         ctx.current_user = user_id;
         let admin = admin_url(ctx, "", "admin")?;
         let requested = match get.get(&key("redirect_to")) {
@@ -2592,7 +2592,22 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
         if !can_manage {
             return redirect(ctx, headers, target, 302).map(Some);
         }
-        if get.get(&key("remind_me_later")).is_some() {
+        // wp_verify_nonce() of each branch: a failure goes to the login URL.
+        let verified = |ctx: &mut Ctx, nonce: Option<&Value>, action: &str| -> Result<bool> {
+            let Some(Value::String(nonce)) = nonce else {
+                return Ok(false);
+            };
+            Ok(
+                wprs_auth::cookie::wp_verify_nonce(ctx, nonce, &s(action), user_id, &token)
+                    .map_err(|e| e.to_string())?
+                    .is_some(),
+            )
+        };
+        if let Some(nonce) = get.get(&key("remind_me_later")) {
+            if !verified(ctx, Some(nonce), "remind_me_later")? {
+                let login = wp_login_url(ctx)?;
+                return redirect(ctx, headers, login, 302).map(Some);
+            }
             let now = wprs_auth::cookie::AuthContext::now(ctx);
             let lifespan = now.saturating_add(3 * 86400);
             let _ = wprs_options::update(
@@ -2604,6 +2619,10 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
             return redirect(ctx, headers, target, 302).map(Some);
         }
         if ctx.method == "POST" {
+            if !verified(ctx, post.get(&key("_wpnonce")), "confirm_admin_email")? {
+                let login = wp_login_url(ctx)?;
+                return redirect(ctx, headers, login, 302).map(Some);
+            }
             let interval = apply_filters(
                 ctx,
                 "admin_email_check_interval",
