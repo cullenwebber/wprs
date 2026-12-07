@@ -589,7 +589,12 @@ impl<C: ThemeContext> Processor<'_, C> {
                     (J::Bool(b), None) => AttributeValue::Bool(*b),
                     _ => return unsupported("data-wp-bind value"),
                 };
-                p.set_attribute(suffix.as_bytes(), value);
+                // WP_HTML_Tag_Processor::set_attribute: URI attributes go
+                // through esc_url().
+                wprs_formatting::html_api::set_attribute(self.ctx, p, suffix.as_bytes(), value)
+                    .map_err(|error| {
+                        ThemeError::Unsupported(format!("HTML attribute escaping: {error:?}"))
+                    })?;
             } else {
                 p.remove_attribute(suffix.as_bytes());
             }
