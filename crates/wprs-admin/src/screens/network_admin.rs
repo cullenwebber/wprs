@@ -285,6 +285,25 @@ fn render_network_page(
     })
 }
 
+fn can(ctx: &mut Ctx, cap: &str) -> Result<bool> {
+    wprs_auth::capabilities::current_user_can(ctx, cap.as_bytes(), &[]).map_err(|e| e.to_string())
+}
+
+/// The capability core checks at the top of a network screen that
+/// wp-admin/network/menu.php does not list, so the menu gate lets it through:
+/// the site-*.php tabs (`manage_sites`), the settings form target and the
+/// network setup screen.
+fn unlisted_screen_capability(base: &str) -> Option<&'static str> {
+    match base {
+        "site-info.php" | "site-users.php" | "site-themes.php" | "site-settings.php" => {
+            Some("manage_sites")
+        }
+        "edit.php" => Some("manage_network_options"),
+        "setup.php" => Some("setup_network"),
+        _ => None,
+    }
+}
+
 /// Dispatch all `/wp-admin/network/*.php` screens when `ctx.is_multisite` is true.
 pub(crate) fn serve_network_screen(
     ctx: &mut Ctx,
@@ -296,6 +315,11 @@ pub(crate) fn serve_network_screen(
         Err(denied) => return Ok(denied),
     };
     let base = pagenow.strip_prefix("network/").unwrap_or(pagenow);
+    if let Some(cap) = unlisted_screen_capability(base)
+        && !can(ctx, cap)?
+    {
+        return super::screens::access_denied(ctx);
+    }
     match base {
         "index.php" | "admin.php" => network_dashboard(ctx, &admin, query),
         "sites.php" => network_sites(ctx, &admin, query),
@@ -1589,6 +1613,20 @@ fn network_user_edit(
             .parse::<i64>()
             .unwrap_or(ctx.current_user as i64)
     };
+    // map_meta_cap( 'edit_user' ) on multisite: users edit themselves, anyone
+    // else needs manage_network_users. The Super Admin row is for other users
+    // and needs manage_network_options (user-edit.php).
+    let is_self = user_id == ctx.current_user as i64;
+    if !is_self && !can(ctx, "manage_network_users")? {
+        return super::screens::die(
+            ctx,
+            admin,
+            "Sorry, you are not allowed to edit this user.",
+            None,
+            403,
+        );
+    }
+    let can_set_super = !own_profile && !is_self && can(ctx, "manage_network_options")?;
     let base = ctx.base_prefix();
     let rows = ctx
         .query_rows(&format!(
@@ -1624,7 +1662,7 @@ fn network_user_edit(
             .map_err(|e| e.to_string())?;
         }
         // Toggle Super Admin status (`grant_super_admin` / `revoke_super_admin`).
-        if !own_profile {
+        if can_set_super {
             let want_super =
                 param(&post, "super_admin") == "on" || param(&post, "super_admin") == "1";
             if want_super {
@@ -1658,7 +1696,7 @@ fn network_user_edit(
     } else {
         ""
     };
-    let super_row = if own_profile {
+    let super_row = if !can_set_super {
         String::new()
     } else {
         format!(
