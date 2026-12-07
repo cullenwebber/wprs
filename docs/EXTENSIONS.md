@@ -17,7 +17,9 @@ Static web assets inside any `wp-content/themes/<slug>/` or `wp-content/plugins/
 
 ## Block Themes (Zero Rust)
 
-Block themes use `theme.json`, HTML `templates/`, `parts/`, `patterns/`, and `style.css`. Drop the theme directory directly into `wp-content/themes/<slug>/` and activate it in **Appearance → Themes** or via `wprs wp theme activate <slug>`.
+Block themes use `theme.json`, HTML `templates/`, `parts/`, `patterns/`, and `style.css`. `wprs` compiles the bundled block themes (`twentytwentyfive`, `twentytwentyfour`, `twentytwentythree`) into the binary; activate one in **Appearance → Themes** or via `wprs wp theme activate <slug>`.
+
+Other block themes and child themes are not loaded yet: a theme directory copied into `wp-content/themes/` does not appear in the themes list, `wprs wp theme activate <slug>` reports that it could not be found, and if it is made active through the `stylesheet` and `template` options, front-end requests return 501 "Feature Not Yet Supported". Loading block themes from disk is tracked in [#8](https://github.com/cullenwebber/wprs/issues/8).
 
 ## Classic Themes
 

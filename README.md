@@ -105,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/cullenwebber/wprs/main/deploy/insta
 ## Trade-offs
 
 - **No PHP runtime**: existing PHP plugins and PHP-based classic themes do not execute. Plugins and classic themes are written as compiled Rust crates using `wprs-sdk`.
-- **Block themes work directly**: standard block themes (`theme.json` + HTML templates/parts) load without writing Rust.
+- **Bundled block themes only**: Twenty Twenty-Five, Twenty Twenty-Four and Twenty Twenty-Three are compiled into the binary and need no Rust. Other block themes and child themes are not loaded yet ([#8](https://github.com/cullenwebber/wprs/issues/8)).
 - **Standalone server binary**: `wprs` runs as a persistent HTTP server (VPS, Docker, Cloudflare Containers, Vercel Container Runtime), not on PHP-only shared hosting.
 
 ## Configuration
