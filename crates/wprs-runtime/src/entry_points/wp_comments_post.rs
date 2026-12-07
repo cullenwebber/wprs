@@ -494,20 +494,9 @@ fn post_password_required_for_comment(ctx: &mut Ctx, post: &Row) -> Result<bool>
         .cookies
         .iter()
         .find(|(n, _)| *n == cookie_name.as_bytes())
+        && wprs_auth::pluggable::check_post_password_cookie(&post_password, cookie_val)
     {
-        let valid = if wprs_auth::pluggable::check_password(&post_password, cookie_val) {
-            true
-        } else if let Ok(hash_str) = std::str::from_utf8(cookie_val)
-            && (hash_str.starts_with("$P$") || hash_str.starts_with("$H$"))
-        {
-            wprs_auth::class_phpass::PasswordHash::new(8, true)
-                .check_password(&post_password, hash_str)
-        } else {
-            false
-        };
-        if valid {
-            return Ok(false);
-        }
+        return Ok(false);
     }
     Ok(wprs_feeds::content::post_password_required(ctx, post))
 }
