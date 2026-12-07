@@ -3,9 +3,9 @@
 
 use crate::model::{FieldDef, FieldType};
 use crate::storage::{
-    WprsCfContext, find_field_def, format_field_for_display, get_field, get_rest_fields,
-    json_to_scalar_string, resolve_field_def_by_path, safe_esc_html, safe_esc_url, safe_kses_post,
-    update_field,
+    OPTIONS_POST_ID, WprsCfContext, find_field_def, format_field_for_display, get_field,
+    get_rest_fields, json_to_scalar_string, resolve_field_def_by_path, safe_esc_html, safe_esc_url,
+    safe_kses_post, update_field,
 };
 use serde_json::{Map, Value as JsonValue};
 use std::sync::Arc;
@@ -34,6 +34,21 @@ pub fn register_block_bindings<C: WprsCfContext + 'static>(cx: &mut C) {
     }
 }
 
+/// Whether content may show `root` of `post_id`. Shortcodes and block bindings
+/// are written by anyone who can edit a post, so they reach registered fields
+/// only (never raw postmeta such as `_edit_lock`), and only on the post being
+/// rendered, a published post, or the options page.
+fn content_may_read<C: WprsCfContext>(cx: &mut C, root: &str, post_id: i64) -> bool {
+    if find_field_def(cx, root, post_id).is_none() {
+        return false;
+    }
+    post_id == OPTIONS_POST_ID
+        || cx.cf_current_post_id() == Some(post_id)
+        || cx
+            .cf_post_summary(post_id)
+            .is_some_and(|post| post.status == "publish")
+}
+
 /// Resolve a Block Binding value for `wprs-cf/field` / `acf/field`.
 ///
 /// Supports `args.key` (including dot-paths such as `hero.title` or `hero.image`)
@@ -58,6 +73,9 @@ pub fn resolve_block_binding<C: WprsCfContext>(
         .or_else(|| cx.cf_current_post_id())?;
 
     let parts: Vec<&str> = trimmed.split('.').collect();
+    if !content_may_read(cx, parts[0], post_id) {
+        return None;
+    }
     let root_def = find_field_def(cx, parts[0], post_id);
     let leaf_def = root_def.as_ref().and_then(|root| {
         if parts.len() == 1 {
@@ -187,10 +205,13 @@ pub fn render_shortcode<C: WprsCfContext>(cx: &mut C, atts: &PhpArray) -> String
     let Some(post_id) = php_int(atts, "post_id").or_else(|| cx.cf_current_post_id()) else {
         return String::new();
     };
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if !content_may_read(cx, parts[0], post_id) {
+        return String::new();
+    }
     let Some(value) = get_field(cx, trimmed, post_id) else {
         return String::new();
     };
-    let parts: Vec<&str> = trimmed.split('.').collect();
     let leaf_def: Option<FieldDef> = find_field_def(cx, parts[0], post_id).and_then(|root| {
         if parts.len() == 1 {
             Some(root)
@@ -241,6 +262,11 @@ pub fn update_rest_fields<C: WprsCfContext>(
         return Err("Custom fields payload must be a JSON object.".into());
     };
     for (field_name, value) in &obj {
+        // Registered fields only: update_field() falls back to raw postmeta
+        // for other names, which would let the payload set any meta key.
+        if find_field_def(cx, field_name.trim(), post_id).is_none() {
+            return Err(format!("Unknown custom field: {field_name}"));
+        }
         update_field(cx, field_name, value, post_id)?;
     }
     Ok(())
