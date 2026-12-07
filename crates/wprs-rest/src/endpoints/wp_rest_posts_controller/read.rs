@@ -2051,6 +2051,9 @@ pub(crate) fn validators<C: RestContext>() -> Vec<crate::handlers::Validator<C>>
         Validator::new("/wp/v2/navigation", READABLE, |ctx, v| {
             status_validator(ctx, &WP_NAVIGATION, v)
         }),
+        Validator::new("/wp/v2/blocks", READABLE, |ctx, v| {
+            status_validator(ctx, &WP_BLOCK, v)
+        }),
     ]
 }
 
