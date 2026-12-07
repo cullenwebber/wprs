@@ -228,9 +228,17 @@ pub(crate) fn authenticate_basic_request<C: RestContext>(
     if !wprs_options::get(ctx, OPTION_KEY_IN_USE, None)?.to_bool() {
         return Ok(BasicAuthOutcome::None);
     }
+    if ctx.auth_check_lockout(&username, "app_password").is_some() {
+        return Ok(BasicAuthOutcome::Failed(RestErrorResponse {
+            code: "too_many_retries",
+            message: "Too many failed login attempts. Please try again later.",
+            status: 429,
+        }));
+    }
     // Check user lookup and per-user availability before password verification.
     let user_id = rest_lookup_user(ctx, &username).map_err(|_| RestError::Database)?;
     let Some(user_id) = user_id else {
+        ctx.auth_record_failure(&username, "app_password");
         let looks_like_email = username.contains('@') && username.contains('.');
         return Ok(BasicAuthOutcome::Failed(if looks_like_email {
             RestErrorResponse {
@@ -264,6 +272,7 @@ pub(crate) fn authenticate_basic_request<C: RestContext>(
     };
     match result {
         Ok(Some((uid, item))) => {
+            ctx.auth_clear_failures();
             let uuid = field_str(&item, "uuid");
             ctx.theme_state()
                 .features
@@ -285,7 +294,10 @@ pub(crate) fn authenticate_basic_request<C: RestContext>(
             })
         }
         Ok(None) => Ok(BasicAuthOutcome::None),
-        Err(err) => Ok(BasicAuthOutcome::Failed(app_error_to_rest(err))),
+        Err(err) => {
+            ctx.auth_record_failure(&username, "app_password");
+            Ok(BasicAuthOutcome::Failed(app_error_to_rest(err)))
+        }
     }
 }
 

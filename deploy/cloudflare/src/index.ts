@@ -114,6 +114,10 @@ const EDGE_CACHE_REV = "wprs3";
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    // Keep internal health metadata private (matches deploy/nginx.conf and deploy/Caddyfile).
+    if (url.pathname === "/__wprs/health") {
+      return new Response("Not Found", { status: 404 });
+    }
     const cache = caches.default;
     const isStatic =
       (request.method === "GET" || request.method === "HEAD") &&

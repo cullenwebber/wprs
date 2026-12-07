@@ -109,6 +109,10 @@ pub struct ServerConfig {
     /// connections from a loopback or private address.
     #[serde(default)]
     pub client_ip_header: Option<String>,
+    /// Maximum concurrent TCP connections accepted by the HTTP server.
+    /// Defaults to `1024`; set to `0` to disable the cap.
+    #[serde(default = "default_max_connections")]
+    pub max_connections: usize,
 }
 
 fn default_max_body_bytes() -> usize {
@@ -123,6 +127,10 @@ fn default_compression() -> bool {
     true
 }
 
+fn default_max_connections() -> usize {
+    1024
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -131,6 +139,7 @@ impl Default for ServerConfig {
             compression: default_compression(),
             bundle_admin_scripts: false,
             client_ip_header: None,
+            max_connections: default_max_connections(),
         }
     }
 }
