@@ -2253,9 +2253,18 @@ pub(crate) fn serve_my_sites(ctx: &mut Ctx, _query: &str) -> Result<Response> {
 
 /// `wp-admin/network.php` when `ctx.is_multisite` or `WP_ALLOW_MULTISITE` is enabled.
 pub(crate) fn serve_network_setup_entry(ctx: &mut Ctx, query: &str) -> Result<Response> {
-    let admin = match super::screens::bootstrap(ctx, "network.php", query)? {
+    let mut admin = match super::screens::bootstrap(ctx, "network.php", query)? {
         Ok(admin) => admin,
         Err(denied) => return Ok(denied),
     };
+    if !admin.can(ctx, "setup_network")? {
+        return super::screens::die(
+            ctx,
+            &admin,
+            "Sorry, you are not allowed to manage options for this site.",
+            None,
+            500,
+        );
+    }
     network_setup(ctx, &admin, query)
 }
