@@ -216,7 +216,7 @@ fn percent_decode(input: &str) -> String {
 fn connect_pg_client(cfg: &PgConfig, ssl_mode: PgSslMode) -> Result<Arc<Client>, DbError> {
     let cfg = cfg.clone();
     run_pg(async move {
-        match ssl_mode {
+        let client: Result<Arc<Client>, DbError> = match ssl_mode {
             PgSslMode::Disable => {
                 let (client, conn) = cfg.connect(NoTls).await.map_err(|_| DbError::Connection)?;
                 tokio::spawn(async move {
@@ -251,7 +251,17 @@ fn connect_pg_client(cfg: &PgConfig, ssl_mode: PgSslMode) -> Result<Arc<Client>,
                     }
                 }
             }
-        }
+        };
+        let client = client?;
+        // Translated statements quote literals as '...' with only '' doubled
+        // and backslashes left as data, which is only correct with standard
+        // conforming strings. That is the server default, but a database or
+        // role can turn it off.
+        client
+            .batch_execute("SET standard_conforming_strings = on")
+            .await
+            .map_err(|_| DbError::Connection)?;
+        Ok(client)
     })
 }
 

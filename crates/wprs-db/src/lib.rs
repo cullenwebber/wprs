@@ -1574,7 +1574,7 @@ impl Database {
                             .mysql_query_first("SELECT @@SESSION.sql_mode")
                             .map_err(|_| DbError::Query("Could not read database SQL modes"))?
                             .unwrap_or_default();
-                        let computed = compatible_sql_modes(&raw).join(",");
+                        let computed = session::session_sql_modes(&raw);
                         let _ = self.cached_sql_mode.set(computed.clone());
                         computed
                     };
