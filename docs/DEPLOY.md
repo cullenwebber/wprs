@@ -446,6 +446,7 @@ wprs new plugin my-plugin
   max_body_bytes = 16777216
   request_timeout_secs = 120
   compression = true
+  client_ip_header = "x-real-ip"   # the header your reverse proxy sets; "cf-connecting-ip" behind Cloudflare
   ```
 - Configure `[mail]` with `transport = "smtp"` (with `tls = "starttls"` on port 587 or `tls = "tls"` on port 465) so password-reset and admin notification emails deliver reliably.
 

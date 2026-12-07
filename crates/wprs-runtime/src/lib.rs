@@ -1417,12 +1417,15 @@ async fn entry_point(boot: &Arc<Boot>, request: Request) -> impl IntoResponse {
     };
     let path = raw_path.to_string();
     let query = raw_query.to_string();
-    let request_ip = extract_client_ip(headers).or_else(|| {
-        request
-            .extensions()
-            .get::<axum::extract::ConnectInfo<SocketAddr>>()
-            .map(|peer| peer.0.ip().to_string())
-    });
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip());
+    let request_ip = client_ip(
+        headers,
+        peer,
+        boot.server_limits.client_ip_header.as_deref(),
+    );
     let user_agent = user_agent_ref.map(<[u8]>::to_vec);
     let http_referer = headers
         .get(axum::http::header::REFERER)
@@ -2049,17 +2052,56 @@ async fn front_entry(
     }
 }
 
-/// Extract the real client IP behind reverse proxies (Cloudflare, Vercel, Caddy/Nginx).
-fn extract_client_ip(headers: &axum::http::HeaderMap) -> Option<String> {
-    for name in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
-        if let Some(val) = headers.get(name).and_then(|v| v.to_str().ok()) {
-            let candidate = val.split(',').next().unwrap_or("").trim();
-            if candidate.parse::<std::net::IpAddr>().is_ok() {
-                return Some(candidate.to_owned());
-            }
+/// The client address: the socket peer, or the address a reverse proxy
+/// (Cloudflare, Vercel, Caddy/Nginx) forwarded.
+///
+/// Forwarding headers are client-controlled unless a proxy overwrites them, so
+/// they are read only where a proxy is known to be in front: `trusted_header`
+/// (`[server] client_ip_header`) names the one header that proxy sets, and
+/// without it the usual headers are accepted only from a loopback or private
+/// peer, never from a client connected directly.
+fn client_ip(
+    headers: &axum::http::HeaderMap,
+    peer: Option<std::net::IpAddr>,
+    trusted_header: Option<&str>,
+) -> Option<String> {
+    let header_ip = |name: &str, last: bool| {
+        let value = headers.get(name)?.to_str().ok()?;
+        let mut hops = value.split(',');
+        let candidate = if last { hops.next_back() } else { hops.next() }?.trim();
+        candidate
+            .parse::<std::net::IpAddr>()
+            .is_ok()
+            .then(|| candidate.to_owned())
+    };
+    let forwarded = match trusted_header {
+        // A proxy appends the address it saw, so its entry is the last one.
+        Some(name) => header_ip(&name.to_ascii_lowercase(), true),
+        None if peer.is_none_or(is_proxy_peer) => {
+            ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"]
+                .into_iter()
+                .find_map(|name| header_ip(name, false))
         }
+        None => None,
+    };
+    forwarded.or_else(|| peer.map(|ip| ip.to_string()))
+}
+
+/// Whether a connection comes from an address only a local or platform proxy
+/// can have: loopback, private, link-local, carrier-grade NAT or unique local.
+fn is_proxy_peer(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
+        }
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_proxy_peer(std::net::IpAddr::V4(v4)),
+            None => v6.is_loopback() || v6.segments()[0] & 0xfe00 == 0xfc00,
+        },
     }
-    None
 }
 
 /// Extensions (compiled plugins, classic themes, CLI/XML-RPC dispatchers, and
@@ -3689,7 +3731,57 @@ fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use super::ENTRY_POINTS;
+    use super::{ENTRY_POINTS, client_ip};
+
+    #[test]
+    fn client_ip_reads_forwarding_headers_only_behind_a_proxy() {
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            let mut map = axum::http::HeaderMap::new();
+            for (name, value) in pairs {
+                map.insert(*name, value.parse().unwrap());
+            }
+            map
+        };
+        let ip = |s: &str| Some(s.parse::<std::net::IpAddr>().unwrap());
+        let spoofed = headers(&[
+            ("cf-connecting-ip", "9.9.9.9"),
+            ("x-real-ip", "203.0.113.7"),
+            ("x-forwarded-for", "9.9.9.9, 203.0.113.7"),
+        ]);
+        // A client connected directly cannot name its own address.
+        assert_eq!(
+            client_ip(&spoofed, ip("198.51.100.4"), None).as_deref(),
+            Some("198.51.100.4")
+        );
+        // Behind a local proxy with no header configured: the previous order.
+        assert_eq!(
+            client_ip(&spoofed, ip("127.0.0.1"), None).as_deref(),
+            Some("9.9.9.9")
+        );
+        assert_eq!(
+            client_ip(&headers(&[]), ip("10.0.0.2"), None).as_deref(),
+            Some("10.0.0.2")
+        );
+        // With the proxy's header configured, only that header counts, and for
+        // a list the entry the proxy appended.
+        assert_eq!(
+            client_ip(&spoofed, ip("127.0.0.1"), Some("X-Real-IP")).as_deref(),
+            Some("203.0.113.7")
+        );
+        assert_eq!(
+            client_ip(&spoofed, ip("127.0.0.1"), Some("x-forwarded-for")).as_deref(),
+            Some("203.0.113.7")
+        );
+        assert_eq!(
+            client_ip(
+                &headers(&[("cf-connecting-ip", "9.9.9.9")]),
+                ip("127.0.0.1"),
+                Some("x-real-ip")
+            )
+            .as_deref(),
+            Some("127.0.0.1")
+        );
+    }
 
     /// dispatch() takes the first entry whose path matches, so a second entry
     /// for the same path would never answer.
