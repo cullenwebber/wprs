@@ -225,6 +225,8 @@ pub struct ListTable {
     excerpt_mode: bool,
     /// set_pagination_args()'s or bulk-action redirect.
     pub redirect: Option<Vec<u8>>,
+    /// Immediate response (e.g. wp_nonce_ays() on invalid bulk-action nonce).
+    pub response: Option<crate::Response>,
 }
 
 impl ListTable {
@@ -251,6 +253,34 @@ impl ListTable {
             request_author: None,
             excerpt_mode: false,
             redirect: Some(location),
+            response: None,
+        }
+    }
+
+    fn response_only(post_type: String, response: crate::Response) -> Self {
+        Self {
+            post_type,
+            hierarchical: false,
+            hierarchical_display: false,
+            posts: Vec::new(),
+            first_post: None,
+            has_items: false,
+            total_items: 0,
+            total_pages: 0,
+            pagenum: 1,
+            per_page: 20,
+            user_posts_count: 0,
+            sticky_posts_count: 0,
+            sticky: Vec::new(),
+            is_trash: false,
+            args: Args::default(),
+            cat: Value::Null,
+            search: Vec::new(),
+            selected_author: 0,
+            request_author: None,
+            excerpt_mode: false,
+            redirect: None,
+            response: Some(response),
         }
     }
 }
@@ -402,7 +432,11 @@ pub fn prepare(
                 .filter(|&id| id > 0),
         );
     }
-    if current_action.is_some() && selected_ids.is_empty() && args.empty("delete_all") {
+    if current_action.is_some()
+        && selected_ids.is_empty()
+        && args.empty("delete_all")
+        && args.empty("delete_all2")
+    {
         let base = if ctx.request_uri.is_empty() {
             if post_type == "post" {
                 crate::login::admin_url(ctx, "edit.php", "admin")?
@@ -429,6 +463,136 @@ pub fn prepare(
             ],
             &base,
         )?;
+        return Ok(Ok(ListTable::redirect_only(post_type, location)));
+    }
+    let delete_all = !args.empty("delete_all") || !args.empty("delete_all2");
+    if delete_all
+        || matches!(
+            current_action.as_deref(),
+            Some(b"trash" | b"untrash" | b"delete")
+        )
+    {
+        require_unhooked(ctx, "check_admin_referer")?;
+        let wpnonce = args.get("_wpnonce").unwrap_or_default();
+        if !super::media_ajax::verify_nonce(ctx, &wpnonce, "bulk-posts")? {
+            let referer = super::edit_form_blocks::wp_get_referer(ctx)?;
+            let response =
+                super::options::nonce_ays(ctx, admin, referer.as_deref().map(str::as_bytes))?;
+            return Ok(Ok(ListTable::response_only(post_type, response)));
+        }
+        let mut sendback = match super::edit_form_blocks::wp_get_referer(ctx)? {
+            Some(referer) if !referer.contains("post.php") => referer.into_bytes(),
+            _ => {
+                if post_type == "post" {
+                    crate::login::admin_url(ctx, "edit.php", "admin")?
+                } else {
+                    crate::login::admin_url(
+                        ctx,
+                        &format!("edit.php?post_type={post_type}"),
+                        "admin",
+                    )?
+                }
+            }
+        };
+        sendback = super::terms::remove_args(
+            ctx,
+            &[
+                "_wp_http_referer",
+                "_wpnonce",
+                "action",
+                "action2",
+                "bulk_action",
+                "trashed",
+                "untrashed",
+                "deleted",
+                "locked",
+                "ids",
+                "doaction",
+                "delete_all",
+                "delete_all2",
+            ],
+            &sendback,
+        )?;
+        if args.is("post_status", "trash") && !delete_all {
+            sendback =
+                crate::login::add_query_arg(ctx, &[("post_status", text(b"trash"))], &sendback)?;
+        }
+        let action_ids = if delete_all {
+            let p = ctx.table_prefix();
+            let esc_pt = lossy(&wprs_db::esc_sql(post_type.as_bytes()));
+            ctx.query_column(&format!(
+                "SELECT ID FROM {p}posts WHERE post_type = '{esc_pt}' AND post_status = 'trash'"
+            ))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|id| int(&id))
+            .filter(|&id| id > 0)
+            .collect::<Vec<_>>()
+        } else {
+            selected_ids
+        };
+        let mut query_args: Vec<(&str, Value)> = Vec::new();
+        if delete_all || current_action.as_deref() == Some(b"delete") {
+            let mut deleted: i64 = 0;
+            for id in action_ids {
+                if !can(ctx, "delete_post", &[Value::Int(id)])? {
+                    return Ok(Err("Sorry, you are not allowed to delete this item.".into()));
+                }
+                if wprs_rest::wp_delete_post(ctx, id, true).map_err(|e| e.to_string())? {
+                    deleted += 1;
+                }
+            }
+            query_args.push(("deleted", Value::Int(deleted)));
+        } else if current_action.as_deref() == Some(b"trash") {
+            let mut trashed: i64 = 0;
+            let mut locked: i64 = 0;
+            let mut trashed_ids = Vec::new();
+            for id in action_ids {
+                if !can(ctx, "delete_post", &[Value::Int(id)])? {
+                    return Ok(Err(
+                        "Sorry, you are not allowed to move this item to the Trash.".into(),
+                    ));
+                }
+                if check_post_lock(ctx, id, admin.user_id)?.is_some() {
+                    locked += 1;
+                    continue;
+                }
+                if wprs_rest::wp_trash_post(ctx, id).map_err(|e| e.to_string())? {
+                    trashed += 1;
+                    trashed_ids.push(id.to_string());
+                }
+            }
+            if trashed > 0 {
+                query_args.push(("trashed", Value::Int(trashed)));
+                query_args.push(("ids", text(trashed_ids.join(",").as_bytes())));
+            }
+            if locked > 0 {
+                query_args.push(("locked", Value::Int(locked)));
+            }
+        } else if current_action.as_deref() == Some(b"untrash") {
+            let mut untrashed: i64 = 0;
+            let mut untrashed_ids = Vec::new();
+            for id in action_ids {
+                if !can(ctx, "delete_post", &[Value::Int(id)])? {
+                    return Ok(Err(
+                        "Sorry, you are not allowed to restore this item from the Trash.".into(),
+                    ));
+                }
+                if wprs_rest::wp_untrash_post(ctx, id).map_err(|e| e.to_string())? {
+                    untrashed += 1;
+                    untrashed_ids.push(id.to_string());
+                }
+            }
+            if untrashed > 0 {
+                query_args.push(("untrashed", Value::Int(untrashed)));
+                query_args.push(("ids", text(untrashed_ids.join(",").as_bytes())));
+            }
+        }
+        let location = if query_args.is_empty() {
+            sendback
+        } else {
+            crate::login::add_query_arg(ctx, &query_args, &sendback)?
+        };
         return Ok(Ok(ListTable::redirect_only(post_type, location)));
     }
     if current_action.is_none() && !args.empty("_wp_http_referer") {
@@ -796,6 +960,7 @@ pub fn prepare(
         request_author,
         excerpt_mode,
         redirect,
+        response: None,
     }))
 }
 
@@ -2480,6 +2645,7 @@ pub fn single_row_ajax(ctx: &mut Ctx, post_type: &str, post: &Row, level: i64) -
         request_author: None,
         excerpt_mode: false,
         redirect: None,
+        response: None,
     };
     let mut cap_cache = PostCapCache::new(ctx)?;
     row(
