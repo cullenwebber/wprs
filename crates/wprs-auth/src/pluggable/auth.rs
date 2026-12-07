@@ -70,6 +70,25 @@ pub fn check_password(password: &[u8], hash: &[u8]) -> bool {
     }
 }
 
+/// Checks a post password against the hash a visitor sent in the
+/// `wp-postpass_<COOKIEHASH>` cookie. The cookie is client-controlled, so only
+/// the work factors a site issues are verified: this port's bcrypt cost, and
+/// the `$P$B` portable hash PHP WordPress writes. Any other cost is refused
+/// before hashing, which keeps the cost of a request out of the client's hands.
+pub fn check_post_password_cookie(post_password: &[u8], cookie: &[u8]) -> bool {
+    let Ok(hash) = std::str::from_utf8(cookie) else {
+        return false;
+    };
+    let bcrypt = hash.strip_prefix("$wp").unwrap_or(hash);
+    if bcrypt.starts_with(&format!("$2y${BCRYPT_COST:02}$")) {
+        check_password(post_password, cookie)
+    } else if hash.starts_with("$P$B") {
+        crate::class_phpass::PasswordHash::new(8, true).check_password(post_password, hash)
+    } else {
+        false
+    }
+}
+
 /// pluggable.php::wp_generate_password($length, false, false): letters and
 /// digits drawn uniformly with a CSPRNG (wp_rand uses random_int).
 pub fn generate_password(length: usize) -> Result<String, PasswordError> {
@@ -439,6 +458,26 @@ mod tests {
         let php = b"$wp$2y$10$nf5mzq9attxZFviae17Ksu3n5P5f1BJKOXo8PSh9JRh02iPaHdMWO";
         assert!(check_password(b"x", php));
         assert!(!check_password(b"y", php));
+    }
+
+    #[test]
+    fn post_password_cookie_refuses_other_work_factors() {
+        let issued = hash_password(b"secret").unwrap();
+        assert!(check_post_password_cookie(b"secret", &issued));
+        assert!(!check_post_password_cookie(b"other", &issued));
+        // A client-chosen cost must be rejected without being hashed: cost 31
+        // would not return within the lifetime of this test.
+        let costly = b"$wp$2y$31$nf5mzq9attxZFviae17Ksu3n5P5f1BJKOXo8PSh9JRh02iPaHdMWO";
+        assert!(!check_post_password_cookie(b"x", costly));
+        assert!(!check_post_password_cookie(b"x", &costly[3..]));
+        // phpass: only the `B` (2^13) count PHP WordPress writes.
+        assert!(!check_post_password_cookie(
+            b"x",
+            b"$P$Y12345678abcdefghijklmnopqrstuv"
+        ));
+        let portable = crate::class_phpass::PasswordHash::new(8, true);
+        let php = portable.crypt_private(b"secret", "$P$B12345678");
+        assert!(check_post_password_cookie(b"secret", php.as_bytes()));
     }
 
     #[test]

@@ -68,16 +68,7 @@ impl wprs_feeds::FeedContext for Ctx {
         else {
             return false;
         };
-        if wprs_auth::pluggable::check_password(post_password, cookie_val) {
-            return true;
-        }
-        if let Ok(hash_str) = std::str::from_utf8(cookie_val)
-            && (hash_str.starts_with("$P$") || hash_str.starts_with("$H$"))
-        {
-            return wprs_auth::class_phpass::PasswordHash::new(8, true)
-                .check_password(post_password, hash_str);
-        }
-        false
+        wprs_auth::pluggable::check_post_password_cookie(post_password, cookie_val)
     }
     fn kses_one_attr(
         &mut self,
