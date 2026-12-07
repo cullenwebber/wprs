@@ -985,7 +985,7 @@ fn child_layout_rules(
         }
         let flex_size = layout.get("flexSize").filter(|value| !value.is_null());
         if let (true, Some(size)) = (sized(stretch), flex_size) {
-            set_declaration(&mut declarations, "flex-basis", php_string(size)?);
+            set_declaration(&mut declarations, "flex-basis", css_scalar(size)?);
             if stretch == Some("fixedNoShrink") {
                 set_declaration(&mut declarations, "flex-shrink", "0".into());
             } else if overrides.is_some() && base_stretch == Some("fixedNoShrink") {
@@ -1008,11 +1008,11 @@ fn child_layout_rules(
         let value = match (!is_empty(start), !is_empty(span)) {
             (true, true) => Some(format!(
                 "{} / span {}",
-                php_string(start.expect("start"))?,
-                php_string(span.expect("span"))?
+                css_scalar(start.expect("start"))?,
+                css_scalar(span.expect("span"))?
             )),
-            (true, false) => Some(php_string(start.expect("start"))?),
-            (false, true) => Some(format!("span {}", php_string(span.expect("span"))?)),
+            (true, false) => Some(css_scalar(start.expect("start"))?),
+            (false, true) => Some(format!("span {}", css_scalar(span.expect("span"))?)),
             (false, false) => None,
         };
         if let Some(value) = value {
@@ -1035,7 +1035,7 @@ fn child_layout_rules(
         let width = if is_empty(minimum) {
             "12rem".to_string()
         } else {
-            php_string(minimum.expect("minimum"))?
+            css_scalar(minimum.expect("minimum"))?
         };
         let mut value = php_floatval(Some(&Json::String(width.clone())))?;
         let delimiter = wprs_php::storage::php_float_string(value);
@@ -1084,6 +1084,32 @@ fn php_string(value: &Json) -> Result<String, ThemeError> {
         _ => Err(ThemeError::Unsupported(
             "non-scalar grid layout value".into(),
         )),
+    }
+}
+
+/// A block's own layout value on its way into a declaration: a number, a
+/// length such as `12rem` or `50%`, or a function such as `min(2.5rem, 3vw)`
+/// with balanced parentheses, so it cannot end its declaration or swallow the
+/// ones after it. Core drops anything else when the style engine runs
+/// safecss_filter_attr over each declaration; here it is refused, as
+/// `css_value` does for gap values.
+fn css_scalar(value: &Json) -> Result<String, ThemeError> {
+    let text = php_string(value)?;
+    let mut depth = 0usize;
+    let balanced = text.bytes().all(|byte| match byte {
+        b'(' => {
+            depth += 1;
+            true
+        }
+        b')' => depth.checked_sub(1).map(|d| depth = d).is_some(),
+        _ => byte.is_ascii_alphanumeric() || b" .%+-,*/".contains(&byte),
+    });
+    if balanced && depth == 0 {
+        Ok(text)
+    } else {
+        Err(ThemeError::Unsupported(
+            "layout CSS value sanitization".into(),
+        ))
     }
 }
 
@@ -1411,19 +1437,19 @@ fn grid_styles(
         "auto-fit"
     };
     let columns = if !is_empty(column_count) && !is_empty(minimum) {
-        let count = php_string(column_count.expect("column count"))?;
-        let minimum = php_string(minimum.expect("minimum width"))?;
+        let count = css_scalar(column_count.expect("column count"))?;
+        let minimum = css_scalar(minimum.expect("minimum width"))?;
         format!(
             "repeat({placement}, minmax(max(min({minimum}, 100%), (100% - ({responsive} * ({count} - 1))) /{count}), 1fr))"
         )
     } else if !is_empty(column_count) {
-        let count = php_string(column_count.expect("column count"))?;
+        let count = css_scalar(column_count.expect("column count"))?;
         format!("repeat({count}, minmax(0, 1fr))")
     } else {
         let minimum = if is_empty(minimum) {
             "12rem".to_string()
         } else {
-            php_string(minimum.expect("minimum width"))?
+            css_scalar(minimum.expect("minimum width"))?
         };
         format!("repeat({placement}, minmax(min({minimum}, 100%), 1fr))")
     };
@@ -1450,7 +1476,7 @@ fn grid_styles(
         styles.add(selector.to_string(), declarations);
     }
     if output_rows {
-        let rows = php_string(&layout["rowCount"])?;
+        let rows = css_scalar(&layout["rowCount"])?;
         styles.add(
             selector.to_string(),
             vec![(
@@ -1471,7 +1497,23 @@ fn grid_styles(
 
 #[cfg(test)]
 mod tests {
-    use super::state_class_in;
+    use super::{css_scalar, state_class_in};
+    use serde_json::json;
+
+    #[test]
+    fn layout_scalars_cannot_leave_their_declaration() {
+        assert_eq!(css_scalar(&json!(3)).unwrap(), "3");
+        assert_eq!(css_scalar(&json!("12rem")).unwrap(), "12rem");
+        assert_eq!(css_scalar(&json!("33.5%")).unwrap(), "33.5%");
+        assert_eq!(
+            css_scalar(&json!("min(2.5rem, 3vw)")).unwrap(),
+            "min(2.5rem, 3vw)"
+        );
+        assert!(css_scalar(&json!("min(1px")).is_err());
+        assert!(css_scalar(&json!("1px)")).is_err());
+        assert!(css_scalar(&json!("1px,1px),1fr);}body{display:none}.x{a:b((")).is_err());
+        assert!(css_scalar(&json!("3; color: red")).is_err());
+    }
 
     #[test]
     fn matches_state_class_on_word_boundaries() {
