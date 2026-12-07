@@ -835,6 +835,69 @@ mod tests {
     }
 
     #[test]
+    fn content_and_rest_reach_registered_fields_of_readable_posts_only() {
+        let mut cx = TestCtx::default();
+        WprsCfPlugin.load(&mut cx);
+        upsert_field_group(
+            &mut cx,
+            FieldGroup::new(
+                "Post Meta",
+                vec![FieldDef::new("subtitle", "Subtitle", FieldType::Text)],
+            ),
+        )
+        .unwrap();
+        cx.posts.get_mut(&2).unwrap().status = "draft".into();
+        update_field(&mut cx, "subtitle", &json!("published"), 1).unwrap();
+        update_field(&mut cx, "subtitle", &json!("draft only"), 2).unwrap();
+        update_field(&mut cx, "_secret", &json!("raw meta"), 1).unwrap();
+        cx.current_post = Some(1);
+
+        let shortcode = |cx: &mut TestCtx, field: &str, post_id: Option<i64>| {
+            let mut atts = PhpArray::new();
+            atts.insert(
+                Key::from_bytes(b"field".to_vec()),
+                PhpValue::String(field.as_bytes().to_vec()),
+            );
+            if let Some(id) = post_id {
+                atts.insert(Key::from_bytes(b"post_id".to_vec()), PhpValue::Int(id));
+            }
+            integrations::render_shortcode(cx, &atts)
+        };
+        assert_eq!(shortcode(&mut cx, "subtitle", None), "published");
+        // Raw postmeta that is not a registered field.
+        assert_eq!(shortcode(&mut cx, "_secret", None), "");
+        // Another post that is not published.
+        assert_eq!(shortcode(&mut cx, "subtitle", Some(2)), "");
+        // The post being rendered, whatever its status (a preview).
+        cx.current_post = Some(2);
+        assert_eq!(shortcode(&mut cx, "subtitle", None), "draft only");
+        assert_eq!(shortcode(&mut cx, "subtitle", Some(1)), "published");
+
+        let mut args = PhpArray::new();
+        args.insert(
+            Key::from_bytes(b"key".to_vec()),
+            PhpValue::String(b"_secret".to_vec()),
+        );
+        args.insert(Key::from_bytes(b"post_id".to_vec()), PhpValue::Int(1));
+        assert!(
+            integrations::resolve_block_binding(&mut cx, &args, &PhpArray::new(), "content")
+                .is_none()
+        );
+
+        let mut payload = PhpArray::new();
+        payload.insert(
+            Key::from_bytes(b"_edit_lock".to_vec()),
+            PhpValue::String(b"x".to_vec()),
+        );
+        cx.caps.insert("edit_posts".into());
+        assert!(
+            integrations::update_rest_fields(&mut cx, 1, "post", &PhpValue::Array(payload))
+                .is_err()
+        );
+        assert!(!cx.postmeta.contains_key(&(1, "_edit_lock".to_string())));
+    }
+
+    #[test]
     fn rest_fields_respect_show_in_rest_and_accept_updates() {
         let mut cx = TestCtx::default();
         WprsCfPlugin.load(&mut cx);
