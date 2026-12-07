@@ -907,6 +907,19 @@ pub fn comments<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, 
     wprs_blocks::render::render_static(ctx, block).map_err(render_error)
 }
 
+/// The heading tag for core/comments-title. block.json types `level` as a
+/// number, so anything else falls back to the default instead of reaching the
+/// tag name.
+fn title_tag(level: Option<&Value>) -> String {
+    match level {
+        Some(Value::Int(n)) if (1..=6).contains(n) => format!("h{n}"),
+        Some(value @ Value::Float(_)) if (1..=6).contains(&value.to_int()) => {
+            format!("h{}", value.to_int())
+        }
+        _ => "h2".into(),
+    }
+}
+
 /// render_block_core_comments_title.
 pub fn title<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, ThemeError> {
     let post = context_post(ctx);
@@ -927,10 +940,7 @@ pub fn title<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, The
         Some(post) => content::get_the_title(ctx, post)?,
         None => Vec::new(),
     };
-    let tag = match attribute(block, &["level"]) {
-        Some(level) => format!("h{}", String::from_utf8_lossy(&strval(level))),
-        None => "h2".into(),
-    };
+    let tag = title_tag(attribute(block, &["level"]));
     let one = matches!(&count, Value::String(s) if s == b"1");
     if matches!(&count, Value::String(s) if s == b"0") {
         return Ok(Vec::new());
@@ -3588,4 +3598,23 @@ pub(crate) fn renderers<C: crate::ThemeContext>() -> Vec<crate::blocks::Renderer
         }),
         Renderer::new(b"core/post-comments-form", |ctx, block, _| form(ctx, block)),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comments_title_tag_accepts_only_heading_levels() {
+        assert_eq!(title_tag(None), "h2");
+        assert_eq!(title_tag(Some(&Value::Int(3))), "h3");
+        assert_eq!(title_tag(Some(&Value::Float(4.0))), "h4");
+        assert_eq!(title_tag(Some(&Value::Int(7))), "h2");
+        assert_eq!(
+            title_tag(Some(&Value::String(
+                b"2 autofocus onfocus=alert(1)".to_vec()
+            ))),
+            "h2"
+        );
+    }
 }
