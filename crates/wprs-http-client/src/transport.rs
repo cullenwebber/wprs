@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flate2::read::{DeflateDecoder, GzDecoder};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -369,11 +369,16 @@ fn send_over_tcp<C: HttpContext>(
         });
     }
 
-    let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    reader
-        .read_line(&mut status_line)
-        .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
+    // `timeout` bounds the whole response like CURLOPT_TIMEOUT, not each read:
+    // the socket timeout alone lets a server that keeps trickling bytes hold
+    // the caller indefinitely.
+    let timeout = Duration::from_secs_f64(args.timeout.unwrap_or(5.0).max(0.1));
+    let mut reader = BufReader::new(DeadlineReader {
+        inner: stream,
+        deadline: Instant::now() + timeout,
+    });
+    let status_line = read_header_line(&mut reader)?;
+    let mut header_bytes = status_line.len();
     let status_trimmed = status_line.trim_end_matches(['\r', '\n']);
     let (code, message) = parse_status_line(status_trimmed)?;
 
@@ -384,12 +389,16 @@ fn send_over_tcp<C: HttpContext>(
     let mut content_encoding: Option<String> = None;
 
     loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
-        if n == 0 {
+        let line = read_header_line(&mut reader)?;
+        if line.is_empty() {
             break;
+        }
+        header_bytes += line.len();
+        if header_bytes > MAX_HEADER_BYTES {
+            return Err(HttpError::new(
+                "http_request_failed",
+                "Response headers too large.",
+            ));
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
@@ -437,22 +446,11 @@ fn send_over_tcp<C: HttpContext>(
     let body = if args.decompress && !raw_body.is_empty() {
         match content_encoding.as_deref() {
             Some("gzip") => {
-                let mut decoder = GzDecoder::new(&raw_body[..]);
-                let mut out = Vec::new();
-                if decoder.read_to_end(&mut out).is_ok() {
-                    out
-                } else {
-                    raw_body
-                }
+                inflate(GzDecoder::new(&raw_body[..]), args.limit_response_size).unwrap_or(raw_body)
             }
             Some("deflate") => {
-                let mut decoder = DeflateDecoder::new(&raw_body[..]);
-                let mut out = Vec::new();
-                if decoder.read_to_end(&mut out).is_ok() {
-                    out
-                } else {
-                    raw_body
-                }
+                inflate(DeflateDecoder::new(&raw_body[..]), args.limit_response_size)
+                    .unwrap_or(raw_body)
             }
             _ => raw_body,
         }
@@ -482,6 +480,59 @@ fn send_over_tcp<C: HttpContext>(
     })
 }
 
+/// Longest status, header or chunk-size line accepted from a server.
+const MAX_HEADER_LINE: usize = 64 * 1024;
+/// Most header bytes accepted in one response.
+const MAX_HEADER_BYTES: usize = 256 * 1024;
+
+/// Fails reads once `deadline` has passed, so a response is bounded as a whole
+/// and not only between two reads.
+struct DeadlineReader<R> {
+    inner: R,
+    deadline: Instant,
+}
+
+impl<R: Read> Read for DeadlineReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Operation timed out",
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+
+/// One line including its terminator (empty at EOF), refusing a line longer
+/// than `MAX_HEADER_LINE` instead of buffering it.
+fn read_header_line<R: BufRead>(reader: &mut R) -> Result<String, HttpError> {
+    let mut line = String::new();
+    reader
+        .by_ref()
+        .take(MAX_HEADER_LINE as u64)
+        .read_line(&mut line)
+        .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
+    if line.len() >= MAX_HEADER_LINE && !line.ends_with('\n') {
+        return Err(HttpError::new(
+            "http_request_failed",
+            "Response header line too large.",
+        ));
+    }
+    Ok(line)
+}
+
+/// Decompress a body, keeping at most `limit` bytes of output when the caller
+/// set a response size limit. `None` when the data does not decode.
+fn inflate<R: Read>(decoder: R, limit: Option<usize>) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    decoder
+        .take(limit.map_or(u64::MAX, |max| max as u64))
+        .read_to_end(&mut out)
+        .ok()?;
+    Some(out)
+}
+
 fn parse_status_line(line: &str) -> Result<(u16, String), HttpError> {
     let mut parts = line.splitn(3, ' ');
     let proto = parts.next().unwrap_or("");
@@ -508,18 +559,13 @@ fn read_exact_limited<R: Read>(
     limit: Option<usize>,
 ) -> Result<Vec<u8>, HttpError> {
     let to_read = limit.map_or(len, |m| m.min(len));
-    let mut buf = vec![0u8; to_read];
-    let mut total = 0;
-    while total < to_read {
-        let n = reader
-            .read(&mut buf[total..])
-            .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        total += n;
-    }
-    buf.truncate(total);
+    // Content-Length is the server's claim: grow with the bytes received
+    // instead of allocating the declared length up front.
+    let mut buf = Vec::new();
+    reader
+        .take(to_read as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
     Ok(buf)
 }
 
@@ -558,32 +604,36 @@ fn read_chunked_body<R: BufRead>(
 ) -> Result<Vec<u8>, HttpError> {
     let mut out = Vec::new();
     loop {
-        let mut size_line = String::new();
-        let n = reader
-            .read_line(&mut size_line)
-            .map_err(|e| HttpError::new("http_request_failed", format!("Chunk read error: {e}")))?;
-        if n == 0 {
+        let size_line = read_header_line(reader)?;
+        if size_line.is_empty() {
             break;
         }
         let hex = size_line.trim().split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(hex, 16).map_err(|_| {
+        let chunk_len = u64::from_str_radix(hex, 16).map_err(|_| {
             HttpError::new("http_request_failed", format!("Invalid chunk size: {hex}"))
         })?;
         if chunk_len == 0 {
             break;
         }
-        let mut chunk = vec![0u8; chunk_len];
-        reader
-            .read_exact(&mut chunk)
-            .map_err(|e| HttpError::new("http_request_failed", format!("Chunk read error: {e}")))?;
-        if let Some(max) = limit {
-            let remaining = max.saturating_sub(out.len());
-            out.extend_from_slice(&chunk[..chunk_len.min(remaining)]);
-            if out.len() >= max {
-                break;
+        // The chunk size is the server's claim: copy what arrives, keeping at
+        // most the caller's limit, instead of allocating the declared size.
+        let mut chunk = reader.by_ref().take(chunk_len);
+        let mut block = [0u8; 8192];
+        while chunk.limit() > 0 {
+            let n = chunk.read(&mut block).map_err(|e| {
+                HttpError::new("http_request_failed", format!("Chunk read error: {e}"))
+            })?;
+            if n == 0 {
+                return Err(HttpError::new(
+                    "http_request_failed",
+                    "Chunk read error: failed to fill whole buffer",
+                ));
             }
-        } else {
-            out.extend_from_slice(&chunk);
+            let keep = limit.map_or(n, |max| n.min(max.saturating_sub(out.len())));
+            out.extend_from_slice(&block[..keep]);
+            if limit.is_some_and(|max| out.len() >= max) {
+                return Ok(out);
+            }
         }
         let mut crlf = [0u8; 2];
         let _ = reader.read_exact(&mut crlf);
@@ -617,4 +667,79 @@ fn read_proxy_connect_headers(tcp: &mut TcpStream) -> Result<String, HttpError> 
     }
     let text = String::from_utf8_lossy(&header_bytes);
     Ok(text.lines().next().unwrap_or("").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn chunk_size_is_not_allocated_up_front() {
+        // A declared 1 TiB chunk with a short body: the declared size must not
+        // be allocated, and the caller's limit still applies.
+        let mut reader = Cursor::new(b"10000000000\r\nabcdefgh".to_vec());
+        assert_eq!(read_chunked_body(&mut reader, Some(4)).unwrap(), b"abcd");
+        let mut reader = Cursor::new(b"10000000000\r\nabcdefgh".to_vec());
+        assert!(read_chunked_body(&mut reader, None).is_err());
+    }
+
+    #[test]
+    fn chunked_bodies_still_decode() {
+        let mut reader = Cursor::new(b"4\r\nWiki\r\n5;x=y\r\npedia\r\n0\r\n\r\n".to_vec());
+        assert_eq!(read_chunked_body(&mut reader, None).unwrap(), b"Wikipedia");
+        let mut reader = Cursor::new(b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n".to_vec());
+        assert_eq!(read_chunked_body(&mut reader, Some(6)).unwrap(), b"Wikipe");
+    }
+
+    #[test]
+    fn content_length_is_not_allocated_up_front() {
+        let mut reader = Cursor::new(b"short".to_vec());
+        assert_eq!(
+            read_exact_limited(&mut reader, usize::MAX / 2, None).unwrap(),
+            b"short"
+        );
+        let mut reader = Cursor::new(b"0123456789".to_vec());
+        assert_eq!(read_exact_limited(&mut reader, 8, Some(3)).unwrap(), b"012");
+    }
+
+    #[test]
+    fn overlong_header_lines_are_refused() {
+        let mut reader = Cursor::new(b"X-A: b\r\nrest".to_vec());
+        assert_eq!(read_header_line(&mut reader).unwrap(), "X-A: b\r\n");
+        let mut reader = Cursor::new(vec![b'a'; MAX_HEADER_LINE + 1]);
+        assert!(read_header_line(&mut reader).is_err());
+    }
+
+    #[test]
+    fn reads_fail_after_the_deadline() {
+        let mut reader = DeadlineReader {
+            inner: Cursor::new(b"data".to_vec()),
+            deadline: Instant::now(),
+        };
+        let mut buf = [0u8; 4];
+        assert_eq!(
+            reader.read(&mut buf).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn decompressed_output_honours_the_response_limit() {
+        use flate2::{Compression, write::GzEncoder};
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&vec![0u8; 1 << 20]).unwrap();
+        let packed = encoder.finish().unwrap();
+        assert_eq!(
+            inflate(GzDecoder::new(&packed[..]), Some(1000))
+                .unwrap()
+                .len(),
+            1000
+        );
+        assert_eq!(
+            inflate(GzDecoder::new(&packed[..]), None).unwrap().len(),
+            1 << 20
+        );
+        assert!(inflate(GzDecoder::new(&b"not gzip"[..]), None).is_none());
+    }
 }
