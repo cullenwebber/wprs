@@ -1584,6 +1584,10 @@ fn validate_same_host_redirect(ctx: &mut Ctx, raw: &str, fallback: &str) -> Resu
     if cleaned.is_empty() {
         return Ok(fallback.to_string());
     }
+    // Browsers read a backslash as a slash, so `/\host` leaves the site.
+    if cleaned.contains('\\') {
+        return Ok(fallback.to_string());
+    }
     let home = lossy(&login::home_url(ctx, "/")?);
     let home_host = extract_host(&home);
     if cleaned.starts_with('/') && !cleaned.starts_with("//") {
@@ -1602,6 +1606,10 @@ fn extract_host(url: &str) -> Option<String> {
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))?;
     let authority = rest.split(['/', '?', '#']).next()?;
+    // With userinfo the text before the first colon is not the host.
+    if authority.contains('@') {
+        return None;
+    }
     let host = authority.split(':').next()?;
     Some(host.to_ascii_lowercase())
 }
@@ -2051,4 +2059,19 @@ pub fn row_string(row: &Row, col: &str) -> String {
         .and_then(|(_, v)| v.as_deref())
         .map(lossy)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_host;
+
+    #[test]
+    fn extract_host_refuses_userinfo() {
+        assert_eq!(
+            extract_host("https://Example.test:8080/a"),
+            Some("example.test".to_string())
+        );
+        assert_eq!(extract_host("http://example.test:x@evil.test/"), None);
+        assert_eq!(extract_host("http://example.test@evil.test/"), None);
+    }
 }
