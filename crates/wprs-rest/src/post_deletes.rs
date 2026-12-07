@@ -61,13 +61,15 @@ pub(crate) fn delete<C: RestContext + 'static>(
             status: 410,
         }));
     }
-    // Published and private posts (and published patterns, deleted with
-    // force from the Patterns screens) are deleted or trashed too.
+    // Published, private, future and auto-draft posts (and published patterns,
+    // deleted with force from the Patterns screens) are deleted or trashed too.
     if !matches!(
         status.as_slice(),
-        b"draft" | b"pending" | b"trash" | b"publish" | b"private"
+        b"draft" | b"pending" | b"trash" | b"publish" | b"private" | b"future" | b"auto-draft"
     ) {
-        return unsupported("REST deletion outside draft/pending/private/publish/trash posts");
+        return unsupported(
+            "REST deletion outside draft/pending/private/publish/future/auto-draft/trash posts",
+        );
     }
     delete_checks_with(ctx, ty, id, &status, true)?;
     if force {
@@ -160,10 +162,12 @@ pub fn wp_delete_post<C: RestContext>(
         && !force_only
         && !matches!(
             status.as_slice(),
-            b"draft" | b"pending" | b"trash" | b"publish" | b"private"
+            b"draft" | b"pending" | b"trash" | b"publish" | b"private" | b"future"
         )
     {
-        return unsupported("wp_delete_post outside draft/pending/private/publish/trash posts");
+        return unsupported(
+            "wp_delete_post outside draft/pending/private/publish/future/trash posts",
+        );
     }
     let trashing = trashable && !force && status != b"trash";
     delete_checks_with(ctx, ty, id, &status, true)?;
@@ -385,7 +389,9 @@ pub fn wp_trash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, RestE
     let ty = match field(&post, "post_type").as_slice() {
         b"post" => &posts::POST,
         b"page" => &posts::PAGE,
-        _ => return unsupported("wp_trash_post outside posts and pages"),
+        b"wp_block" => &posts::WP_BLOCK,
+        b"wp_navigation" => &posts::WP_NAVIGATION,
+        _ => return unsupported("wp_trash_post outside core trashable post types"),
     };
     if !matches!(
         status.as_slice(),
@@ -411,7 +417,9 @@ pub fn wp_untrash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, Res
     let ty = match field(&post, "post_type").as_slice() {
         b"post" => &posts::POST,
         b"page" => &posts::PAGE,
-        _ => return unsupported("wp_untrash_post outside posts and pages"),
+        b"wp_block" => &posts::WP_BLOCK,
+        b"wp_navigation" => &posts::WP_NAVIGATION,
+        _ => return unsupported("wp_untrash_post outside core trashable post types"),
     };
     for hook in [
         "wp_insert_post_parent",

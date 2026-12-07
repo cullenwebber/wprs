@@ -272,12 +272,111 @@ NONCE_SALT = "{'2'*64}"
             assert st == 200, f'[{driver}] paged feed: got {st}\n{feed_page2[:300]}'
             assert f'<title>Page 2 &#8211; {title}</title>'.encode() in feed_page2, feed_page2[:400]
 
+            # REST trash -> already-trashed 410 -> REST restore -> REST force delete + error cases.
+            st, _, _ = http_req(port, f'/wp-json/wp/v2/posts/{new_id}', method='DELETE')
+            assert st == 401, f'[{driver}] unauthenticated DELETE expected 401, got {st}'
             st, _, _ = http_req(
-                port, f'/wp-json/wp/v2/posts/{new_id}?force=true', method='DELETE',
+                port, '/wp-json/wp/v2/posts/999999', method='DELETE',
                 cookie=auth_cookie,
                 headers={'X-WP-Nonce': nonce},
             )
+            assert st == 404, f'[{driver}] missing post DELETE expected 404, got {st}'
+
+            st, _, trashed_body = http_req(
+                port, f'/wp-json/wp/v2/posts/{new_id}', method='DELETE',
+                cookie=auth_cookie,
+                headers={'X-WP-Nonce': nonce},
+            )
+            assert st == 200 and json.loads(trashed_body)['status'] == 'trash', (
+                f'[{driver}] REST trash failed: {st} {trashed_body[:300]}'
+            )
+            st, _, again_body = http_req(
+                port, f'/wp-json/wp/v2/posts/{new_id}', method='DELETE',
+                cookie=auth_cookie,
+                headers={'X-WP-Nonce': nonce},
+            )
+            assert st == 410, f'[{driver}] double REST trash expected 410, got {st} {again_body[:200]}'
+
+            st, _, restored_body = http_req(
+                port, f'/wp-json/wp/v2/posts/{new_id}', method='POST',
+                body=json.dumps({'status': 'draft'}).encode(),
+                cookie=auth_cookie,
+                headers={'Content-Type': 'application/json', 'X-WP-Nonce': nonce},
+            )
+            assert st == 200 and json.loads(restored_body)['status'] == 'draft', (
+                f'[{driver}] REST restore failed: {st} {restored_body[:300]}'
+            )
+
+            # Admin post.php trash -> untrash -> trash -> permanent delete (+ bad nonce / missing post).
+            st, _, edit_html = http_req(port, '/wp-admin/edit.php', cookie=auth_cookie)
+            assert st == 200, f'[{driver}] edit.php failed: {st}'
+            trash_m = re.search(
+                rf'post\.php\?post={new_id}&amp;action=trash&amp;_wpnonce=([0-9a-f]+)'.encode(),
+                edit_html,
+            )
+            assert trash_m, f'[{driver}] missing trash link on edit.php for post {new_id}'
+            trash_nonce = trash_m.group(1).decode()
+
+            st, _, _ = http_req(
+                port, f'/wp-admin/post.php?post={new_id}&action=trash&_wpnonce=badnonce',
+                cookie=auth_cookie,
+            )
+            assert st == 403, f'[{driver}] bad nonce post.php?action=trash expected 403, got {st}'
+
+            st, hdrs, _ = http_req(
+                port, f'/wp-admin/post.php?post={new_id}&action=trash&_wpnonce={trash_nonce}',
+                cookie=auth_cookie,
+            )
+            loc = {k.lower(): v for k, v in hdrs}.get('location', '')
+            assert st == 302 and 'trashed=1' in loc, f'[{driver}] admin trash failed: {st} {loc}'
+
+            st, _, trash_html = http_req(port, '/wp-admin/edit.php?post_status=trash', cookie=auth_cookie)
             assert st == 200
+            untrash_m = re.search(
+                rf'post\.php\?post={new_id}&amp;action=untrash&amp;_wpnonce=([0-9a-f]+)'.encode(),
+                trash_html,
+            )
+            assert untrash_m, f'[{driver}] missing untrash link in Trash for post {new_id}'
+            untrash_nonce = untrash_m.group(1).decode()
+            st, hdrs, _ = http_req(
+                port, f'/wp-admin/post.php?post={new_id}&action=untrash&_wpnonce={untrash_nonce}',
+                cookie=auth_cookie,
+            )
+            loc = {k.lower(): v for k, v in hdrs}.get('location', '')
+            assert st == 302 and 'untrashed=1' in loc, f'[{driver}] admin untrash failed: {st} {loc}'
+
+            # Bulk trash via edit.php, then permanent delete via post.php?action=delete.
+            bulk_m = re.search(rb'name="_wpnonce" value="([0-9a-f]+)"', edit_html)
+            assert bulk_m, f'[{driver}] missing bulk-posts nonce on edit.php'
+            bulk_nonce = bulk_m.group(1).decode()
+            st, hdrs, _ = http_req(
+                port, f'/wp-admin/edit.php?action=trash&post[]={new_id}&_wpnonce={bulk_nonce}',
+                cookie=auth_cookie,
+            )
+            loc = {k.lower(): v for k, v in hdrs}.get('location', '')
+            assert st == 302 and 'trashed=1' in loc, f'[{driver}] bulk trash failed: {st} {loc}'
+
+            st, _, trash_html = http_req(port, '/wp-admin/edit.php?post_status=trash', cookie=auth_cookie)
+            assert st == 200
+            del_m = re.search(
+                rf'post\.php\?post={new_id}&amp;action=delete&amp;_wpnonce=([0-9a-f]+)'.encode(),
+                trash_html,
+            )
+            assert del_m, f'[{driver}] missing delete link in Trash for post {new_id}'
+            del_nonce = del_m.group(1).decode()
+            st, hdrs, _ = http_req(
+                port, f'/wp-admin/post.php?post={new_id}&action=delete&_wpnonce={del_nonce}',
+                cookie=auth_cookie,
+            )
+            loc = {k.lower(): v for k, v in hdrs}.get('location', '')
+            assert st == 302 and 'deleted=1' in loc, f'[{driver}] admin delete failed: {st} {loc}'
+
+            st, _, _ = http_req(
+                port, f'/wp-json/wp/v2/posts/{new_id}',
+                cookie=auth_cookie,
+                headers={'X-WP-Nonce': nonce},
+            )
+            assert st == 404, f'[{driver}] deleted post still reachable: {st}'
 
             # An RSS block for another host shows its error inside the block;
             # the rest of the post still renders.

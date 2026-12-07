@@ -211,6 +211,9 @@ fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> 
         }
         "edit.php" => match super::edit::prepare(ctx, &mut admin, &args)? {
             Ok(table) => {
+                if let Some(response) = table.response {
+                    return Ok(response);
+                }
                 if let Some(location) = table.redirect.clone() {
                     // set_pagination_args(): a page past the end redirects.
                     let headers = page::response_headers(ctx, &admin)?;

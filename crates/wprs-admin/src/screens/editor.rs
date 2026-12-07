@@ -437,7 +437,13 @@ pub(crate) fn post_action(
         b"delete" if post_type == b"attachment" => {
             wprs_rest::media_writes::wp_delete_attachment(ctx, id).map_err(|e| e.to_string())?
         }
-        _ => return unsupported("post.php delete for other post types"),
+        b"delete" => wprs_rest::wp_delete_post(ctx, id, true).map_err(|e| e.to_string())?,
+        _ => return unsupported("post.php action"),
+    };
+    let failure = if request.action == b"delete" && post_type != b"attachment" {
+        "Error in deleting the post."
+    } else {
+        failure
     };
     if !changed {
         return die(ctx, admin, failure, None, 500);
