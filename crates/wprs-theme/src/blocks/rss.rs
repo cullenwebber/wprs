@@ -2,7 +2,8 @@
 //!
 //! Covers:
 //! - Empty `feedURL` and homepage-loop notices.
-//! - External hosts blocked under `WP_HTTP_BLOCK_EXTERNAL`.
+//! - External hosts: blocked under `WP_HTTP_BLOCK_EXTERNAL`, otherwise not
+//!   fetched; both render the block's "RSS Error" notice.
 //! - Same-host loopback feeds (RSS 2.0, Atom 1.0, RSS 1.0/RDF) fetched via
 //!   loopback HTTP and parsed with SimplePie-compatible item extraction,
 //!   formatting, date conversion (`date_i18n`), author byline, excerpt
@@ -315,7 +316,13 @@ fn fetch_feed_items<C: ThemeContext>(ctx: &mut C, url: &[u8]) -> Result<FetchOut
 
     if !same_host {
         if !ctx.block_external_http() {
-            return unsupported("RSS block feeds without WP_HTTP_BLOCK_EXTERNAL (outbound HTTP)");
+            // wprs doesn't fetch feeds from other hosts. Show the failure
+            // inside the block, as render_block_core_rss() does for any
+            // fetch_feed() error, instead of failing the whole page.
+            return Ok(FetchOutcome::Error(format!(
+                "This site does not fetch feeds from other hosts: {}.",
+                parsed.normalised
+            )));
         }
         let blocked_tpl = wprs_feeds::i18n::translate(
             ctx,
