@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 
 def free_port():
@@ -258,6 +258,32 @@ NONCE_SALT = "{'2'*64}"
 
             st, _, _ = http_req(
                 port, f'/wp-json/wp/v2/posts/{new_id}?force=true', method='DELETE',
+                cookie=auth_cookie,
+                headers={'X-WP-Nonce': nonce},
+            )
+            assert st == 200
+
+            # An RSS block for another host shows its error inside the block;
+            # the rest of the post still renders.
+            st, _, created = http_req(
+                port, '/wp-json/wp/v2/posts', method='POST',
+                body=json.dumps({
+                    'title': f'RSS on {driver}',
+                    'content': '<!-- wp:rss {"feedURL":"https://wordpress.org/news/feed/"} /-->',
+                    'status': 'publish',
+                }).encode(),
+                cookie=auth_cookie,
+                headers={'Content-Type': 'application/json', 'X-WP-Nonce': nonce},
+            )
+            assert st == 201, f'[{driver}] REST create RSS post failed: {st} {created[:300]}'
+            rss_post = json.loads(created)
+            rss_id = rss_post['id']
+            rss_path = urlsplit(rss_post['link'])
+            st, _, rss_page = http_req(port, rss_path.path + (f'?{rss_path.query}' if rss_path.query else ''))
+            assert st == 200, f'[{driver}] RSS block post: got {st}\n{rss_page[:300]}'
+            assert b'<strong>RSS Error:</strong>' in rss_page and f'RSS on {driver}'.encode() in rss_page
+            st, _, _ = http_req(
+                port, f'/wp-json/wp/v2/posts/{rss_id}?force=true', method='DELETE',
                 cookie=auth_cookie,
                 headers={'X-WP-Nonce': nonce},
             )
