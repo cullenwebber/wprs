@@ -100,13 +100,13 @@ pub(crate) fn document_title<C: FeedContext>(
             None => unsupported("document titles for archives, searches and singular feeds"),
         };
     }
-    let paged = query
-        .vars
-        .get(&wprs_php::Key::from_bytes(b"paged".to_vec()))
-        .map_or(0, Value::to_int);
-    if paged >= 2 {
-        return unsupported("paged document titles");
-    }
+    let query_int = |name: &[u8]| {
+        query
+            .vars
+            .get(&wprs_php::Key::from_bytes(name.to_vec()))
+            .map_or(0, Value::to_int)
+    };
+    let (paged, page) = (query_int(b"paged"), query_int(b"page"));
     let name = bloginfo_raw(ctx, "name")?;
     let site = bytes(&apply_filters(
         ctx,
@@ -123,6 +123,15 @@ pub(crate) fn document_title<C: FeedContext>(
     ));
     let mut parts = wprs_php::PhpArray::new();
     parts.insert(wprs_php::Key::from_bytes(b"title".to_vec()), text(b""));
+    // Add a page number if necessary (is_404() took the branch above).
+    if paged >= 2 || page >= 2 {
+        let template = crate::i18n::translate(ctx, "Page %s")?;
+        let number = paged.max(page).to_string();
+        parts.insert(
+            wprs_php::Key::from_bytes(b"page".to_vec()),
+            text(crate::i18n::sprintf_str(&template, &[&number]).as_bytes()),
+        );
+    }
     parts.insert(wprs_php::Key::from_bytes(b"site".to_vec()), text(&site));
     let parts = match apply_filters(ctx, "document_title_parts", Value::Array(parts), &[]) {
         Value::Array(p) => p,
