@@ -1994,9 +1994,15 @@ fn after_insert<C: RestContext + 'static>(
     if let Some(Value::Array(meta)) = param(args, "meta")
         && let Some(Value::String(value)) = meta.get(&Key::from_bytes(b"footnotes".to_vec()))
     {
-        let value = value.clone();
-        // update_meta_value: no change when the one stored value is equal
-        // (sanitize_meta has no footnotes callback).
+        // sanitize_meta: _wp_filter_post_meta_footnotes, which
+        // _wp_footnotes_kses_init hooks for a user without unfiltered_html.
+        let value = if crate::can(ctx, b"unfiltered_html", &[])? {
+            value.clone()
+        } else {
+            wprs_formatting::footnotes::filter_post_meta_footnotes(ctx, value)
+                .map_err(|error| RestError::Unsupported(format!("footnotes kses: {error}")))?
+        };
+        // update_meta_value: no change when the one stored value is equal.
         let stored = meta_values(ctx, id, "footnotes")?;
         let same = stored.len() == 1
             && matches!(wprs_php::decode_stored(&stored[0]), Value::String(s) if s == value);
