@@ -2741,7 +2741,20 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
         "lostpassword" | "retrievepassword" => {
             let mut errors = WpError::default();
             if ctx.method == "POST" {
-                match page.retrieve_password(ctx)? {
+                // WPRS Security "generic login errors": an unknown account
+                // gets the same redirect as a sent reset mail.
+                let generic = ctx
+                    .plugin_extensions
+                    .security_policy
+                    .as_ref()
+                    .is_some_and(|p| p.generic_login_errors);
+                let failed = page.retrieve_password(ctx)?.filter(|failed| {
+                    !(generic
+                        && failed.errors.iter().all(|(code, ..)| {
+                            matches!(code.as_ref(), "invalid_email" | "invalidcombo")
+                        }))
+                });
+                match failed {
                     Some(failed) => errors = failed,
                     None => {
                         // $_REQUEST['redirect_to']: POST wins over GET.
