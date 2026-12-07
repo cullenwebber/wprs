@@ -62,9 +62,8 @@ NONCE_SALT = ""
 # WP_CRON_LOCK_TIMEOUT = 60
 # WP_HTTP_BLOCK_EXTERNAL = false    # true blocks outbound HTTP to other hosts, as in
 #                                   # WordPress: oEmbed lookups, pingbacks and link previews
-#                                   # fail. wprs doesn't fetch RSS block feeds, so a page with
-#                                   # an RSS block for another host returns 501 unless this is
-#                                   # true; with it, the block shows WordPress's "RSS Error".
+#                                   # fail, and external RSS blocks show WordPress's
+#                                   # blocked-request "RSS Error" notice.
 # Multisite is deferred. MULTISITE=true is refused before connecting/listening.
 # Without MULTISITE, defining SUBDOMAIN_INSTALL, VHOST or SUNRISE enables
 # multisite in WordPress even if false; wprs refuses those configurations too.

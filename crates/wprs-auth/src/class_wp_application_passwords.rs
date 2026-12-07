@@ -146,9 +146,9 @@ impl WpApplicationPasswords {
                 400,
             ));
         }
-        let new_password = random_alnum(Self::PW_LENGTH);
+        let new_password = random_alnum(Self::PW_LENGTH)?;
         let hashed = wp_fast_hash(new_password.as_bytes());
-        let uuid = random_uuid4();
+        let uuid = random_uuid4()?;
 
         let item = build_item(&uuid, app_id, &sanitized_name, hashed, now);
 
@@ -185,7 +185,7 @@ impl WpApplicationPasswords {
                 continue;
             };
             if item.get(&key("uuid")).is_none_or(|v| *v == Value::Null) {
-                item.insert(key("uuid"), Value::String(random_uuid4().into_bytes()));
+                item.insert(key("uuid"), Value::String(random_uuid4()?.into_bytes()));
                 changed = true;
             }
             out.insert(k.clone(), Value::Array(item));
@@ -247,9 +247,9 @@ impl WpApplicationPasswords {
                 400,
             ));
         }
-        let new_password = random_alnum(Self::PW_LENGTH);
+        let new_password = random_alnum(Self::PW_LENGTH)?;
         let hashed = wp_fast_hash(new_password.as_bytes());
-        let uuid = random_uuid4();
+        let uuid = random_uuid4()?;
         let now = ctx.app_passwords_now();
         let item = build_item(&uuid, app_id, &sanitized_name, hashed, now);
 
@@ -588,21 +588,29 @@ fn sanitize_name(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn random_alnum(len: usize) -> String {
-    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut buf = vec![0u8; len];
-    let _ = getrandom::fill(&mut buf);
-    buf.into_iter()
-        .map(|b| ALPHABET[(b as usize) % ALPHABET.len()] as char)
-        .collect()
+fn random_alnum(len: usize) -> Result<String, AppPasswordError> {
+    // Reuse rejection-sampled uniform CSPRNG generator (no modulo bias, fails closed on RNG error).
+    crate::pluggable::generate_password(len).map_err(|_| {
+        AppPasswordError::new(
+            "application_password_rng_failed",
+            "Could not generate a secure application password.",
+            500,
+        )
+    })
 }
 
-fn random_uuid4() -> String {
+fn random_uuid4() -> Result<String, AppPasswordError> {
     let mut b = [0u8; 16];
-    let _ = getrandom::fill(&mut b);
+    getrandom::fill(&mut b).map_err(|_| {
+        AppPasswordError::new(
+            "application_password_rng_failed",
+            "Could not generate a secure application password identifier.",
+            500,
+        )
+    })?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    format!(
+    Ok(format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         b[0],
         b[1],
@@ -620,7 +628,7 @@ fn random_uuid4() -> String {
         b[13],
         b[14],
         b[15]
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -805,5 +813,21 @@ mod tests {
             b"FastAppPass1234567890123",
             &fast
         ));
+    }
+
+    #[test]
+    fn random_generators_produce_valid_alnum_and_uuid4() {
+        let pw1 = random_alnum(WpApplicationPasswords::PW_LENGTH).unwrap();
+        let pw2 = random_alnum(WpApplicationPasswords::PW_LENGTH).unwrap();
+        assert_eq!(pw1.len(), WpApplicationPasswords::PW_LENGTH);
+        assert!(pw1.bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert_ne!(pw1, pw2);
+
+        let u1 = random_uuid4().unwrap();
+        let u2 = random_uuid4().unwrap();
+        assert_eq!(u1.len(), 36);
+        assert_eq!(&u1[14..15], "4");
+        assert!(matches!(&u1[19..20], "8" | "9" | "a" | "b"));
+        assert_ne!(u1, u2);
     }
 }

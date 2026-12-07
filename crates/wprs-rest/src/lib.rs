@@ -320,6 +320,15 @@ pub trait RestContext:
     fn disable_application_passwords(&self) -> bool {
         false
     }
+    /// If the client IP is currently locked out by the active security policy,
+    /// record the blocked attempt and return remaining lockout minutes.
+    fn auth_check_lockout(&self, _username: &str, _kind: &str) -> Option<u64> {
+        None
+    }
+    /// Record a failed authentication attempt for the current client IP.
+    fn auth_record_failure(&self, _username: &str, _kind: &str) {}
+    /// Clear tracked failed authentication attempts for the current client IP.
+    fn auth_clear_failures(&self) {}
     /// A configured EMPTY_TRASH_DAYS/WP_POST_REVISIONS-style constant whose
     /// write behaviour is not ported; writes refuse while one is set.
     fn unported_write_constant(&self) -> Option<&'static str> {

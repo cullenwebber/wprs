@@ -125,12 +125,23 @@ fn check_password_reset_key(
     Ok(Err("invalid_key"))
 }
 
+fn format_rp_set_cookie(rp_cookie: &str, value: &str, path: &str, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!("{rp_cookie}={value}; path={path}{secure_attr}; HttpOnly")
+}
+
+fn format_rp_clear_cookie(rp_cookie: &str, expires: &str, path: &str, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!("{rp_cookie}=%20; expires={expires}; Max-Age=0; path={path}{secure_attr}; HttpOnly")
+}
+
 /// The cookie, key check, validation and reset_password() steps.
 pub(super) fn prepare(
     ctx: &mut Ctx,
     query_get: &PhpArray,
     post: &PhpArray,
     headers: &mut Vec<(String, String)>,
+    secure_cookie: bool,
 ) -> Result<Prepared> {
     for hook in [
         "validate_password_reset",
@@ -161,10 +172,11 @@ pub(super) fn prepare(
         let value = [stripslashes(&login), b":".to_vec(), stripslashes(&key)].concat();
         headers.push((
             "Set-Cookie".into(),
-            format!(
-                "{rp_cookie}={}; path={}; HttpOnly",
-                rawurlencode(&value),
-                lossy(&rp_path)
+            format_rp_set_cookie(
+                &rp_cookie,
+                &rawurlencode(&value),
+                &lossy(&rp_path),
+                secure_cookie,
             ),
         ));
         // wp_safe_redirect( remove_query_arg( array( 'key', 'login' ) ) ).
@@ -220,10 +232,11 @@ pub(super) fn prepare(
                 + std::time::Duration::from_secs(u64::try_from(past).map_err(|_| "clock")?);
             headers.push((
                 "Set-Cookie".into(),
-                format!(
-                    "{rp_cookie}=%20; expires={}; Max-Age=0; path={}; HttpOnly",
-                    httpdate::fmt_http_date(expires),
-                    lossy(&rp_path)
+                format_rp_clear_cookie(
+                    &rp_cookie,
+                    &httpdate::fmt_http_date(expires),
+                    &lossy(&rp_path),
+                    secure_cookie,
                 ),
             ));
             let error = if code == "expired_key" {
@@ -505,5 +518,36 @@ impl Login {
         self.register_nav(ctx)?;
         self.w("\t\t</p>\n\t\t");
         self.footer(ctx, "pass1")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_rp_clear_cookie, format_rp_set_cookie};
+
+    #[test]
+    fn resetpass_cookie_adds_secure_flag_on_https() {
+        let http = format_rp_set_cookie("wp-resetpass-abc", "u%3Ak", "/wp-login.php", false);
+        assert_eq!(http, "wp-resetpass-abc=u%3Ak; path=/wp-login.php; HttpOnly");
+        let https = format_rp_set_cookie("wp-resetpass-abc", "u%3Ak", "/wp-login.php", true);
+        assert_eq!(
+            https,
+            "wp-resetpass-abc=u%3Ak; path=/wp-login.php; Secure; HttpOnly"
+        );
+
+        let clear_http = format_rp_clear_cookie(
+            "wp-resetpass-abc",
+            "Thu, 01 Jan 1970 00:00:00 GMT",
+            "/wp-login.php",
+            false,
+        );
+        assert!(!clear_http.contains("; Secure"));
+        let clear_https = format_rp_clear_cookie(
+            "wp-resetpass-abc",
+            "Thu, 01 Jan 1970 00:00:00 GMT",
+            "/wp-login.php",
+            true,
+        );
+        assert!(clear_https.contains("; Secure; HttpOnly"));
     }
 }

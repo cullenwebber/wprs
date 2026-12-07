@@ -5,7 +5,7 @@
 //! one `mod` line below.
 
 mod admin;
-mod auth;
+pub(crate) mod auth;
 mod feeds;
 mod formatting;
 mod hooks;

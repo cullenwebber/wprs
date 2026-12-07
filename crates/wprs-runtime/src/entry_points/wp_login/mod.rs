@@ -2646,7 +2646,7 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
 
     let mut reset_state = None;
     if matches!(action.as_str(), "resetpass" | "rp") {
-        match reset::prepare(ctx, &query_get, &post, &mut headers)? {
+        match reset::prepare(ctx, &query_get, &post, &mut headers, secure_cookie)? {
             reset::Prepared::Respond(response) => return Ok(Some(response)),
             reset::Prepared::Page(state) => reset_state = Some(state),
         }

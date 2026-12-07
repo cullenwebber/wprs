@@ -36,13 +36,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     used_prebuilt=0; \
     if [ "${BUILD_FROM_SOURCE}" != "1" ] && [ -n "${WPRS_PREBUILT_VERSION}" ] && [ -n "${rel_arch}" ]; then \
       url="https://github.com/cullenwebber/wprs/releases/download/v${WPRS_PREBUILT_VERSION}/wprs-${WPRS_PREBUILT_VERSION}-linux-${rel_arch}.tar.gz"; \
-      if curl -fsSL --retry 2 --max-time 60 "${url}" -o /tmp/wprs-prebuilt.tar.gz 2>/dev/null; then \
-        mkdir -p /tmp/wprs-prebuilt \
-        && tar -xzf /tmp/wprs-prebuilt.tar.gz --strip-components=1 -C /tmp/wprs-prebuilt \
-        && cp /tmp/wprs-prebuilt/bin/wprs /srv/bin/wprs \
-        && chmod 0755 /srv/bin/wprs \
-        && rm -rf /tmp/wprs-prebuilt /tmp/wprs-prebuilt.tar.gz \
-        && used_prebuilt=1; \
+      if curl -fsSL --retry 2 --max-time 60 "${url}" -o /tmp/wprs-prebuilt.tar.gz 2>/dev/null \
+         && curl -fsSL --retry 2 --max-time 30 "${url}.sha256" -o /tmp/wprs-prebuilt.tar.gz.sha256 2>/dev/null; then \
+        expected_sha="$(awk '{print $1}' /tmp/wprs-prebuilt.tar.gz.sha256)"; \
+        if [ -n "${expected_sha}" ] && printf '%s  /tmp/wprs-prebuilt.tar.gz\n' "${expected_sha}" | sha256sum -c - >/dev/null 2>&1; then \
+          mkdir -p /tmp/wprs-prebuilt \
+          && tar -xzf /tmp/wprs-prebuilt.tar.gz --strip-components=1 -C /tmp/wprs-prebuilt \
+          && cp /tmp/wprs-prebuilt/bin/wprs /srv/bin/wprs \
+          && chmod 0755 /srv/bin/wprs \
+          && used_prebuilt=1; \
+        fi; \
+        rm -rf /tmp/wprs-prebuilt /tmp/wprs-prebuilt.tar.gz /tmp/wprs-prebuilt.tar.gz.sha256; \
       fi; \
     fi; \
     if [ "${used_prebuilt}" != "1" ]; then \

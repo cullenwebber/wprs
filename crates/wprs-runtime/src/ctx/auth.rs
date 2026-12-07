@@ -25,15 +25,31 @@ impl wprs_auth::cookie::AuthContext for Ctx {
     }
 }
 
+/// Build `CapConstants` from `[wordpress]` entries in `wprs.toml`.
+pub(crate) fn cap_constants_from_map(
+    wp_constants: &std::collections::BTreeMap<String, config::Constant>,
+) -> wprs_auth::capabilities::CapConstants {
+    let flag = |name: &str| {
+        wp_constants
+            .get(name)
+            .is_some_and(config::Constant::to_bool)
+    };
+    wprs_auth::capabilities::CapConstants {
+        wp_debug: flag("WP_DEBUG"),
+        disallow_file_edit: flag("DISALLOW_FILE_EDIT"),
+        disallow_file_mods: flag("DISALLOW_FILE_MODS"),
+        allow_unfiltered_uploads: flag("ALLOW_UNFILTERED_UPLOADS"),
+        disallow_unfiltered_html: flag("DISALLOW_UNFILTERED_HTML"),
+    }
+}
+
 impl wprs_auth::capabilities::CapabilityContext for Ctx {
     fn cap_state(&mut self) -> &mut wprs_auth::capabilities::CapState {
         &mut self.caps
     }
-    /// wp-config defines none of DISALLOW_FILE_EDIT/MODS, ALLOW_UNFILTERED_UPLOADS
-    /// or DISALLOW_UNFILTERED_HTML for the served configuration; defined values
-    /// are not yet read from wprs.toml.
+    /// Read capability-affecting WordPress constants from `[wordpress]` in `wprs.toml`.
     fn cap_constants(&self) -> wprs_auth::capabilities::CapConstants {
-        wprs_auth::capabilities::CapConstants::default()
+        cap_constants_from_map(&self.wp_constants)
     }
     fn current_user_id(&self) -> u64 {
         self.current_user

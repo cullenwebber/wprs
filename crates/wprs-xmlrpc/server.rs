@@ -441,7 +441,48 @@ impl WpXmlrpcServer {
             return Err(LoginFailure::Fault(err));
         }
 
+        let policy = ctx.plugin_extensions.security_policy.clone();
+        let client_ip = ctx.request_ip.clone().unwrap_or_else(|| "unknown".into());
+        let username_str = String::from_utf8_lossy(username).into_owned();
+
+        // Check active IP lockout before touching the database or hashing passwords.
+        if let Some(ref sec) = policy
+            && sec.rate_limit_enabled
+            && let Some(ref gate) = ctx.plugin_extensions.security_gate
+            && let Some(remaining_mins) = gate.check_lockout(&client_ip)
+        {
+            gate.record_block(
+                &client_ip,
+                &username_str,
+                "xmlrpc_login",
+                &format!("rejected (locked out, {remaining_mins}m remaining)"),
+            );
+            let plural = if remaining_mins == 1 { "" } else { "s" };
+            let err = IxrError::new(
+                403,
+                format!(
+                    "Too many failed login attempts. Please try again in {remaining_mins} minute{plural}."
+                ),
+            );
+            self.auth_failed = true;
+            self.error = Some(err.clone());
+            return Err(LoginFailure::Fault(err));
+        }
+
         let fail_login = |server: &mut Self, ctx: &mut Ctx, wp_code: &str| -> LoginFailure {
+            if let Some(ref sec) = policy
+                && sec.rate_limit_enabled
+                && let Some(ref gate) = ctx.plugin_extensions.security_gate
+            {
+                let _ = gate.record_failure(
+                    &client_ip,
+                    &username_str,
+                    "xmlrpc_login",
+                    sec.max_login_attempts,
+                    sec.attempt_window_mins,
+                    sec.lockout_duration_mins,
+                );
+            }
             server.auth_failed = true;
             let base = IxrError::new(403, "Incorrect username or password.");
             let mut wp_err_props = PhpArray::new();
@@ -506,6 +547,12 @@ impl WpXmlrpcServer {
             return Err(fail_login(self, ctx, "incorrect_password"));
         }
 
+        if let Some(ref sec) = policy
+            && sec.rate_limit_enabled
+            && let Some(ref gate) = ctx.plugin_extensions.security_gate
+        {
+            gate.clear_failures(&client_ip);
+        }
         ctx.current_user = user_id;
         Ok(user_id)
     }
