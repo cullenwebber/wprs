@@ -294,6 +294,31 @@ pub fn text(value: &[u8]) -> Value {
     Value::String(value.to_vec())
 }
 
+/// WordPress `WP::parse_request()` core `_post_format_request` (admin branch)
+/// followed by `apply_filters( 'request', $query_vars )`.
+pub fn apply_request_filter(
+    ctx: &mut Ctx,
+    mut vars: wprs_php::PhpArray,
+) -> Result<wprs_php::PhpArray> {
+    // wp-includes/post-formats.php::_post_format_request(): in admin
+    // (`is_admin()` is true), rewrite bare core post format slugs to
+    // `post-format-<slug>` without overriding `post_type`.
+    const FORMAT_SLUGS: &[&str] = &[
+        "aside", "chat", "gallery", "link", "image", "quote", "status", "video", "audio",
+    ];
+    let format_key = wprs_php::Key::from_bytes(b"post_format".to_vec());
+    if let Some(Value::String(slug)) = vars.get(&format_key).cloned()
+        && FORMAT_SLUGS.iter().any(|s| s.as_bytes() == slug.as_slice())
+    {
+        let prefixed = [b"post-format-".as_slice(), slug.as_slice()].concat();
+        vars.insert(format_key, Value::String(prefixed));
+    }
+    match wprs_hooks::apply_filters(ctx, "request", Value::Array(vars), &[]) {
+        Value::Array(filtered) => Ok(filtered),
+        _ => unsupported("non-array request filter result"),
+    }
+}
+
 pub fn require_unhooked(ctx: &mut Ctx, hook: &str) -> Result<()> {
     // default-filters.php's list_cats wptexturize is applied by the screens
     // that print category names; only other callbacks refuse.

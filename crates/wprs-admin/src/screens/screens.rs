@@ -28,7 +28,7 @@ pub const SCREENS: &[Screen] = &[
     Screen::get("index.php", serve),
     Screen::get("tools.php", serve),
     Screen::get("media-new.php", serve),
-    Screen::get("edit.php", serve),
+    Screen::get_post("edit.php", serve),
     Screen::get("options-general.php", serve),
     Screen::get("options-reading.php", serve),
     Screen::get("options-discussion.php", serve),
@@ -209,21 +209,28 @@ fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> 
                 return die(ctx, &admin, &message, None, 500);
             }
         }
-        "edit.php" => match super::edit::prepare(ctx, &mut admin, &args)? {
-            Ok(table) => {
-                if let Some(response) = table.response {
-                    return Ok(response);
-                }
-                if let Some(location) = table.redirect.clone() {
-                    // set_pagination_args(): a page past the end redirects.
-                    let headers = page::response_headers(ctx, &admin)?;
-                    return login::redirect(ctx, headers, location, 302);
-                }
-                admin.screen.options = Some(super::edit::screen_options(&admin, &table)?);
-                list_table = Some(table);
+        "edit.php" => {
+            if ctx.method == "POST"
+                && let Some(response) = super::edit::handle_post(ctx, &admin, &args)?
+            {
+                return Ok(response);
             }
-            Err(message) => return die(ctx, &admin, &message, None, 403),
-        },
+            match super::edit::prepare(ctx, &mut admin, &args)? {
+                Ok(table) => {
+                    if let Some(response) = table.response {
+                        return Ok(response);
+                    }
+                    if let Some(location) = table.redirect.clone() {
+                        // set_pagination_args(): a page past the end redirects.
+                        let headers = page::response_headers(ctx, &admin)?;
+                        return login::redirect(ctx, headers, location, 302);
+                    }
+                    admin.screen.options = super::edit::screen_options(ctx, &admin, &table)?;
+                    list_table = Some(table);
+                }
+                Err(message) => return die(ctx, &admin, &message, None, 403),
+            }
+        }
         _ => {
             return die(
                 ctx,
@@ -896,6 +903,11 @@ fn editor_screen(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Re
         Ok(admin) => admin,
         Err(denied) => return Ok(denied),
     };
+    if pagenow == "post.php" && request.action.is_empty() {
+        let location = login::admin_url(ctx, "edit.php", "admin")?;
+        let headers = page::response_headers(ctx, &admin)?;
+        return login::redirect(ctx, headers, location, 302);
+    }
     if matches!(request.action.as_slice(), b"delete" | b"trash" | b"untrash") {
         return super::editor::post_action(ctx, &admin, &request, query);
     }

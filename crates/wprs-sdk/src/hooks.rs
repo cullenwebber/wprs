@@ -258,6 +258,12 @@ pub const RENDER_BLOCK: FilterHook<String> = FilterHook::new("render_block");
 pub const EXCERPT_LENGTH: FilterHook<i64> = FilterHook::new("excerpt_length");
 /// `excerpt_more` — filters the string in the "more" link displayed after a trimmed excerpt.
 pub const EXCERPT_MORE: FilterHook<String> = FilterHook::new("excerpt_more");
+/// `request` — filters the array of parsed query variables (`wp-includes/class-wp.php`, `wp-admin/edit.php`, `wp-admin/upload.php`).
+pub const REQUEST: FilterHook<PhpArray> = FilterHook::new("request");
+/// `post_row_actions` — filters the array of row action links on the Posts list table.
+pub const POST_ROW_ACTIONS: FilterHook<PhpArray> = FilterHook::new("post_row_actions");
+/// `page_row_actions` — filters the array of row action links on the Pages list table.
+pub const PAGE_ROW_ACTIONS: FilterHook<PhpArray> = FilterHook::new("page_row_actions");
 
 // ---------------------------------------------------------------------------
 // Core Action Catalogue (wp-includes/ & wp-admin/)
@@ -273,6 +279,14 @@ pub const INIT: ActionHook = ActionHook::new("init");
 pub const WP_LOADED: ActionHook = ActionHook::new("wp_loaded");
 /// `admin_init` — fires as an admin screen or script is being initialized (`wp-admin/admin.php`).
 pub const ADMIN_INIT: ActionHook = ActionHook::new("admin_init");
+/// `load-edit.php` — fires when the Posts/Pages list screen loads (`wp-admin/admin.php`).
+pub const LOAD_EDIT: ActionHook = ActionHook::new("load-edit.php");
+/// `load-post.php` — fires when the Edit Post screen loads (`wp-admin/admin.php`).
+pub const LOAD_POST: ActionHook = ActionHook::new("load-post.php");
+/// `load-post-new.php` — fires when the Add New Post screen loads (`wp-admin/admin.php`).
+pub const LOAD_POST_NEW: ActionHook = ActionHook::new("load-post-new.php");
+/// `load-upload.php` — fires when the Media Library screen loads (`wp-admin/admin.php`).
+pub const LOAD_UPLOAD: ActionHook = ActionHook::new("load-upload.php");
 /// `admin_menu` — fires before the administration menu loads (`wp-admin/includes/menu.php`).
 pub const ADMIN_MENU: ActionHook = ActionHook::new("admin_menu");
 /// `wp_enqueue_scripts` — fires when scripts and styles are enqueued (`wp-includes/script-loader.php`).

@@ -1,10 +1,10 @@
 #[allow(unused_imports)]
 use wprs_runtime::admin::{
-    INSTALLED_CLASSIC_THEMES, Result, ajax, block_editor_settings, comments_list, content_subdir,
-    cron, customize, dashboard, edit, edit_form_blocks, iframe_assets, list_table, media,
-    media_ajax, media_enqueue, menu, multisite_ops, options, page, permalink, profile,
-    require_unhooked, routes, screens, site_health, terms, text, theme_dir, theme_switch, themes,
-    unsupported,
+    INSTALLED_CLASSIC_THEMES, Result, ajax, apply_request_filter, block_editor_settings,
+    comments_list, content_subdir, cron, customize, dashboard, edit, edit_form_blocks,
+    iframe_assets, list_table, media, media_ajax, media_enqueue, menu, multisite_ops, options,
+    page, permalink, profile, require_unhooked, routes, screens, site_health, terms, text,
+    theme_dir, theme_switch, themes, unsupported,
 };
 
 #[path = "../../wprs-admin/src/screens/about.rs"]

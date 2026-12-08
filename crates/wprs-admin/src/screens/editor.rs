@@ -110,7 +110,7 @@ impl Request {
         if pagenow == "post.php"
             && !matches!(
                 request.action.as_slice(),
-                b"edit" | b"delete" | b"trash" | b"untrash"
+                b"" | b"edit" | b"delete" | b"trash" | b"untrash"
             )
         {
             return unsupported("post.php action");
@@ -194,23 +194,23 @@ pub(crate) fn prepare_new(
         )));
     }
     let id = super::dashboard::insert_auto_draft(ctx, admin.user_id, ty.name)?;
-    for hook in ["default_content", "default_title", "default_excerpt"] {
-        require_unhooked(ctx, hook)?;
-    }
     let Some(mut post) = load_post(ctx, id)? else {
         return Err("auto-draft vanished".into());
     };
     // get_default_post_to_edit: esc_html( wp_unslash( $_REQUEST[...] ) ) when
-    // !empty(), else empty defaults on the in-memory auto-draft.
-    let initial = |ctx: &mut Ctx, raw: Option<&Vec<u8>>| -> Result<Vec<u8>> {
-        match raw {
-            Some(v) if text(v).to_bool() => Ok(esc_html(ctx, v)?.into_bytes()),
-            _ => Ok(Vec::new()),
-        }
+    // !empty(), else empty defaults on the in-memory auto-draft, then
+    // default_content / default_title / default_excerpt filters.
+    let initial = |ctx: &mut Ctx, raw: Option<&Vec<u8>>, hook: &str| -> Result<Vec<u8>> {
+        let base = match raw {
+            Some(v) if text(v).to_bool() => esc_html(ctx, v)?.into_bytes(),
+            _ => Vec::new(),
+        };
+        let filtered = wprs_hooks::apply_filters(ctx, hook, Value::String(base), &[Value::Int(id)]);
+        Ok(filtered.to_string_bytes())
     };
-    let post_title = initial(ctx, request.post_title.as_ref())?;
-    let post_content = initial(ctx, request.content.as_ref())?;
-    let post_excerpt = initial(ctx, request.excerpt.as_ref())?;
+    let post_title = initial(ctx, request.post_title.as_ref(), "default_title")?;
+    let post_content = initial(ctx, request.content.as_ref(), "default_content")?;
+    let post_excerpt = initial(ctx, request.excerpt.as_ref(), "default_excerpt")?;
     set_field(&mut post, "post_title", &post_title);
     set_field(&mut post, "post_content", &post_content);
     set_field(&mut post, "post_excerpt", &post_excerpt);

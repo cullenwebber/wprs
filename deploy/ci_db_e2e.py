@@ -187,6 +187,9 @@ NONCE_SALT = "{'2'*64}"
                 '/wp-admin/',
                 '/wp-admin/edit.php',
                 '/wp-admin/post.php?post=1&action=edit',
+                '/wp-admin/post-new.php',
+                '/wp-admin/upload.php',
+                '/wp-admin/upload.php?mode=list',
                 '/wp-admin/edit-comments.php',
                 '/wp-admin/users.php',
                 '/wp-admin/options-general.php',
@@ -196,6 +199,42 @@ NONCE_SALT = "{'2'*64}"
             ]:
                 st, _, data = http_req(port, path, cookie=auth_cookie)
                 assert st == 200, f'[{driver}] admin {path}: got {st}\n{data[:300]}'
+
+            # post.php with no action redirects to edit.php; Screen Options POST verifies nonce.
+            st, hdrs, _ = http_req(port, '/wp-admin/post.php', cookie=auth_cookie)
+            assert st == 302 and {k.lower(): v for k, v in hdrs}.get('location', '').endswith('/wp-admin/edit.php'), (
+                f'[{driver}] bare post.php expected 302 to edit.php, got {st}'
+            )
+            st, _, edit_screen_html = http_req(port, '/wp-admin/edit.php', cookie=auth_cookie)
+            assert st == 200
+            screen_nonce_m = re.search(rb'name="screenoptionnonce" value="([0-9a-f]+)"', edit_screen_html)
+            assert screen_nonce_m, f'[{driver}] missing screenoptionnonce on edit.php'
+            st, _, _ = http_req(
+                port, '/wp-admin/edit.php', method='POST',
+                body=urlencode({
+                    'wp_screen_options[option]': 'edit_post_per_page',
+                    'wp_screen_options[value]': '25',
+                    'screenoptionnonce': 'badnonce',
+                    'screen-options-apply': 'Apply',
+                }).encode(),
+                cookie=auth_cookie,
+                headers={'Content-Type': 'application/x-www-form-urlencoded'},
+            )
+            assert st == 403, f'[{driver}] bad screenoptionnonce expected 403, got {st}'
+            st, _, _ = http_req(
+                port, '/wp-admin/edit.php', method='POST',
+                body=urlencode({
+                    'wp_screen_options[option]': 'edit_post_per_page',
+                    'wp_screen_options[value]': '25',
+                    'screenoptionnonce': screen_nonce_m.group(1).decode(),
+                    'screen-options-apply': 'Apply',
+                }).encode(),
+                cookie=auth_cookie,
+                headers={'Content-Type': 'application/x-www-form-urlencoded'},
+            )
+            assert st == 302, f'[{driver}] valid screen options POST expected 302, got {st}'
+            st, _, edit_after_opts = http_req(port, '/wp-admin/edit.php', cookie=auth_cookie)
+            assert st == 200 and b'value="25"' in edit_after_opts, f'[{driver}] saved per_page=25 not reflected on edit.php'
 
             _, _, post_html = http_req(port, '/wp-admin/post.php?post=1&action=edit', cookie=auth_cookie)
             api_pos = post_html.find(b'wpApiSettings')
