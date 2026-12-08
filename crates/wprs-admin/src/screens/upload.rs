@@ -319,11 +319,6 @@ pub(crate) fn prepare(
     admin.media_deprecated = arg_bytes(&request.get, "error").is_some_and(|e| e == b"deprecated");
     admin.enqueue_script("media-grid")?;
     admin.enqueue_script("media")?;
-    // wp_edit_attachments_query_vars() of a query without `s`: every value
-    // left is empty or ignored, so queryVars is an empty object.
-    for hook in ["upload_per_page", "edit_posts_per_page", "request"] {
-        require_unhooked(ctx, hook)?;
-    }
     let admin_url = login::admin_url(ctx, "", "admin")?;
     // parse_url( self_admin_url(), PHP_URL_PATH ).
     let after_scheme = admin_url
@@ -337,8 +332,8 @@ pub(crate) fn prepare(
     let mut settings = PhpArray::new();
     settings.insert(Key::from_bytes(b"adminUrl".to_vec()), Value::String(path));
     let settings = json(&Value::Array(settings))?;
-    // wp_edit_attachments_query_vars( $_GET without s ), then the empty and
-    // ignored values dropped: the remaining $_GET strings (item, error).
+    // wp_edit_attachments_query_vars( $_GET without s ), then apply_filters( 'request' ),
+    // then drop empty and ignored values (mode, post_type, post_status, posts_per_page).
     let mut vars = PhpArray::new();
     for (key, value) in request.get.iter() {
         if let (Key::String(name), Value::String(v)) = (key, value)
@@ -348,6 +343,27 @@ pub(crate) fn prepare(
         {
             vars.insert(key.clone(), value.clone());
         }
+    }
+    if wprs_hooks::HookContext::hooks(ctx)
+        .has("request", None, None)
+        .to_bool()
+    {
+        let filtered = super::apply_request_filter(ctx, vars)?;
+        let mut cleaned = PhpArray::new();
+        for (key, value) in filtered.iter() {
+            let ignored = matches!(
+                key,
+                Key::String(name)
+                    if matches!(
+                        name.as_slice(),
+                        b"mode" | b"post_type" | b"post_status" | b"posts_per_page"
+                    )
+            );
+            if !ignored && value.to_bool() {
+                cleaned.insert(key.clone(), value.clone());
+            }
+        }
+        vars = cleaned;
     }
     let vars = if vars.is_empty() {
         "{}".to_string()

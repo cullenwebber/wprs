@@ -146,8 +146,6 @@ pub(crate) fn prepare(ctx: &mut Ctx, admin: &mut Admin, args: &PhpArray) -> Resu
         "pre_months_dropdown_query",
         "months_dropdown_results",
         "restrict_manage_posts",
-        "upload_per_page",
-        "request",
         "post_mime_types",
         "pre_get_available_post_mime_types",
         "the_post",
@@ -218,6 +216,11 @@ pub(crate) fn prepare(ctx: &mut Ctx, admin: &mut Admin, args: &PhpArray) -> Resu
             if n < 1 { 20 } else { n }
         }
     };
+    let per_page = {
+        let filtered =
+            wprs_hooks::apply_filters(ctx, "upload_per_page", Value::Int(per_page), &[]).to_int();
+        if filtered < 1 { 20 } else { filtered }
+    };
     let mut mime_type: Option<&str> = None;
     for (key, _) in super::media_enqueue::POST_MIME_TYPES {
         if filter.as_deref() == Some(format!("post_mime_type:{key}").as_bytes()) {
@@ -273,6 +276,7 @@ pub(crate) fn prepare(ctx: &mut Ctx, admin: &mut Admin, args: &PhpArray) -> Resu
     for (name, value) in private {
         vars.insert(Key::from_bytes(name.as_bytes().to_vec()), value);
     }
+    let vars = super::apply_request_filter(ctx, vars)?;
     let mut query = wprs_query::wp_query::WpQuery::new_main(false);
     query.admin = true;
     query.get_s_nonempty = !empty(args, "s");

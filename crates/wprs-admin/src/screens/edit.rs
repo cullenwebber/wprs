@@ -332,6 +332,90 @@ fn sticky_posts(ctx: &mut Ctx) -> Result<Vec<i64>> {
     })
 }
 
+/// Handle POST requests to `edit.php` (Screen Options form submission).
+pub fn handle_post(ctx: &mut Ctx, admin: &Admin, args: &Args) -> Result<Option<crate::Response>> {
+    let post_type = admin.typenow.clone();
+    let caps = type_caps(&post_type);
+    if !can(ctx, caps.edit_posts, &[])? {
+        return super::screens::die(
+            ctx,
+            admin,
+            "<h1>You need a higher level of permission.</h1><p>Sorry, you are not allowed to edit posts in this post type.</p>",
+            None,
+            403,
+        )
+        .map(Some);
+    }
+    let post = wprs_php::functions::parse_str_arrays(&ctx.rest_body.0);
+    let screen_opts = post.get(&Key::from_bytes(b"wp_screen_options".to_vec()));
+    let apply_clicked = post
+        .get(&Key::from_bytes(b"screen-options-apply".to_vec()))
+        .is_some();
+    if screen_opts.is_none() && !apply_clicked {
+        let _ = args;
+        return Ok(None);
+    }
+    let nonce_val = match post.get(&Key::from_bytes(b"screenoptionnonce".to_vec())) {
+        Some(Value::String(s)) => s.clone(),
+        _ => Vec::new(),
+    };
+    if !super::media_ajax::verify_nonce(ctx, &nonce_val, "screen-options-nonce")? {
+        let referer = super::edit_form_blocks::wp_get_referer(ctx)?;
+        return super::options::nonce_ays(ctx, admin, referer.as_deref().map(str::as_bytes))
+            .map(Some);
+    }
+    let expected_opt = format!("edit_{post_type}_per_page");
+    if let Some(Value::Array(opts)) = screen_opts {
+        let opt_name = match opts.get(&Key::from_bytes(b"option".to_vec())) {
+            Some(Value::String(s)) => lossy(s),
+            _ => String::new(),
+        };
+        if opt_name == expected_opt
+            && let Some(raw_val) = opts.get(&Key::from_bytes(b"value".to_vec()))
+        {
+            let n = raw_val.to_int();
+            if (1..=999).contains(&n) {
+                super::page::update_user_option(ctx, admin.user_id, &opt_name, &n.to_string())?;
+            }
+        }
+    }
+    if let Some(Value::String(mode_raw)) = post.get(&Key::from_bytes(b"mode".to_vec())) {
+        let mode = match mode_raw.as_slice() {
+            b"list" => Some("list"),
+            b"excerpt" => Some("excerpt"),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            let current = match user_option(ctx, admin.user_id, "user-settings")? {
+                Value::String(s) => lossy(&s),
+                _ => String::new(),
+            };
+            let mut pairs: Vec<String> = current
+                .split('&')
+                .filter(|pair| !pair.is_empty() && !pair.starts_with("posts_list_mode="))
+                .map(str::to_string)
+                .collect();
+            pairs.push(format!("posts_list_mode={mode}"));
+            super::page::update_user_option(ctx, admin.user_id, "user-settings", &pairs.join("&"))?;
+        }
+    }
+    let fallback = if post_type == "post" {
+        crate::login::admin_url(ctx, "edit.php", "admin")?
+    } else {
+        crate::login::admin_url(ctx, &format!("edit.php?post_type={post_type}"), "admin")?
+    };
+    let sendback = match super::edit_form_blocks::wp_get_referer(ctx)? {
+        Some(referer) if !referer.is_empty() => {
+            let cleaned =
+                super::terms::remove_args(ctx, &["pagenum", "apage", "paged"], referer.as_bytes())?;
+            crate::login_post::safe_redirect(ctx, &cleaned, &fallback)?
+        }
+        _ => fallback,
+    };
+    let headers = super::page::response_headers(ctx, admin)?;
+    crate::login::redirect(ctx, headers, sendback, 302).map(Some)
+}
+
 /// edit.php up to admin-header.php. Err(message) dies with a 403.
 pub fn prepare(
     ctx: &mut Ctx,
@@ -360,25 +444,13 @@ pub fn prepare(
         "default_hidden_columns",
         "hidden_columns",
         "list_table_primary_column",
-        "post_row_actions",
-        "page_row_actions",
-        "quick_edit_enabled_for_post_type",
         "wp_list_table_show_post_checkbox",
-        "display_post_states",
         "post_states_html",
         "post_date_column_status",
         "post_date_column_time",
         "post_column_taxonomy_links",
         "add_inline_data",
         "bulk_post_updated_messages",
-        "views_edit-post",
-        "views_edit-page",
-        "bulk_actions-edit-post",
-        "bulk_actions-edit-page",
-        "edit_posts_per_page",
-        "edit_post_per_page",
-        "edit_page_per_page",
-        "request",
         "editable_slug",
         "quick_edit_custom_box",
         "bulk_edit_custom_box",
@@ -389,8 +461,6 @@ pub fn prepare(
         "wp_dropdown_users",
         "post_class_taxonomies",
         "screen_settings",
-        "screen_options_show_screen",
-        "screen_options_show_submit",
         "view_mode_post_types",
         "manage_posts_custom_column",
         "manage_pages_custom_column",
@@ -595,6 +665,66 @@ pub fn prepare(
         };
         return Ok(Ok(ListTable::redirect_only(post_type, location)));
     }
+    if let Some(ref custom_action) = current_action
+        && !selected_ids.is_empty()
+        && !matches!(
+            custom_action.as_slice(),
+            b"trash" | b"untrash" | b"delete" | b"edit"
+        )
+    {
+        let bulk_hook = format!("handle_bulk_actions-edit-{post_type}");
+        if ctx.hooks().has(&bulk_hook, None, None).to_bool() {
+            require_unhooked(ctx, "check_admin_referer")?;
+            let wpnonce = args.get("_wpnonce").unwrap_or_default();
+            if !super::media_ajax::verify_nonce(ctx, &wpnonce, "bulk-posts")? {
+                let referer = super::edit_form_blocks::wp_get_referer(ctx)?;
+                let response =
+                    super::options::nonce_ays(ctx, admin, referer.as_deref().map(str::as_bytes))?;
+                return Ok(Ok(ListTable::response_only(post_type, response)));
+            }
+            let fallback = if post_type == "post" {
+                crate::login::admin_url(ctx, "edit.php", "admin")?
+            } else {
+                crate::login::admin_url(ctx, &format!("edit.php?post_type={post_type}"), "admin")?
+            };
+            let sendback = match super::edit_form_blocks::wp_get_referer(ctx)? {
+                Some(referer) if !referer.contains("post.php") => referer.into_bytes(),
+                _ => fallback.clone(),
+            };
+            let sendback = super::terms::remove_args(
+                ctx,
+                &[
+                    "_wp_http_referer",
+                    "_wpnonce",
+                    "action",
+                    "action2",
+                    "bulk_action",
+                    "trashed",
+                    "untrashed",
+                    "deleted",
+                    "locked",
+                    "ids",
+                    "doaction",
+                    "delete_all",
+                    "delete_all2",
+                ],
+                &sendback,
+            )?;
+            let mut ids_arr = PhpArray::new();
+            for (i, id) in selected_ids.iter().enumerate() {
+                ids_arr.insert(Key::Int(i as i64), Value::Int(*id));
+            }
+            let filtered = wprs_hooks::apply_filters(
+                ctx,
+                &bulk_hook,
+                Value::String(sendback.clone()),
+                &[Value::String(custom_action.clone()), Value::Array(ids_arr)],
+            );
+            let raw_location = filtered.to_string_bytes();
+            let location = crate::login_post::safe_redirect(ctx, &raw_location, &fallback)?;
+            return Ok(Ok(ListTable::redirect_only(post_type, location)));
+        }
+    }
     if current_action.is_none() && !args.empty("_wp_http_referer") {
         let uri = ctx.request_uri.clone();
         let location = super::terms::remove_args(ctx, &["_wp_http_referer", "_wpnonce"], &uri)?;
@@ -672,12 +802,24 @@ pub fn prepare(
         None if args.is("post_status", "pending") => b"ASC".to_vec(),
         None => Vec::new(),
     };
-    let per_page = match user_option(ctx, uid, &format!("edit_{post_type}_per_page"))? {
+    let per_page_opt = format!("edit_{post_type}_per_page");
+    let per_page = match user_option(ctx, uid, &per_page_opt)? {
         Value::Bool(false) => 20,
         v => {
             let n = v.to_int();
             if n < 1 { 20 } else { n }
         }
+    };
+    let per_page = {
+        let by_opt = wprs_hooks::apply_filters(ctx, &per_page_opt, Value::Int(per_page), &[]);
+        let by_posts = wprs_hooks::apply_filters(
+            ctx,
+            "edit_posts_per_page",
+            by_opt,
+            &[text(post_type.as_bytes())],
+        )
+        .to_int();
+        if by_posts < 1 { 20 } else { by_posts }
     };
     let orderby_empty = orderby.is_empty() || orderby == b"0";
     let mut extra: Vec<(&str, Value)> = vec![
@@ -712,7 +854,7 @@ pub fn prepare(
     // WP::parse_request(): public query variables (extra first, then $_GET),
     // then the private ones from the extra arguments.
     let mut vars = PhpArray::new();
-    const PUBLIC: [&str; 12] = [
+    const PUBLIC: [&str; 13] = [
         "m",
         "cat",
         "s",
@@ -725,6 +867,7 @@ pub fn prepare(
         "taxonomy",
         "term",
         "post_type",
+        "post_format",
     ];
     for name in PUBLIC {
         let value = match extra.iter().find(|(n, _)| *n == name) {
@@ -742,6 +885,10 @@ pub fn prepare(
                 "cat" | "author" => {
                     let clean = filter_ascii_bytes(&raw, b",-");
                     (!clean.is_empty()).then_some(Value::String(clean))
+                }
+                "post_format" => {
+                    let clean = sanitize_key_bytes(&raw);
+                    (!clean.is_empty()).then_some(Value::String(clean.into_bytes()))
                 }
                 "s" => Some(Value::String(slash_bytes(&raw))),
                 _ => Some(Value::String(raw)),
@@ -781,6 +928,7 @@ pub fn prepare(
             vars.insert(Key::from_bytes(name.as_bytes().to_vec()), v.clone());
         }
     }
+    let vars = super::apply_request_filter(ctx, vars)?;
     let mut query = wprs_query::wp_query::WpQuery::new_main(false);
     query.admin = true;
     query.get_s_nonempty = !args.empty("s");
@@ -1109,7 +1257,15 @@ fn page_rows(
 }
 
 /// The Columns, Pagination and View mode screen options.
-pub fn screen_options(admin: &Admin, table: &ListTable) -> Result<String> {
+pub fn screen_options(ctx: &mut Ctx, admin: &Admin, table: &ListTable) -> Result<Option<String>> {
+    if !wprs_hooks::apply_filters(ctx, "screen_options_show_screen", Value::Bool(true), &[])
+        .to_bool()
+    {
+        return Ok(None);
+    }
+    let show_submit =
+        wprs_hooks::apply_filters(ctx, "screen_options_show_submit", Value::Bool(true), &[])
+            .to_bool();
     let mut out =
         String::from("\t\t<fieldset class=\"metabox-prefs\">\n\t\t<legend>Columns</legend>\n\t\t");
     // WP_Screen::render_list_table_columns_preferences(): the columns except
@@ -1134,8 +1290,13 @@ pub fn screen_options(admin: &Admin, table: &ListTable) -> Result<String> {
     } else {
         (" checked='checked'", "")
     };
-    out.push_str(&format!("\n\t\t</fieldset>\n\t\t\t\t<fieldset class=\"screen-options\">\n\t\t<legend>Pagination</legend>\n\t\t\t\t\t\t\t<label for=\"{option}\">Number of items per page:</label>\n\t\t\t\t<input type=\"number\" step=\"1\" min=\"1\" max=\"999\" class=\"screen-per-page small-text\" name=\"wp_screen_options[value]\"\n\t\t\t\t\tid=\"{option}\"\n\t\t\t\t\tvalue=\"{}\" />\n\t\t\t\t\t\t\t<input type=\"hidden\" name=\"wp_screen_options[option]\" value=\"{option}\" />\n\t\t</fieldset>\n\t\t\t\t<fieldset class=\"metabox-prefs view-mode\">\n\t\t\t<legend>View mode</legend>\n\t\t\t<label for=\"list-view-mode\">\n\t\t\t\t<input id=\"list-view-mode\" type=\"radio\" name=\"mode\" value=\"list\" {list_checked} />\n\t\t\t\tCompact view\t\t\t</label>\n\t\t\t<label for=\"excerpt-view-mode\">\n\t\t\t\t<input id=\"excerpt-view-mode\" type=\"radio\" name=\"mode\" value=\"excerpt\" {excerpt_checked} />\n\t\t\t\tExtended view\t\t\t</label>\n\t\t</fieldset>\n\t\t<p class=\"submit\"><input type=\"submit\" name=\"screen-options-apply\" id=\"screen-options-apply\" class=\"button button-primary\" value=\"Apply\"  /></p>", table.per_page));
-    Ok(out)
+    let submit = if show_submit {
+        "\n\t\t<p class=\"submit\"><input type=\"submit\" name=\"screen-options-apply\" id=\"screen-options-apply\" class=\"button button-primary\" value=\"Apply\"  /></p>"
+    } else {
+        ""
+    };
+    out.push_str(&format!("\n\t\t</fieldset>\n\t\t\t\t<fieldset class=\"screen-options\">\n\t\t<legend>Pagination</legend>\n\t\t\t\t\t\t\t<label for=\"{option}\">Number of items per page:</label>\n\t\t\t\t<input type=\"number\" step=\"1\" min=\"1\" max=\"999\" class=\"screen-per-page small-text\" name=\"wp_screen_options[value]\"\n\t\t\t\t\tid=\"{option}\"\n\t\t\t\t\tvalue=\"{}\" />\n\t\t\t\t\t\t\t<input type=\"hidden\" name=\"wp_screen_options[option]\" value=\"{option}\" />\n\t\t</fieldset>\n\t\t\t\t<fieldset class=\"metabox-prefs view-mode\">\n\t\t\t<legend>View mode</legend>\n\t\t\t<label for=\"list-view-mode\">\n\t\t\t\t<input id=\"list-view-mode\" type=\"radio\" name=\"mode\" value=\"list\" {list_checked} />\n\t\t\t\tCompact view\t\t\t</label>\n\t\t\t<label for=\"excerpt-view-mode\">\n\t\t\t\t<input id=\"excerpt-view-mode\" type=\"radio\" name=\"mode\" value=\"excerpt\" {excerpt_checked} />\n\t\t\t\tExtended view\t\t\t</label>\n\t\t</fieldset>{submit}", table.per_page));
+    Ok(Some(out))
 }
 
 /// number_format_i18n() for the default locale.
@@ -1298,18 +1459,50 @@ fn views(ctx: &mut Ctx, admin: &Admin, table: &ListTable) -> Result<String> {
             .screen
             .render_screen_reader_content("heading_views", "h2"),
     );
-    out.push_str("<ul class='subsubsub'>\n");
-    let items: Vec<String> = links
-        .into_iter()
-        .map(|(class, url, label, current)| {
+    let views_hook = format!("views_edit-{post_type}");
+    let items: Vec<String> = if ctx.hooks().has(&views_hook, None, None).to_bool() {
+        let mut arr = PhpArray::new();
+        for (class, url, label, current) in links {
             let current = if current {
                 " class=\"current\" aria-current=\"page\""
             } else {
                 ""
             };
-            format!("\t<li class='{class}'><a href=\"{url}\"{current}>{label}</a>")
-        })
-        .collect();
+            arr.insert(
+                Key::from_bytes(class.into_bytes()),
+                Value::String(format!("<a href=\"{url}\"{current}>{label}</a>").into_bytes()),
+            );
+        }
+        let filtered = wprs_hooks::apply_filters(ctx, &views_hook, Value::Array(arr), &[]);
+        let mut rendered = Vec::new();
+        if let Value::Array(map) = filtered {
+            for (k, v) in map.iter() {
+                let class = match k {
+                    Key::String(s) => esc_attr(ctx, s)?,
+                    Key::Int(n) => n.to_string(),
+                };
+                let link_html = lossy(&v.to_string_bytes());
+                rendered.push(format!("\t<li class='{class}'>{link_html}"));
+            }
+        }
+        rendered
+    } else {
+        links
+            .into_iter()
+            .map(|(class, url, label, current)| {
+                let current = if current {
+                    " class=\"current\" aria-current=\"page\""
+                } else {
+                    ""
+                };
+                format!("\t<li class='{class}'><a href=\"{url}\"{current}>{label}</a>")
+            })
+            .collect()
+    };
+    if items.is_empty() {
+        return Ok(String::new());
+    }
+    out.push_str("<ul class='subsubsub'>\n");
     out.push_str(&items.join(" |</li>\n"));
     out.push_str("</li>\n</ul>");
     Ok(out)
@@ -1489,19 +1682,42 @@ fn tablenav(ctx: &mut Ctx, admin: &Admin, table: &ListTable, which: &str) -> Res
         "\t\t\t\t<div class=\"alignleft actions bulkactions{visibility}\">\n\t\t\t"
     ));
     // get_bulk_actions().
-    let mut actions = Vec::new();
+    let mut actions: Vec<(String, String)> = Vec::new();
     if can(ctx, caps.edit_posts, &[])? {
         if table.is_trash {
-            actions.push(("untrash", "Restore"));
+            actions.push(("untrash".into(), "Restore".into()));
         } else {
-            actions.push(("edit", "Bulk edit"));
+            actions.push(("edit".into(), "Bulk edit".into()));
         }
     }
     if can(ctx, caps.delete_posts, &[])? {
         if table.is_trash {
-            actions.push(("delete", "Delete permanently"));
+            actions.push(("delete".into(), "Delete permanently".into()));
         } else {
-            actions.push(("trash", "Move to Trash"));
+            actions.push(("trash".into(), "Move to Trash".into()));
+        }
+    }
+    let bulk_hook = format!("bulk_actions-edit-{}", table.post_type);
+    if ctx.hooks().has(&bulk_hook, None, None).to_bool() {
+        let mut arr = PhpArray::new();
+        for (value, label) in &actions {
+            arr.insert(
+                Key::from_bytes(value.as_bytes().to_vec()),
+                Value::String(label.as_bytes().to_vec()),
+            );
+        }
+        if let Value::Array(filtered) =
+            wprs_hooks::apply_filters(ctx, &bulk_hook, Value::Array(arr), &[])
+        {
+            actions.clear();
+            for (k, v) in filtered.iter() {
+                let value = match k {
+                    Key::String(s) => esc_attr(ctx, s)?,
+                    Key::Int(n) => n.to_string(),
+                };
+                let label = esc_html(ctx, &v.to_string_bytes())?;
+                actions.push((value, label));
+            }
         }
     }
     if !actions.is_empty() {
@@ -1572,7 +1788,31 @@ pub fn pagination_html(
     } else {
         format!("{} items", number(total))
     };
-    require_unhooked(ctx, "removable_query_args")?;
+    let removable: Vec<(Vec<u8>, Value)> = if ctx
+        .hooks()
+        .has("removable_query_args", None, None)
+        .to_bool()
+    {
+        let mut defaults = PhpArray::new();
+        for (i, a) in super::page::REMOVABLE_QUERY_ARGS.iter().enumerate() {
+            defaults.insert(Key::Int(i as i64), text(a.as_bytes()));
+        }
+        match wprs_hooks::apply_filters(ctx, "removable_query_args", Value::Array(defaults), &[]) {
+            Value::Array(arr) => arr
+                .iter()
+                .map(|(_, v)| (v.to_string_bytes(), Value::Bool(false)))
+                .collect(),
+            _ => super::page::REMOVABLE_QUERY_ARGS
+                .iter()
+                .map(|a| (a.as_bytes().to_vec(), Value::Bool(false)))
+                .collect(),
+        }
+    } else {
+        super::page::REMOVABLE_QUERY_ARGS
+            .iter()
+            .map(|a| (a.as_bytes().to_vec(), Value::Bool(false)))
+            .collect()
+    };
     let host = lossy(&ctx.request_host.clone());
     let uri = lossy(&ctx.request_uri.clone());
     let scheme = if ctx.is_ssl()
@@ -1585,10 +1825,6 @@ pub fn pagination_html(
         "http"
     };
     let current_url = format!("{scheme}://{host}{uri}");
-    let removable: Vec<(Vec<u8>, Value)> = super::page::REMOVABLE_QUERY_ARGS
-        .iter()
-        .map(|a| (a.as_bytes().to_vec(), Value::Bool(false)))
-        .collect();
     let current_url = if uri.contains('?') {
         wprs_formatting::query_arg::add_query_arg(ctx, &removable, current_url.as_bytes())
             .map_err(|e| e.to_string())?
@@ -2291,42 +2527,59 @@ fn row(
         out.push_str(&format!("{pad}<span>{title}{nolink}</span>"));
     }
     // _post_states().
-    let mut states = Vec::new();
+    let mut states: Vec<String> = Vec::new();
     if !password.is_empty() {
-        states.push("Password protected");
+        states.push("Password protected".into());
     }
     let request_status = table.args.get("post_status").unwrap_or_default();
     if status == "private" && request_status != b"private" {
-        states.push("Private");
+        states.push("Private".into());
     }
     if status == "draft" || status == "trash" {
         if post_meta_first(ctx, id, "_customize_changeset_uuid")?
             .is_some_and(|v| !v.is_empty() && v != b"0")
         {
-            states.push("Customization Draft");
+            states.push("Customization Draft".into());
         } else if status == "draft" && request_status != b"draft" {
-            states.push("Draft");
+            states.push("Draft".into());
         }
     }
     if status == "pending" && request_status != b"pending" {
-        states.push("Pending");
+        states.push("Pending".into());
     }
     if is_sticky {
-        states.push("Sticky");
+        states.push("Sticky".into());
     }
     if status == "future" {
-        states.push("Scheduled");
+        states.push("Scheduled".into());
     }
     if option_bytes(ctx, "show_on_front")? == b"page" {
         if int(&option_bytes(ctx, "page_on_front")?) == id {
-            states.push("Front Page");
+            states.push("Front Page".into());
         }
         if int(&option_bytes(ctx, "page_for_posts")?) == id {
-            states.push("Posts Page");
+            states.push("Posts Page".into());
         }
     }
     if int(&option_bytes(ctx, "wp_page_for_privacy_policy")?) == id {
-        states.push("Privacy Policy Page");
+        states.push("Privacy Policy Page".into());
+    }
+    if ctx.hooks().has("display_post_states", None, None).to_bool() {
+        let mut arr = PhpArray::new();
+        for (i, state) in states.iter().enumerate() {
+            arr.insert(Key::Int(i as i64), Value::String(state.as_bytes().to_vec()));
+        }
+        if let Value::Array(filtered) = wprs_hooks::apply_filters(
+            ctx,
+            "display_post_states",
+            Value::Array(arr),
+            &[Value::Int(id)],
+        ) {
+            states.clear();
+            for (_, v) in filtered.iter() {
+                states.push(esc_html(ctx, &v.to_string_bytes())?);
+            }
+        }
     }
     if !states.is_empty() {
         out.push_str(" &mdash; ");
@@ -2396,7 +2649,15 @@ fn row(
                 esc_attr(ctx, format!("Edit &#8220;{title}&#8221;").as_bytes())?
             ),
         ));
-        if table.post_type != "wp_block" {
+        let quick_edit_enabled = table.post_type != "wp_block"
+            && wprs_hooks::apply_filters(
+                ctx,
+                "quick_edit_enabled_for_post_type",
+                Value::Bool(true),
+                &[text(table.post_type.as_bytes())],
+            )
+            .to_bool();
+        if quick_edit_enabled {
             actions.push(("inline hide-if-no-js".into(), format!("<button type=\"button\" class=\"button-link editinline\" aria-label=\"{}\" aria-expanded=\"false\">Quick&nbsp;Edit</button>", esc_attr(ctx, format!("Quick edit &#8220;{title}&#8221; inline").as_bytes())?)));
         }
     }
@@ -2453,6 +2714,33 @@ fn row(
                 esc_attr(ctx, format!("Export &#8220;{title}&#8221; as JSON").as_bytes())?
             ),
         ));
+    }
+    let row_actions_hook = if table.hierarchical {
+        "page_row_actions"
+    } else {
+        "post_row_actions"
+    };
+    if ctx.hooks().has(row_actions_hook, None, None).to_bool() {
+        let mut arr = PhpArray::new();
+        for (class, link) in &actions {
+            arr.insert(
+                Key::from_bytes(class.as_bytes().to_vec()),
+                Value::String(link.as_bytes().to_vec()),
+            );
+        }
+        if let Value::Array(filtered) =
+            wprs_hooks::apply_filters(ctx, row_actions_hook, Value::Array(arr), &[Value::Int(id)])
+        {
+            actions.clear();
+            for (k, v) in filtered.iter() {
+                let class = match k {
+                    Key::String(s) => esc_attr(ctx, s)?,
+                    Key::Int(n) => n.to_string(),
+                };
+                let link = lossy(&v.to_string_bytes());
+                actions.push((class, link));
+            }
+        }
     }
     // row_actions().
     if !actions.is_empty() {
@@ -2932,7 +3220,15 @@ pub fn render(ctx: &mut Ctx, admin: &mut Admin, table: &ListTable) -> Result<Str
         out.push_str(&tablenav(ctx, admin, table, "bottom")?);
     }
     out.push_str("\n</form>\n\n");
-    if table.has_items {
+    if table.has_items
+        && wprs_hooks::apply_filters(
+            ctx,
+            "quick_edit_enabled_for_post_type",
+            Value::Bool(true),
+            &[text(table.post_type.as_bytes())],
+        )
+        .to_bool()
+    {
         out.push_str(&inline_edit(ctx, admin, table)?);
     }
     out.push_str("\n<div id=\"ajax-response\"></div>\n<div class=\"clear\"></div>\n</div>\n\n");
@@ -3480,5 +3776,576 @@ mod tests {
             String::from_utf8(escaped).expect("utf8"),
             "a &lt; &quot;b&quot; &amp; &#039;c&#039; \u{fffd}"
         );
+    }
+
+    #[cfg(feature = "sqlite")]
+    mod sqlite_tests {
+        use super::*;
+
+        struct TestSite {
+            db: std::sync::Arc<wprs_db::Database>,
+            secrets: std::sync::Arc<wprs_auth::cookie::Secrets>,
+            path: std::path::PathBuf,
+        }
+
+        impl TestSite {
+            fn new(tag: &str) -> Self {
+                static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "wprs-edit-test-{tag}-{}-{n}.sqlite",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_file(&path);
+                let cfg = wprs_db::DatabaseConfig {
+                    driver: Some(wprs_db::DatabaseDriver::Sqlite),
+                    url: None,
+                    path: Some(path.to_string_lossy().into_owned()),
+                    ssl_mode: None,
+                    host: "localhost".into(),
+                    port: 3306,
+                    socket: None,
+                    name: String::new(),
+                    user: String::new(),
+                    password: String::new(),
+                    charset: "utf8mb4".into(),
+                    collate: String::new(),
+                    prefix: "wp_".into(),
+                    pool_max: 16,
+                    timeout_seconds: 10,
+                };
+                crate::install::install_site(
+                    &cfg,
+                    std::sync::Arc::new(wprs_mail::MailConfig::default()),
+                    &wprs_admin::upgrade::Install {
+                        title: b"Test Site",
+                        user_name: b"admin",
+                        user_email: b"admin@example.test",
+                        public: true,
+                        password: b"TestPass123!",
+                        url: "http://example.test",
+                        is_ssl: false,
+                        force_ssl_admin: false,
+                        language: b"",
+                    },
+                )
+                .expect("install_site");
+                let db = std::sync::Arc::new(wprs_db::Database::connect(&cfg).expect("connect"));
+                let secrets = std::sync::Arc::new(wprs_auth::cookie::Secrets::new(|name| {
+                    Some(format!("test-secret-{name}-0123456789abcdef").into_bytes())
+                }));
+                Self { db, secrets, path }
+            }
+
+            fn ctx(&self, method: &str, uri: &str) -> Ctx {
+                let conn = self.db.connection().expect("conn");
+                let mut ctx = Ctx::new(method, std::sync::Arc::clone(&self.db), conn);
+                ctx.secrets = std::sync::Arc::clone(&self.secrets);
+                ctx.request_host = b"example.test".to_vec();
+                ctx.request_uri = uri.as_bytes().to_vec();
+                ctx
+            }
+
+            fn auth_cookies_for(&self, login: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+                use wprs_auth::cookie::SessionStore as _;
+                let mut ctx = self.ctx("GET", "/wp-admin/edit.php");
+                let user = ctx.user_by_login(login).expect("lookup").expect("user");
+                let token = b"test-session-token-0123456789abcdef";
+                let verifier = wprs_auth::cookie::sha256_hex(token);
+                let expiration = ctx.now() + 86_400;
+                let mut session = PhpArray::new();
+                session.insert(
+                    Key::from_bytes(b"expiration".to_vec()),
+                    Value::Int(expiration),
+                );
+                let mut sessions = PhpArray::new();
+                sessions.insert(
+                    Key::from_bytes(verifier.into_bytes()),
+                    Value::Array(session),
+                );
+                let encoded =
+                    wprs_php::storage::encode_stored(&Value::Array(sessions)).expect("encode");
+                let esc = lossy(&wprs_db::esc_sql(&encoded));
+                let uid = user.id;
+                ctx.query_rows(&format!(
+                "INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES ({uid}, 'session_tokens', '{esc}')"
+            ))
+            .expect("insert session_tokens");
+                let names = wprs_auth::cookie::CookieNames::new(b"http://example.test");
+                let auth = wprs_auth::cookie::wp_generate_auth_cookie(
+                    &mut ctx, &user, expiration, "auth", token,
+                )
+                .expect("auth cookie");
+                let logged_in = wprs_auth::cookie::wp_generate_auth_cookie(
+                    &mut ctx,
+                    &user,
+                    expiration,
+                    "logged_in",
+                    token,
+                )
+                .expect("logged_in cookie");
+                vec![
+                    (names.auth.into_bytes(), auth),
+                    (names.logged_in.into_bytes(), logged_in),
+                ]
+            }
+
+            fn create_subscriber(&self) -> u64 {
+                let mut ctx = self.ctx("GET", "/");
+                ctx.query_rows(
+                "INSERT INTO wp_users (user_login, user_pass, user_nicename, user_email, user_registered, user_status, display_name) VALUES ('subuser', 'x', 'subuser', 'sub@example.test', '2026-01-01 00:00:00', 0, 'Sub User')",
+            )
+            .expect("insert subscriber");
+                let uid = int(ctx
+                    .query_column("SELECT ID FROM wp_users WHERE user_login = 'subuser'")
+                    .expect("sub id")
+                    .first()
+                    .expect("row")) as u64;
+                let mut caps = PhpArray::new();
+                caps.insert(Key::from_bytes(b"subscriber".to_vec()), Value::Bool(true));
+                let encoded = wprs_php::storage::encode_stored(&Value::Array(caps)).expect("caps");
+                let esc = lossy(&wprs_db::esc_sql(&encoded));
+                ctx.query_rows(&format!(
+                "INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES ({uid}, 'wp_capabilities', '{esc}')"
+            ))
+            .expect("insert subscriber caps");
+                uid
+            }
+
+            fn insert_post(&self, title: &str, status: &str) -> i64 {
+                let mut ctx = self.ctx("GET", "/");
+                let esc_title = lossy(&wprs_db::esc_sql(title.as_bytes()));
+                let esc_status = lossy(&wprs_db::esc_sql(status.as_bytes()));
+                ctx.query_rows(&format!(
+                "INSERT INTO wp_posts (post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, to_ping, pinged, post_modified, post_modified_gmt, post_content_filtered, post_parent, guid, menu_order, post_type, post_mime_type, comment_count) VALUES (1, '2026-01-02 00:00:00', '2026-01-02 00:00:00', 'body', '{esc_title}', '', '{esc_status}', 'open', 'open', '', 'slug-item', '', '', '2026-01-02 00:00:00', '2026-01-02 00:00:00', '', 0, 'http://example.test/?p=99', 0, 'post', '', 0)"
+            ))
+            .expect("insert post");
+                int(ctx
+                    .query_column("SELECT MAX(ID) FROM wp_posts")
+                    .expect("max id")
+                    .first()
+                    .expect("row"))
+            }
+        }
+
+        impl Drop for TestSite {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.path);
+                let _ = std::fs::remove_file(format!("{}-wal", self.path.display()));
+                let _ = std::fs::remove_file(format!("{}-shm", self.path.display()));
+            }
+        }
+
+        #[test]
+        fn edit_php_runs_request_and_admin_screen_callbacks() {
+            let site = TestSite::new("request-callbacks");
+            let _extra_id = site.insert_post("Filtered Needle Title", "publish");
+            let cookies = site.auth_cookies_for(b"admin");
+
+            let mut ctx = site.ctx("GET", "/wp-admin/edit.php");
+            ctx.cookies = cookies.clone();
+            let load_fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let load_flag = std::sync::Arc::clone(&load_fired);
+            ctx.hooks().add(
+                "load-edit.php",
+                "test_load_edit",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 0,
+                    function: std::sync::Arc::new(move |_: &mut Ctx, _| {
+                        load_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Value::Null
+                    }),
+                },
+            );
+            ctx.hooks().add(
+                "request",
+                "test_request_filter",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 1,
+                    function: std::sync::Arc::new(|_: &mut Ctx, args: &[Value]| {
+                        let mut vars = match args.first().cloned() {
+                            Some(Value::Array(arr)) => arr,
+                            _ => PhpArray::new(),
+                        };
+                        vars.insert(
+                            Key::from_bytes(b"s".to_vec()),
+                            Value::String(b"Filtered Needle".to_vec()),
+                        );
+                        Value::Array(vars)
+                    }),
+                },
+            );
+            ctx.hooks().add(
+                "edit_posts_per_page",
+                "test_per_page",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 2,
+                    function: std::sync::Arc::new(|_: &mut Ctx, _| Value::Int(15)),
+                },
+            );
+            ctx.hooks().add(
+                "post_row_actions",
+                "test_row_actions",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 2,
+                    function: std::sync::Arc::new(|_: &mut Ctx, args: &[Value]| {
+                        let mut actions = match args.first().cloned() {
+                            Some(Value::Array(arr)) => arr,
+                            _ => PhpArray::new(),
+                        };
+                        actions.insert(
+                            Key::from_bytes(b"duplicate".to_vec()),
+                            Value::String(b"<a href=\"#dup\">Duplicate</a>".to_vec()),
+                        );
+                        Value::Array(actions)
+                    }),
+                },
+            );
+            ctx.hooks().add(
+                "views_edit-post",
+                "test_views",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 1,
+                    function: std::sync::Arc::new(|_: &mut Ctx, args: &[Value]| {
+                        let mut views = match args.first().cloned() {
+                            Some(Value::Array(arr)) => arr,
+                            _ => PhpArray::new(),
+                        };
+                        views.insert(
+                            Key::from_bytes(b"featured".to_vec()),
+                            Value::String(b"<a href=\"edit.php?featured=1\">Featured</a>".to_vec()),
+                        );
+                        Value::Array(views)
+                    }),
+                },
+            );
+            ctx.hooks().add(
+                "bulk_actions-edit-post",
+                "test_bulk_actions",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 1,
+                    function: std::sync::Arc::new(|_: &mut Ctx, args: &[Value]| {
+                        let mut actions = match args.first().cloned() {
+                            Some(Value::Array(arr)) => arr,
+                            _ => PhpArray::new(),
+                        };
+                        actions.insert(
+                            Key::from_bytes(b"mark_featured".to_vec()),
+                            Value::String(b"Mark Featured".to_vec()),
+                        );
+                        Value::Array(actions)
+                    }),
+                },
+            );
+            ctx.hooks().add(
+                "display_post_states",
+                "test_post_states",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 2,
+                    function: std::sync::Arc::new(|_: &mut Ctx, args: &[Value]| {
+                        let mut states = match args.first().cloned() {
+                            Some(Value::Array(arr)) => arr,
+                            _ => PhpArray::new(),
+                        };
+                        states.insert(
+                            Key::from_bytes(b"custom".to_vec()),
+                            Value::String(b"Featured".to_vec()),
+                        );
+                        Value::Array(states)
+                    }),
+                },
+            );
+
+            let resp = crate::admin::serve(&mut ctx, "/wp-admin/edit.php", "")
+                .expect("edit.php serve")
+                .expect("edit.php matched");
+            assert_eq!(resp.status, 200);
+            assert!(load_fired.load(std::sync::atomic::Ordering::SeqCst));
+            let html = String::from_utf8_lossy(&resp.body);
+            assert!(html.contains("Filtered Needle Title"));
+            assert!(!html.contains("Hello world!"));
+            assert!(html.contains("value=\"15\""));
+            assert!(html.contains("<span class='duplicate'><a href=\"#dup\">Duplicate</a></span>"));
+            assert!(
+                html.contains("<li class='featured'><a href=\"edit.php?featured=1\">Featured</a>")
+            );
+            assert!(html.contains("<option value=\"mark_featured\">Mark Featured</option>"));
+            assert!(html.contains("<span class='post-state'>Featured</span>"));
+        }
+
+        #[test]
+        fn request_filter_rejects_non_array_and_normalizes_post_format() {
+            let site = TestSite::new("request-edge");
+            let mut ctx = site.ctx("GET", "/wp-admin/edit.php");
+
+            let mut vars = PhpArray::new();
+            vars.insert(
+                Key::from_bytes(b"post_type".to_vec()),
+                Value::String(b"post".to_vec()),
+            );
+            vars.insert(
+                Key::from_bytes(b"post_format".to_vec()),
+                Value::String(b"aside".to_vec()),
+            );
+            let filtered =
+                crate::admin::apply_request_filter(&mut ctx, vars).expect("apply_request_filter");
+            assert_eq!(
+                filtered.get(&Key::from_bytes(b"post_format".to_vec())),
+                Some(&Value::String(b"post-format-aside".to_vec()))
+            );
+            assert_eq!(
+                filtered.get(&Key::from_bytes(b"post_type".to_vec())),
+                Some(&Value::String(b"post".to_vec()))
+            );
+
+            ctx.hooks().add(
+                "request",
+                "bad_return",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 1,
+                    function: std::sync::Arc::new(|_: &mut Ctx, _| Value::Bool(false)),
+                },
+            );
+            let err = crate::admin::apply_request_filter(&mut ctx, PhpArray::new())
+                .expect_err("non-array request filter must fail");
+            assert!(err.contains("non-array request filter result"));
+        }
+
+        #[test]
+        fn custom_bulk_action_enforces_nonce_capability_and_safe_redirect() {
+            let site = TestSite::new("custom-bulk");
+            let _sub_id = site.create_subscriber();
+            let admin_cookies = site.auth_cookies_for(b"admin");
+            let sub_cookies = site.auth_cookies_for(b"subuser");
+
+            // 1. Missing/invalid nonce is rejected with 403 and never invokes handler.
+            let invoked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&invoked);
+            let mut ctx = site.ctx(
+                "GET",
+                "/wp-admin/edit.php?action=mark_featured&post[]=1&_wpnonce=invalid",
+            );
+            ctx.cookies = admin_cookies.clone();
+            ctx.hooks().add(
+                "handle_bulk_actions-edit-post",
+                "test_custom_bulk",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 3,
+                    function: std::sync::Arc::new(move |_: &mut Ctx, _| {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Value::String(b"https://evil.example/phish".to_vec())
+                    }),
+                },
+            );
+            let resp = crate::admin::serve(
+                &mut ctx,
+                "/wp-admin/edit.php",
+                "action=mark_featured&post[]=1&_wpnonce=invalid",
+            )
+            .expect("serve")
+            .expect("response");
+            assert_eq!(resp.status, 403);
+            assert!(!invoked.load(std::sync::atomic::Ordering::SeqCst));
+
+            // 2. Unauthorized subscriber is rejected with 403 and never invokes handler.
+            let mut sub_ctx = site.ctx("GET", "/wp-admin/edit.php?action=mark_featured&post[]=1");
+            sub_ctx.cookies = sub_cookies;
+            let sub_flag = std::sync::Arc::clone(&invoked);
+            sub_ctx.hooks().add(
+                "handle_bulk_actions-edit-post",
+                "test_custom_bulk",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 3,
+                    function: std::sync::Arc::new(move |_: &mut Ctx, _| {
+                        sub_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Value::String(b"http://example.test/wp-admin/edit.php?done=1".to_vec())
+                    }),
+                },
+            );
+            let resp = crate::admin::serve(
+                &mut sub_ctx,
+                "/wp-admin/edit.php",
+                "action=mark_featured&post[]=1",
+            )
+            .expect("serve")
+            .expect("response");
+            assert_eq!(resp.status, 403);
+            assert!(!invoked.load(std::sync::atomic::Ordering::SeqCst));
+
+            // 3. Valid nonce + admin invokes handler and clamps external redirect to safe fallback.
+            let mut valid_ctx = site.ctx("GET", "/wp-admin/edit.php");
+            valid_ctx.cookies = admin_cookies.clone();
+            valid_ctx.current_user = 1;
+            let valid_nonce = nonce(&mut valid_ctx, "bulk-posts").expect("nonce");
+            let query = format!("action=mark_featured&post[]=1&_wpnonce={valid_nonce}");
+            let mut run_ctx = site.ctx("GET", &format!("/wp-admin/edit.php?{query}"));
+            run_ctx.cookies = admin_cookies;
+            let run_flag = std::sync::Arc::clone(&invoked);
+            run_ctx.hooks().add(
+                "handle_bulk_actions-edit-post",
+                "test_custom_bulk",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 3,
+                    function: std::sync::Arc::new(move |_: &mut Ctx, _| {
+                        run_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Value::String(b"https://evil.example/phish".to_vec())
+                    }),
+                },
+            );
+            let resp = crate::admin::serve(&mut run_ctx, "/wp-admin/edit.php", &query)
+                .expect("serve")
+                .expect("response");
+            assert_eq!(resp.status, 302);
+            assert!(invoked.load(std::sync::atomic::Ordering::SeqCst));
+            let location = resp
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            assert_eq!(location, "http://example.test/wp-admin/edit.php");
+        }
+
+        #[test]
+        fn screen_options_post_enforces_nonce_capability_and_bounds() {
+            let site = TestSite::new("screen-options");
+            let _sub_id = site.create_subscriber();
+            let admin_cookies = site.auth_cookies_for(b"admin");
+            let sub_cookies = site.auth_cookies_for(b"subuser");
+
+            // 1. Bad nonce -> 403, no write.
+            let mut ctx = site.ctx("POST", "/wp-admin/edit.php");
+            ctx.cookies = admin_cookies.clone();
+            ctx.rest_body = (
+            b"wp_screen_options[option]=edit_post_per_page&wp_screen_options[value]=35&screenoptionnonce=bad&screen-options-apply=Apply".to_vec(),
+            Some("application/x-www-form-urlencoded".into()),
+        );
+            let resp = crate::admin::serve(&mut ctx, "/wp-admin/edit.php", "")
+                .expect("serve")
+                .expect("response");
+            assert_eq!(resp.status, 403);
+
+            // 2. Unauthorized subscriber -> 403.
+            let mut sub_ctx = site.ctx("POST", "/wp-admin/edit.php");
+            sub_ctx.cookies = sub_cookies;
+            sub_ctx.rest_body = (
+            b"wp_screen_options[option]=edit_post_per_page&wp_screen_options[value]=35&screenoptionnonce=bad&screen-options-apply=Apply".to_vec(),
+            Some("application/x-www-form-urlencoded".into()),
+        );
+            let resp = crate::admin::serve(&mut sub_ctx, "/wp-admin/edit.php", "")
+                .expect("serve")
+                .expect("response");
+            assert_eq!(resp.status, 403);
+
+            // 3. Valid nonce + admin saves per-page and view mode, redirects 302.
+            let mut nonce_ctx = site.ctx("GET", "/wp-admin/edit.php");
+            nonce_ctx.cookies = admin_cookies.clone();
+            nonce_ctx.current_user = 1;
+            let screen_nonce = nonce(&mut nonce_ctx, "screen-options-nonce").expect("nonce");
+            let mut post_ctx = site.ctx("POST", "/wp-admin/edit.php");
+            post_ctx.cookies = admin_cookies.clone();
+            post_ctx.rest_body = (
+            format!("wp_screen_options[option]=edit_post_per_page&wp_screen_options[value]=35&mode=excerpt&screenoptionnonce={screen_nonce}&screen-options-apply=Apply").into_bytes(),
+            Some("application/x-www-form-urlencoded".into()),
+        );
+            let resp = crate::admin::serve(&mut post_ctx, "/wp-admin/edit.php", "")
+                .expect("serve")
+                .expect("response");
+            assert_eq!(resp.status, 302);
+
+            // Verify persisted option is reflected on GET /wp-admin/edit.php.
+            let mut get_ctx = site.ctx("GET", "/wp-admin/edit.php");
+            get_ctx.cookies = admin_cookies.clone();
+            let resp = crate::admin::serve(&mut get_ctx, "/wp-admin/edit.php", "")
+                .expect("serve")
+                .expect("response");
+            assert_eq!(resp.status, 200);
+            let html = String::from_utf8_lossy(&resp.body);
+            assert!(html.contains("value=\"35\""));
+            assert!(html.contains("table-view-excerpt"));
+
+            // 4. Disallowed option key (arbitrary usermeta) is ignored.
+            let mut bad_opt_ctx = site.ctx("POST", "/wp-admin/edit.php");
+            bad_opt_ctx.cookies = admin_cookies;
+            bad_opt_ctx.rest_body = (
+            format!("wp_screen_options[option]=wp_capabilities&wp_screen_options[value]=99&screenoptionnonce={screen_nonce}&screen-options-apply=Apply").into_bytes(),
+            Some("application/x-www-form-urlencoded".into()),
+        );
+            let resp = crate::admin::serve(&mut bad_opt_ctx, "/wp-admin/edit.php", "")
+                .expect("serve")
+                .expect("response");
+            assert_eq!(resp.status, 302);
+            let mut check_ctx = site.ctx("GET", "/");
+            let caps_val = user_option(&mut check_ctx, 1, "wp_capabilities").expect("caps");
+            assert!(matches!(caps_val, Value::Array(_)));
+        }
+
+        #[test]
+        fn post_screens_support_bare_redirect_and_default_callbacks() {
+            let site = TestSite::new("post-callbacks");
+            let cookies = site.auth_cookies_for(b"admin");
+
+            // 1. post.php with empty action redirects to edit.php (302 instead of 501).
+            let mut post_ctx = site.ctx("GET", "/wp-admin/post.php");
+            post_ctx.cookies = cookies.clone();
+            let resp = crate::admin::serve(&mut post_ctx, "/wp-admin/post.php", "")
+                .expect("post.php")
+                .expect("matched");
+            assert_eq!(resp.status, 302);
+            let location = resp
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            assert_eq!(location, "http://example.test/wp-admin/edit.php");
+
+            // 2. post-new.php runs default_title/default_content/default_excerpt + load-post-new.php.
+            let mut new_ctx = site.ctx("GET", "/wp-admin/post-new.php");
+            new_ctx.cookies = cookies;
+            let load_new_fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&load_new_fired);
+            new_ctx.hooks().add(
+                "load-post-new.php",
+                "test_load_post_new",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 0,
+                    function: std::sync::Arc::new(move |_: &mut Ctx, _| {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Value::Null
+                    }),
+                },
+            );
+            new_ctx.hooks().add(
+                "default_title",
+                "test_default_title",
+                10,
+                wprs_hooks::Callback {
+                    accepted_args: 2,
+                    function: std::sync::Arc::new(|_: &mut Ctx, _| {
+                        Value::String(b"Hooked Default Title".to_vec())
+                    }),
+                },
+            );
+            let resp = crate::admin::serve(&mut new_ctx, "/wp-admin/post-new.php", "")
+                .expect("post-new.php")
+                .expect("matched");
+            assert_eq!(resp.status, 200);
+            assert!(load_new_fired.load(std::sync::atomic::Ordering::SeqCst));
+            let html = String::from_utf8_lossy(&resp.body);
+            assert!(html.contains("Hooked Default Title"));
+        }
     }
 }
