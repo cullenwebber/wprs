@@ -109,21 +109,17 @@ fn touch_mtime(path: &str, mtime: i64) {
 }
 
 fn is_writable_file(path: &str) -> bool {
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.permissions().readonly() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = meta.permissions().mode();
-            if (mode & 0o222) == 0 {
-                return false;
-            }
-        }
-        true
-    } else {
-        false
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        !meta.permissions().readonly() && (meta.permissions().mode() & 0o222) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        !meta.permissions().readonly()
     }
 }
 
