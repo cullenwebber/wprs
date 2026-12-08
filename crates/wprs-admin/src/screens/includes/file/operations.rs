@@ -3,8 +3,6 @@
 //! audio/video templates.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 
 use crate::admin::filesystem_direct::{self as fsd, FsDirect};
 use crate::admin::page;
@@ -384,9 +382,11 @@ pub(crate) fn _wp_handle_upload<C: HookContext>(
                 )),
             );
         }
-        if let Some(parent) = Path::new(new_file_str.as_ref()).parent()
+        #[cfg(unix)]
+        if let Some(parent) = std::path::Path::new(new_file_str.as_ref()).parent()
             && let Ok(meta) = fs::metadata(parent)
         {
+            use std::os::unix::fs::PermissionsExt;
             let perms = meta.permissions().mode() & 0o666;
             let _ = fs::set_permissions(new_file_str.as_ref(), fs::Permissions::from_mode(perms));
         }

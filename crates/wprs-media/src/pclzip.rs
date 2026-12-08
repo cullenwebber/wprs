@@ -78,8 +78,17 @@ pub fn path_inclusion(dir: &Value, path: &Value) -> R<Value> {
     let cwd = || {
         std::env::current_dir()
             .map(|p| {
-                use std::os::unix::ffi::OsStrExt;
-                p.as_os_str().as_bytes().to_vec()
+                #[cfg(windows)]
+                {
+                    wprs_php::os_str_to_bytes(p.as_os_str())
+                        .into_iter()
+                        .map(|b| if b == b'\\' { b'/' } else { b })
+                        .collect::<Vec<u8>>()
+                }
+                #[cfg(not(windows))]
+                {
+                    wprs_php::os_str_to_bytes(p.as_os_str())
+                }
             })
             .unwrap_or_default()
     };

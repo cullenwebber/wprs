@@ -591,10 +591,9 @@ pub fn fix_protocol(url: &Value, http: Option<&Value>) -> Result<Value, Thrown> 
 }
 
 fn file_exists(path: &[u8]) -> bool {
-    use std::os::unix::ffi::OsStrExt;
     !path.is_empty()
         && !path.contains(&0)
-        && std::fs::metadata(std::ffi::OsStr::from_bytes(path)).is_ok()
+        && wprs_php::os_str_from_bytes(path).is_some_and(|os| std::fs::metadata(os).is_ok())
 }
 
 fn fix_protocol_bytes(url: &[u8], http: i64) -> Result<Vec<u8>, Thrown> {
