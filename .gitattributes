@@ -1,3 +1,6 @@
+# Use LF line endings across platforms so embedded templates and byte comparisons match on Windows.
+* text=auto eol=lf
+
 # Pinned public WordPress assets retain their upstream bytes and whitespace.
 wp-admin/js/** -text -whitespace
 wp-admin/css/** -text -whitespace
