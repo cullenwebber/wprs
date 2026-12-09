@@ -2419,11 +2419,7 @@ fn post_column(ctx: &mut Ctx, post_id: i64, column: &str) -> Option<String> {
     let row = wprs_query::cache::get_post(ctx, post_id).ok()??;
     let bytes = wprs_query::wp_query::post_field(&row, column)?;
     let text = String::from_utf8_lossy(bytes).trim().to_owned();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// Extract active plugin files from `active_sitewide_plugins` (in multisite)

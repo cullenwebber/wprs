@@ -86,7 +86,8 @@ fn head_meta<C: PluginHost>(cx: &mut C) -> Option<HeadMeta> {
         let description = first_nonempty([
             cx.host_get_post_meta(post_id, META_DESCRIPTION),
             cx.host_post_excerpt(post_id),
-            cx.host_post_content(post_id).map(|raw| plain_snippet(&raw, SNIPPET_CHARS)),
+            cx.host_post_content(post_id)
+                .map(|raw| plain_snippet(&raw, SNIPPET_CHARS)),
             nonempty(tagline.clone()),
             nonempty(site_name.clone()),
         ]);
@@ -96,8 +97,16 @@ fn head_meta<C: PluginHost>(cx: &mut C) -> Option<HeadMeta> {
             nonempty(site_name.clone()),
         ]);
         let image = image_url(cx, post_id);
-        let url = if post.url.is_empty() { site_url } else { post.url };
-        let kind = if post.post_type == "post" { "article" } else { "website" };
+        let url = if post.url.is_empty() {
+            site_url
+        } else {
+            post.url
+        };
+        let kind = if post.post_type == "post" {
+            "article"
+        } else {
+            "website"
+        };
         return Some(HeadMeta {
             description,
             title,
@@ -151,12 +160,16 @@ fn resolve_image<C: PluginHost>(cx: &mut C, raw: &str) -> Option<String> {
         return Some(raw.to_owned());
     }
     let id: i64 = raw.parse().ok()?;
-    cx.host_attachment_info(id).map(|info| info.url).filter(|url| !url.is_empty())
+    cx.host_attachment_info(id)
+        .map(|info| info.url)
+        .filter(|url| !url.is_empty())
 }
 
 fn option_string<C: PluginHost>(cx: &mut C, name: &str) -> String {
     match wprs_sdk::options::get_option(cx, name, None) {
-        Ok(wprs_sdk::php::Value::String(bytes)) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+        Ok(wprs_sdk::php::Value::String(bytes)) => {
+            String::from_utf8_lossy(&bytes).trim().to_owned()
+        }
         _ => String::new(),
     }
 }
@@ -184,7 +197,11 @@ fn render_tags(meta: &HeadMeta) -> String {
     meta_tag(&mut out, "property", "og:type", meta.kind);
     meta_tag(&mut out, "property", "og:site_name", &meta.site_name);
     meta_tag(&mut out, "property", "og:image", &meta.image);
-    let card = if meta.image.is_empty() { "summary" } else { "summary_large_image" };
+    let card = if meta.image.is_empty() {
+        "summary"
+    } else {
+        "summary_large_image"
+    };
     meta_tag(&mut out, "name", "twitter:card", card);
     meta_tag(&mut out, "name", "twitter:title", &meta.title);
     meta_tag(&mut out, "name", "twitter:description", &meta.description);
