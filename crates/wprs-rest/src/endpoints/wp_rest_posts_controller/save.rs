@@ -127,8 +127,12 @@ fn sticky_arg(args: &PhpArray) -> Result<Option<bool>, RestError> {
 
 /// Request arguments outside the ported subset refuse before any check runs.
 fn check_supported_args(ty: &posts::PostType, args: &PhpArray) -> Result<(), RestError> {
-    if param(args, "featured_media").is_some() {
-        return unsupported("REST post write argument featured_media");
+    // The block editor sends featured_media: 0 on every save. A real attachment
+    // id is still refused; zero, null, and empty mean "no featured image".
+    match param(args, "featured_media") {
+        None | Some(Value::Null) => {}
+        Some(value) if !value.to_bool() => {}
+        Some(_) => return unsupported("REST post write argument featured_media"),
     }
     if let Some(format) = param(args, "format") {
         let valid = ty.formats
@@ -220,9 +224,6 @@ fn check_supported_args(ty: &posts::PostType, args: &PhpArray) -> Result<(), Res
     }
     if ty.name == "post" && param(args, "menu_order").is_some() {
         return unsupported("REST menu_order arguments for posts");
-    }
-    if ty.name == "page" && param(args, "excerpt").is_some() {
-        return unsupported("REST page excerpt arguments");
     }
     Ok(())
 }
