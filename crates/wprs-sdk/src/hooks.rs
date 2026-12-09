@@ -294,7 +294,15 @@ pub const WP_ENQUEUE_SCRIPTS: ActionHook = ActionHook::new("wp_enqueue_scripts")
 /// `admin_enqueue_scripts` — fires when enqueuing scripts for admin pages (`wp-admin/admin-header.php`).
 pub const ADMIN_ENQUEUE_SCRIPTS: ActionHook = ActionHook::new("admin_enqueue_scripts");
 /// `wp_head` — prints scripts or data in the `<head>` tag (`wp-includes/general-template.php`).
+///
+/// The block-theme document builder refuses callbacks on this hook. Public meta
+/// tags belong on [`WPRS_HEAD_META_TAGS`], which that builder applies.
 pub const WP_HEAD: ActionHook = ActionHook::new("wp_head");
+/// `wprs_head_meta_tags` — HTML appended inside the public `<head>`.
+///
+/// The value is a string of complete tags. The block theme and classic `wp_head`
+/// both print the filter result. An empty string adds nothing.
+pub const WPRS_HEAD_META_TAGS: FilterHook<String> = FilterHook::new("wprs_head_meta_tags");
 /// `wp_body_open` — triggered after the opening `<body>` tag (`wp-includes/general-template.php`).
 pub const WP_BODY_OPEN: ActionHook = ActionHook::new("wp_body_open");
 /// `wp_footer` — prints scripts or data before closing `</body>` (`wp-includes/general-template.php`).

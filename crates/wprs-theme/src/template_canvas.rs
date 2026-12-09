@@ -1948,6 +1948,9 @@ pub fn render<C: ThemeContext>(ctx: &mut C, main: &WpQuery) -> Result<Vec<u8>, T
     head.extend(rsd_link(ctx)?);
     head.extend(generator(ctx)?);
     head.extend(canonical_and_shortlink(ctx, main, &queried)?);
+    // Plugin meta (description, Open Graph, Twitter). Not `wp_head`: that hook
+    // is refused above so the inlined head stays comparable to WordPress core.
+    head.extend(filtered_head_meta(ctx)?);
     if crate::customize_preview::is_active(ctx) {
         head.extend(crate::customize_preview::loading_style());
         head.extend(crate::customize_preview::remove_frameless_script(ctx));
@@ -2154,6 +2157,19 @@ pub(crate) fn generator<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeEr
     require_unhooked(ctx, "get_the_generator_xhtml")?;
     head.extend(b"<meta name=\"generator\" content=\"WPRS 1.0.0\" />\n");
     Ok(head)
+}
+
+/// `wprs_head_meta_tags`: plugin HTML inserted in the public `<head>`.
+///
+/// Block themes never run `do_action("wp_head")`. They refuse the hook when a
+/// callback is registered, then print this filter's string instead.
+pub(crate) fn filtered_head_meta<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeError> {
+    let filtered = apply_filters(ctx, "wprs_head_meta_tags", Value::String(Vec::new()), &[]);
+    match filtered {
+        Value::String(bytes) => Ok(bytes),
+        Value::Null | Value::Bool(false) => Ok(Vec::new()),
+        _ => unsupported("non-string wprs_head_meta_tags result"),
+    }
 }
 
 /// rel_canonical() and wp_shortlink_wp_head().

@@ -773,6 +773,8 @@ fn print_scripts<C: ThemeContext>(ctx: &mut C, footer: bool) -> Result<(), Theme
 /// wp_head().
 pub fn wp_head<C: ThemeContext>(ctx: &mut C) -> Result<(), ThemeError> {
     do_action(ctx, "wp_head", &[]);
+    let extra = crate::page::filtered_head_meta(ctx)?;
+    super::echo(ctx, extra);
     take_hook_error(ctx)
 }
 

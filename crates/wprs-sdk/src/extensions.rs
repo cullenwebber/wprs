@@ -468,6 +468,21 @@ pub trait PluginHost:
     fn host_list_posts(&mut self, _limit: usize) -> Vec<HostPostSummary> {
         Vec::new()
     }
+
+    /// Whether the main query is a single post or page. False on archives and the posts home.
+    fn host_is_singular(&mut self) -> bool {
+        false
+    }
+
+    /// `post_excerpt` for `post_id`, without HTML. `None` when the column is empty.
+    fn host_post_excerpt(&mut self, _post_id: i64) -> Option<String> {
+        None
+    }
+
+    /// `post_content` for `post_id`. `None` when the column is empty.
+    fn host_post_content(&mut self, _post_id: i64) -> Option<String> {
+        None
+    }
     fn host_theme_json_dirs(&mut self) -> Vec<PathBuf> {
         Vec::new()
     }

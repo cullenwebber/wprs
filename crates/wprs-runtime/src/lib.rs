@@ -2419,6 +2419,21 @@ impl wprs_sdk::PluginHost for Ctx {
         out
     }
 
+    fn host_is_singular(&mut self) -> bool {
+        wprs_theme::ThemeContext::theme_state(self)
+            .main
+            .as_ref()
+            .is_some_and(|query| query.flags.is_singular)
+    }
+
+    fn host_post_excerpt(&mut self, post_id: i64) -> Option<String> {
+        post_column(self, post_id, "post_excerpt")
+    }
+
+    fn host_post_content(&mut self, post_id: i64) -> Option<String> {
+        post_column(self, post_id, "post_content")
+    }
+
     fn host_theme_json_dirs(&mut self) -> Vec<std::path::PathBuf> {
         let Some(root) = login::INSTALL_ROOT.get() else {
             return Vec::new();
@@ -2443,6 +2458,16 @@ impl wprs_sdk::PluginHost for Ctx {
         };
         vec![theme_root.join("wprs-cf-json"), theme_root.join("acf-json")]
     }
+}
+
+fn post_column(ctx: &mut Ctx, post_id: i64, column: &str) -> Option<String> {
+    if post_id <= 0 {
+        return None;
+    }
+    let row = wprs_query::cache::get_post(ctx, post_id).ok()??;
+    let bytes = wprs_query::wp_query::post_field(&row, column)?;
+    let text = String::from_utf8_lossy(bytes).trim().to_owned();
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// Extract active plugin files from `active_sitewide_plugins` (in multisite)

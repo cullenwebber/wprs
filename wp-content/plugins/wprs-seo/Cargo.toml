@@ -1,0 +1,19 @@
+[package]
+name = "wprs-plugin-seo"
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+description = "Meta description, Open Graph, and Twitter Card tags for public WPRS pages."
+
+[package.metadata.wprs]
+name = "WPRS SEO"
+version = "1.0.0"
+description = "Meta description, Open Graph, and Twitter Card tags for public WPRS pages."
+author = "WPRS Contributors"
+author_uri = "https://wordpress.org/"
+plugin_uri = "https://wordpress.org/"
+text_domain = "wprs-seo"
+sdk_version = "1.0.0"
+
+[dependencies]
+wprs-sdk = { path = "../../../crates/wprs-sdk" }
