@@ -137,10 +137,10 @@ fn head_meta<C: PluginHost>(cx: &mut C) -> Option<HeadMeta> {
 }
 
 fn image_url<C: PluginHost>(cx: &mut C, post_id: i64) -> String {
-    if let Some(raw) = cx.host_get_post_meta(post_id, META_IMAGE) {
-        if let Some(url) = resolve_image(cx, &raw) {
-            return url;
-        }
+    if let Some(raw) = cx.host_get_post_meta(post_id, META_IMAGE)
+        && let Some(url) = resolve_image(cx, &raw)
+    {
+        return url;
     }
     if let Some(raw) = cx.host_get_post_meta(post_id, "_thumbnail_id")
         && let Some(url) = resolve_image(cx, &raw)
