@@ -1052,8 +1052,11 @@ pub fn serve_with_cache(
         Some(c) => c.resolve_root_for(&path).to_path_buf(),
         None => resolve_asset_root(root, &path),
     };
-    let mut final_meta = None;
+    let mut final_meta: Option<fs::Metadata> = None;
     for component in relative.components() {
+        if final_meta.as_ref().is_some_and(|m| !m.is_dir()) {
+            return denied();
+        }
         file.push(component);
         match fs::symlink_metadata(&file) {
             Ok(metadata) if !metadata.file_type().is_symlink() => final_meta = Some(metadata),

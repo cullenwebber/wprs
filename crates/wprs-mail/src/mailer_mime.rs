@@ -892,9 +892,12 @@ impl MailerObject {
                 msg.extend_from_slice(&path.to_string_bytes());
                 return Err(exception(msg));
             }
-            use std::os::unix::ffi::OsStrExt;
             let pbytes = path.to_string_bytes();
-            let os = std::ffi::OsStr::from_bytes(&pbytes);
+            let Some(os) = wprs_php::os_str_from_bytes(&pbytes) else {
+                let mut msg = self.lang(b"file_open");
+                msg.extend_from_slice(&pbytes);
+                return Err(exception(msg));
+            };
             let Ok(buf) = std::fs::read(os) else {
                 let mut msg = self.lang(b"file_open");
                 msg.extend_from_slice(&pbytes);

@@ -1960,7 +1960,6 @@ fn strip_suffix<'a>(name: &'a [u8], suffix: &[u8]) -> &'a [u8] {
 
 /// glob( $path . '*' . $suffix ): sorted names in WP_LANG_DIR with the suffix.
 fn glob_language_files(dir: &std::path::Path, suffix: &[u8]) -> Result<Vec<Vec<u8>>> {
-    use std::os::unix::ffi::OsStrExt;
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1969,7 +1968,7 @@ fn glob_language_files(dir: &std::path::Path, suffix: &[u8]) -> Result<Vec<Vec<u
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("reading WP_LANG_DIR: {e}"))?;
-        let name = entry.file_name().as_bytes().to_vec();
+        let name = wprs_php::os_str_to_bytes(&entry.file_name());
         if !name.starts_with(b".") && name.ends_with(suffix) {
             names.push(name);
         }

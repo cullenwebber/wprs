@@ -209,8 +209,7 @@ pub(crate) fn list_files(
     let folder_path = String::from_utf8_lossy(&folder).into_owned();
     if let Ok(entries) = std::fs::read_dir(&folder_path) {
         for entry in entries.flatten() {
-            use std::os::unix::ffi::OsStrExt;
-            let name = entry.file_name().as_bytes().to_vec();
+            let name = wprs_php::os_str_to_bytes(&entry.file_name());
             if (!include_hidden && name.first() == Some(&b'.')) || exclusions.contains(&name) {
                 continue;
             }

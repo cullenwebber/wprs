@@ -13,7 +13,6 @@ use sha1::Sha1;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use wprs_php::{Key, PhpArray, Value};
 
@@ -1404,8 +1403,16 @@ impl GetId3 {
         let Ok(meta) = fs::metadata(p) else {
             return false;
         };
-        let mode = meta.permissions().mode();
-        (mode & 0x0080) != 0 || (mode & 0x0010) != 0 || (mode & 0x0002) != 0
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = meta.permissions().mode();
+            (mode & 0x0080) != 0 || (mode & 0x0010) != 0 || (mode & 0x0002) != 0
+        }
+        #[cfg(not(unix))]
+        {
+            !meta.permissions().readonly()
+        }
     }
 
     pub(crate) fn fseek(&mut self, offset: i64, whence: i32) -> bool {

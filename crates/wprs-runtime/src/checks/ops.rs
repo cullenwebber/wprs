@@ -331,6 +331,8 @@ fn process_rss_mb(pid: u32) -> Option<f64> {
             return Some(kb / 1024.0);
         }
     }
+    #[cfg(not(unix))]
+    let _ = pid;
     None
 }
 

@@ -83,7 +83,6 @@ fn plugin_basename(plugin: &[u8], root: &std::path::Path) -> Vec<u8> {
 /// validate_plugin() for a plugin that is not compiled into WPRS: the message
 /// of its WP_Error. `plugin` is the request value (trimmed here, as PHP does).
 fn invalid_plugin(plugin: &[u8]) -> &'static str {
-    use std::os::unix::ffi::OsStrExt;
     let root = crate::login::INSTALL_ROOT
         .get()
         .cloned()
@@ -94,13 +93,16 @@ fn invalid_plugin(plugin: &[u8]) -> &'static str {
     }
     // file_exists( WP_PLUGIN_DIR . '/' . $plugin ).
     let dir = super::content_subdir(&root, "plugins");
+    let virtual_entry = plugin.is_empty() || plugin == b"index.php";
     let path = if plugin.is_empty() {
         dir
     } else {
-        dir.join(std::ffi::OsStr::from_bytes(&plugin))
+        let Some(os) = wprs_php::os_str_from_bytes(&plugin) else {
+            return "Plugin file does not exist.";
+        };
+        dir.join(os)
     };
     // An install's plugins folder holds index.php; the checkout has none.
-    let virtual_entry = plugin.is_empty() || plugin == b"index.php";
     if !virtual_entry && (plugin.contains(&0) || !path.exists()) {
         return "Plugin file does not exist.";
     }

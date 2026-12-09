@@ -228,8 +228,9 @@ pub(crate) fn file_is_accessible(path_value: &Value) -> R<bool> {
     if path.contains(&0) {
         return Ok(false);
     }
-    use std::os::unix::ffi::OsStrExt;
-    let os = std::ffi::OsStr::from_bytes(path);
+    let Some(os) = wprs_php::os_str_from_bytes(path) else {
+        return Ok(false);
+    };
     let readable = std::fs::metadata(os).is_ok_and(|m| m.is_file());
     if !path.starts_with(b"\\\\") {
         return Ok(readable && std::fs::File::open(os).is_ok());

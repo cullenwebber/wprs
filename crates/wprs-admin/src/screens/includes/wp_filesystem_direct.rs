@@ -5,7 +5,9 @@
 //! access to `getpwuid`; `chown`/`chgrp` call the platform tools for the same reason.
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wprs_php::{Key, PhpArray, Value};
@@ -17,9 +19,8 @@ pub(crate) struct FsDirect {
     pub chmod_dir: i64,
 }
 
-fn path_of(bytes: &[u8]) -> std::path::PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+fn path_of(bytes: &[u8]) -> Option<&Path> {
+    wprs_php::path_from_bytes(bytes)
 }
 
 fn b(v: &Value) -> Vec<u8> {
@@ -47,8 +48,9 @@ fn tool(args: &[&str]) -> Option<String> {
 }
 
 /// `stat` format of the owner (`u`) or group (`g`) name; `None` when the id has no name.
+#[cfg(unix)]
 fn stat_name(path: &[u8], group: bool) -> Option<String> {
-    let path = path_of(path);
+    let path = path_of(path)?;
     let path = path.to_string_lossy();
     let name = if cfg!(target_os = "macos") {
         tool(&["stat", "-f", if group { "%Sg" } else { "%Su" }, &path])
@@ -95,14 +97,46 @@ fn gmdate_parts(t: i64) -> (String, String) {
     )
 }
 
+#[cfg(unix)]
 fn access(path: &[u8], flag: &str) -> bool {
-    let path = path_of(path);
+    let Some(path) = path_of(path) else {
+        return false;
+    };
     !path.as_os_str().is_empty()
         && Command::new("test")
             .arg(flag)
-            .arg(&path)
+            .arg(path)
             .status()
             .is_ok_and(|s| s.success())
+}
+
+#[cfg(not(unix))]
+fn is_readable_path(path: &[u8]) -> bool {
+    let Some(path) = path_of(path) else {
+        return false;
+    };
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.is_dir() {
+        fs::read_dir(path).is_ok()
+    } else {
+        fs::File::open(path).is_ok()
+    }
+}
+
+#[cfg(not(unix))]
+fn is_writable_path(path: &[u8]) -> bool {
+    let Some(p) = path_of(path) else {
+        return false;
+    };
+    if p.as_os_str().is_empty() || fs::metadata(p).is_err() {
+        return false;
+    }
+    wprs_php::functions_php::win_is_writable(path)
 }
 
 fn basename(path: &[u8]) -> Vec<u8> {
@@ -210,14 +244,14 @@ pub(crate) fn getnumchmodfromh(mode: &[u8]) -> String {
 
 impl FsDirect {
     pub(crate) fn get_contents(&self, file: &[u8]) -> Value {
-        match fs::read(path_of(file)) {
-            Ok(bytes) => Value::String(bytes),
-            Err(_) => Value::Bool(false),
+        match path_of(file).and_then(|p| fs::read(p).ok()) {
+            Some(bytes) => Value::String(bytes),
+            None => Value::Bool(false),
         }
     }
 
     pub(crate) fn get_contents_array(&self, file: &[u8]) -> Value {
-        let Ok(bytes) = fs::read(path_of(file)) else {
+        let Some(bytes) = path_of(file).and_then(|p| fs::read(p).ok()) else {
             return Value::Bool(false);
         };
         let mut lines = PhpArray::new();
@@ -236,7 +270,10 @@ impl FsDirect {
     }
 
     pub(crate) fn put_contents(&self, file: &[u8], contents: &[u8], mode: &Value) -> Value {
-        if fs::write(path_of(file), contents).is_err() {
+        let Some(path) = path_of(file) else {
+            return Value::Bool(false);
+        };
+        if fs::write(path, contents).is_err() {
             return Value::Bool(false);
         }
         self.chmod(file, mode, false);
@@ -244,15 +281,14 @@ impl FsDirect {
     }
 
     pub(crate) fn cwd(&self) -> Value {
-        use std::os::unix::ffi::OsStrExt;
         match std::env::current_dir() {
-            Ok(dir) => Value::String(dir.as_os_str().as_bytes().to_vec()),
+            Ok(dir) => Value::String(wprs_php::os_str_to_bytes(dir.as_os_str())),
             Err(_) => Value::Bool(false),
         }
     }
 
     pub(crate) fn chdir(&self, dir: &[u8]) -> Value {
-        boolean(std::env::set_current_dir(path_of(dir)).is_ok())
+        boolean(path_of(dir).is_some_and(|p| std::env::set_current_dir(p).is_ok()))
     }
 
     pub(crate) fn chgrp(&self, file: &[u8], group: &[u8], recursive: bool) -> Value {
@@ -270,7 +306,9 @@ impl FsDirect {
         let run = |path: &[u8]| {
             let who = String::from_utf8_lossy(who).into_owned();
             let spec = if group { format!(":{who}") } else { who };
-            let path = path_of(path);
+            let Some(path) = path_of(path) else {
+                return false;
+            };
             Command::new("chown")
                 .arg(spec)
                 .arg(path)
@@ -314,16 +352,32 @@ impl FsDirect {
             }
         }
         if !recursive || !self.is_dir(file) {
-            let Ok(meta) = fs::metadata(path_of(file)) else {
+            let Some(path) = path_of(file) else {
                 return Value::Bool(false);
             };
-            if i64::from(meta.mode()) & 0o777 == mode_value {
-                return Value::Bool(true);
+            let Ok(meta) = fs::metadata(path) else {
+                return Value::Bool(false);
+            };
+            #[cfg(unix)]
+            {
+                if i64::from(meta.mode()) & 0o777 == mode_value {
+                    return Value::Bool(true);
+                }
+                return boolean(
+                    fs::set_permissions(path, fs::Permissions::from_mode(mode_value as u32))
+                        .is_ok(),
+                );
             }
-            return boolean(
-                fs::set_permissions(path_of(file), fs::Permissions::from_mode(mode_value as u32))
-                    .is_ok(),
-            );
+            #[cfg(not(unix))]
+            {
+                let mut perms = meta.permissions();
+                let readonly = (mode_value & 0o222) == 0;
+                if perms.readonly() == readonly {
+                    return Value::Bool(true);
+                }
+                perms.set_readonly(readonly);
+                return boolean(fs::set_permissions(path, perms).is_ok());
+            }
         }
         let base = wprs_formatting::strings::trailingslashit(file);
         if let Value::Array(list) = self.dirlist(&base, true, false) {
@@ -340,32 +394,66 @@ impl FsDirect {
     }
 
     pub(crate) fn owner(&self, file: &[u8]) -> Value {
-        match fs::metadata(path_of(file)) {
-            Ok(meta) if meta.uid() != 0 => match stat_name(file, false) {
-                Some(name) => text(&name),
-                None => Value::Bool(false),
-            },
-            _ => Value::Bool(false),
+        #[cfg(unix)]
+        {
+            match path_of(file).and_then(|p| fs::metadata(p).ok()) {
+                Some(meta) if meta.uid() != 0 => match stat_name(file, false) {
+                    Some(name) => text(&name),
+                    None => Value::Bool(false),
+                },
+                _ => Value::Bool(false),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            Value::Bool(false)
         }
     }
 
     pub(crate) fn group(&self, file: &[u8]) -> Value {
-        match fs::metadata(path_of(file)) {
-            Ok(meta) if meta.gid() != 0 => match stat_name(file, true) {
-                Some(name) => text(&name),
-                None => Value::Bool(false),
-            },
-            _ => Value::Bool(false),
+        #[cfg(unix)]
+        {
+            match path_of(file).and_then(|p| fs::metadata(p).ok()) {
+                Some(meta) if meta.gid() != 0 => match stat_name(file, true) {
+                    Some(name) => text(&name),
+                    None => Value::Bool(false),
+                },
+                _ => Value::Bool(false),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            Value::Bool(false)
         }
     }
 
     pub(crate) fn getchmod(&self, file: &[u8]) -> String {
-        match fs::metadata(path_of(file)) {
-            Ok(meta) => {
-                let octal = format!("{:o}", meta.mode());
-                octal[octal.len().saturating_sub(3)..].to_owned()
+        match path_of(file).and_then(|p| fs::metadata(p).ok()) {
+            Some(meta) => {
+                #[cfg(unix)]
+                {
+                    let octal = format!("{:o}", meta.mode());
+                    octal[octal.len().saturating_sub(3)..].to_owned()
+                }
+                #[cfg(not(unix))]
+                {
+                    let mode = if meta.is_dir() {
+                        if meta.permissions().readonly() {
+                            "555"
+                        } else {
+                            "777"
+                        }
+                    } else if meta.permissions().readonly() {
+                        "444"
+                    } else {
+                        "666"
+                    };
+                    mode.to_owned()
+                }
             }
-            Err(_) => "0".to_owned(),
+            None => "0".to_owned(),
         }
     }
 
@@ -379,12 +467,17 @@ impl FsDirect {
         if !overwrite && self.exists(destination) {
             return Value::Bool(false);
         }
-        let result =
-            fs::read(path_of(source)).and_then(|bytes| fs::write(path_of(destination), bytes));
+        let result = path_of(source)
+            .zip(path_of(destination))
+            .is_some_and(|(src, dst)| {
+                fs::read(src)
+                    .and_then(|bytes| fs::write(dst, bytes))
+                    .is_ok()
+            });
         if mode.to_bool() {
             self.chmod(destination, mode, false);
         }
-        boolean(result.is_ok())
+        boolean(result)
     }
 
     pub(crate) fn move_path(&self, source: &[u8], destination: &[u8], overwrite: bool) -> Value {
@@ -399,7 +492,10 @@ impl FsDirect {
         {
             return Value::Bool(false);
         }
-        if fs::rename(path_of(source), path_of(destination)).is_ok() {
+        if path_of(source)
+            .zip(path_of(destination))
+            .is_some_and(|(src, dst)| fs::rename(src, dst).is_ok())
+        {
             return Value::Bool(true);
         }
         if self.is_file(source)
@@ -423,10 +519,10 @@ impl FsDirect {
             .map(|c| if *c == b'\\' { b'/' } else { *c })
             .collect();
         if kind == &text("f") || self.is_file(&file) {
-            return boolean(fs::remove_file(path_of(&file)).is_ok());
+            return boolean(path_of(&file).is_some_and(|p| fs::remove_file(p).is_ok()));
         }
         if !recursive && self.is_dir(&file) {
-            return boolean(fs::remove_dir(path_of(&file)).is_ok());
+            return boolean(path_of(&file).is_some_and(|p| fs::remove_dir(p).is_ok()));
         }
         let base = wprs_formatting::strings::trailingslashit(&file);
         let mut ok = true;
@@ -446,35 +542,52 @@ impl FsDirect {
                 }
             }
         }
-        if path_of(&base).exists() && fs::remove_dir(path_of(&base)).is_err() {
+        if let Some(base_path) = path_of(&base)
+            && base_path.exists()
+            && fs::remove_dir(base_path).is_err()
+        {
             ok = false;
         }
         Value::Bool(ok)
     }
 
     pub(crate) fn exists(&self, path: &[u8]) -> bool {
-        !path.is_empty() && path_of(path).exists()
+        !path.is_empty() && path_of(path).is_some_and(Path::exists)
     }
 
     pub(crate) fn is_file(&self, file: &[u8]) -> bool {
-        !file.is_empty() && path_of(file).is_file()
+        !file.is_empty() && path_of(file).is_some_and(Path::is_file)
     }
 
     pub(crate) fn is_dir(&self, path: &[u8]) -> bool {
-        !path.is_empty() && path_of(path).is_dir()
+        !path.is_empty() && path_of(path).is_some_and(Path::is_dir)
     }
 
     pub(crate) fn is_readable(&self, file: &[u8]) -> bool {
-        access(file, "-r")
+        #[cfg(unix)]
+        {
+            access(file, "-r")
+        }
+        #[cfg(not(unix))]
+        {
+            is_readable_path(file)
+        }
     }
 
     pub(crate) fn is_writable(&self, path: &[u8]) -> bool {
-        access(path, "-w")
+        #[cfg(unix)]
+        {
+            access(path, "-w")
+        }
+        #[cfg(not(unix))]
+        {
+            is_writable_path(path)
+        }
     }
 
     pub(crate) fn atime(&self, file: &[u8]) -> Value {
-        match fs::metadata(path_of(file))
-            .ok()
+        match path_of(file)
+            .and_then(|p| fs::metadata(p).ok())
             .and_then(|m| secs(m.accessed()))
         {
             Some(t) => Value::Int(t),
@@ -483,8 +596,8 @@ impl FsDirect {
     }
 
     pub(crate) fn mtime(&self, file: &[u8]) -> Value {
-        match fs::metadata(path_of(file))
-            .ok()
+        match path_of(file)
+            .and_then(|p| fs::metadata(p).ok())
             .and_then(|m| secs(m.modified()))
         {
             Some(t) => Value::Int(t),
@@ -493,13 +606,16 @@ impl FsDirect {
     }
 
     pub(crate) fn size(&self, file: &[u8]) -> Value {
-        match fs::metadata(path_of(file)) {
-            Ok(meta) => Value::Int(meta.len() as i64),
-            Err(_) => Value::Bool(false),
+        match path_of(file).and_then(|p| fs::metadata(p).ok()) {
+            Some(meta) => Value::Int(meta.len() as i64),
+            None => Value::Bool(false),
         }
     }
 
     pub(crate) fn touch(&self, file: &[u8], time: &Value, atime: &Value, now: i64) -> Value {
+        let Some(path) = path_of(file) else {
+            return Value::Bool(false);
+        };
         let time = if time == &Value::Int(0) {
             now
         } else {
@@ -512,12 +628,9 @@ impl FsDirect {
         };
         let at = |t: i64| UNIX_EPOCH + Duration::from_secs(t.max(0) as u64);
         let opened = if self.is_dir(file) {
-            fs::File::open(path_of(file))
+            fs::File::open(path)
         } else {
-            fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path_of(file))
+            fs::OpenOptions::new().create(true).append(true).open(path)
         };
         let Ok(handle) = opened else {
             return Value::Bool(false);
@@ -538,7 +651,7 @@ impl FsDirect {
         } else {
             Value::Int(self.chmod_dir)
         };
-        if fs::create_dir(path_of(&path)).is_err() {
+        if path_of(&path).is_none_or(|p| fs::create_dir(p).is_err()) {
             return Value::Bool(false);
         }
         self.chmod(&path, &chmod, false);
@@ -564,14 +677,13 @@ impl FsDirect {
         if !self.is_dir(&path) || !self.is_readable(&path) {
             return Value::Bool(false);
         }
-        let Ok(entries) = fs::read_dir(path_of(&path)) else {
+        let Some(entries) = path_of(&path).and_then(|p| fs::read_dir(p).ok()) else {
             return Value::Bool(false);
         };
         let base = wprs_formatting::strings::trailingslashit(&path);
         let mut out = PhpArray::new();
         for entry in entries.flatten() {
-            use std::os::unix::ffi::OsStrExt;
-            let name = entry.file_name().as_bytes().to_vec();
+            let name = wprs_php::os_str_to_bytes(&entry.file_name());
             if !include_hidden && name.first() == Some(&b'.') {
                 continue;
             }

@@ -20,6 +20,48 @@ pub use storage::{
 };
 pub use value::{FastBuildHasher, Key, PhpArray, Value};
 
+/// Interpret a PHP byte-string path as an [`OsStr`](std::ffi::OsStr).
+///
+/// On Unix, any byte sequence is a valid `OsStr`. On non-Unix platforms
+/// (such as Windows), requires valid UTF-8 and returns `None` on invalid
+/// UTF-8 so callers fail closed rather than rewriting bytes with `U+FFFD`.
+#[inline]
+pub fn os_str_from_bytes(bytes: &[u8]) -> Option<&std::ffi::OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(bytes).ok().map(std::ffi::OsStr::new)
+    }
+}
+
+/// Interpret a PHP byte-string path as a [`Path`](std::path::Path).
+#[inline]
+pub fn path_from_bytes(bytes: &[u8]) -> Option<&std::path::Path> {
+    os_str_from_bytes(bytes).map(std::path::Path::new)
+}
+
+/// Convert an [`OsStr`](std::ffi::OsStr) (such as a directory entry name or
+/// `current_dir`) into a PHP byte string.
+///
+/// On Unix, returns the exact raw bytes. On non-Unix platforms, returns UTF-8
+/// bytes (lossily replacing unpaired UTF-16 surrogates if any).
+#[inline]
+pub fn os_str_to_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        s.as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        s.to_string_lossy().into_owned().into_bytes()
+    }
+}
+
 const SWAR_LO: u64 = 0x0101_0101_0101_0101;
 const SWAR_HI: u64 = 0x8080_8080_8080_8080;
 
@@ -210,5 +252,22 @@ mod swar_search_tests {
         assert_eq!(find_bytes(b"&'\"abcdef", b"&\""), None);
         assert_eq!(find_bytes(b"<=>abcdef", b"<>"), None);
         assert_eq!(find_bytes(b"&#8217;&#8221;abc", b"'&"), None);
+    }
+
+    #[test]
+    fn byte_path_helpers_round_trip() {
+        let os = os_str_from_bytes(b"wp-content/uploads/file.txt").unwrap();
+        assert_eq!(os_str_to_bytes(os), b"wp-content/uploads/file.txt");
+        assert_eq!(
+            path_from_bytes(b"wp-content/uploads/file.txt"),
+            Some(std::path::Path::new("wp-content/uploads/file.txt"))
+        );
+        #[cfg(not(unix))]
+        assert!(os_str_from_bytes(&[0xff, 0xfe]).is_none());
+        #[cfg(unix)]
+        assert_eq!(
+            os_str_to_bytes(os_str_from_bytes(&[0xff, 0xfe]).unwrap()),
+            &[0xff, 0xfe]
+        );
     }
 }
