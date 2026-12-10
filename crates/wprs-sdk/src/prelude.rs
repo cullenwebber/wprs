@@ -2,10 +2,15 @@
 
 pub use crate::extensions::{
     AdminPageMeta, AdminPageRegistration, AdminPageRequest, AdminPageResponse, BlockBindingSource,
-    ExtensionContext, ExtensionRegistry, MetaBoxPost, MetaBoxRegistration,
-    RestPostFieldRegistration, ShortcodeRegistration, register_admin_page,
-    register_block_bindings_source, register_meta_box, register_rest_post_field,
-    register_shortcode,
+    CliCommandRegistration, CronTaskRegistration, DynamicBlockRegistration, DynamicBlockRenderFn,
+    ExtensionContext, ExtensionRegistry, FrontendRouteRegistration, HostUserInfo, MetaBoxPost,
+    MetaBoxRegistration, PluginFrontendRequest, PluginFrontendResponse, PluginHost,
+    PluginRestRequest, PluginRestResponse, RestPostFieldRegistration, RestRouteRegistration,
+    SharedDynamicBlockGroup, SharedShortcodeGroup, ShortcodeRegistration, register_admin_page,
+    register_block_bindings_source, register_cli_command, register_cron_task,
+    register_dynamic_block, register_frontend_route, register_frontend_route_matching,
+    register_meta_box, register_rest_post_field, register_rest_route,
+    register_shared_dynamic_blocks, register_shared_shortcodes, register_shortcode,
 };
 pub use crate::formatting::{
     absint, esc_attr, esc_html, esc_textarea, esc_url, sanitize_key, sanitize_text_field,

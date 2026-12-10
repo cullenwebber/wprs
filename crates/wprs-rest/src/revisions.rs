@@ -260,43 +260,64 @@ fn prepare_revision<C: RestContext + 'static>(
     if !q.embed && includes("meta") {
         require_unhooked(ctx, "default_post_metadata")?;
         require_unhooked(ctx, "get_post_metadata")?;
-        let prefix = ctx.table_prefix();
-        let footnotes = ctx
-            .query_column(&format!(
-                "SELECT meta_value FROM {prefix}postmeta WHERE post_id = {id} AND meta_key = 'footnotes' ORDER BY meta_id ASC LIMIT 1"
-            ))?
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        // The stored value as get_post_meta() returns it (SPEC 5.3).
-        let footnotes = match wprs_php::decode_stored(&footnotes) {
-            Value::String(text) => text,
-            _ => return unsupported("non-string footnotes meta"),
+        let is_revision_row = field(revision, "post_type") == b"revision";
+        let revisioned_keys = if is_revision_row {
+            Some(crate::revisions_api::revision_meta_keys(
+                ctx,
+                ty.name.as_bytes(),
+            ))
+        } else {
+            None
         };
+        let include_key = |meta_key: &[u8]| -> bool {
+            revisioned_keys
+                .as_ref()
+                .is_none_or(|keys| keys.iter().any(|k| k.as_slice() == meta_key))
+        };
+        let prefix = ctx.table_prefix();
         if matches!(ty.name, "wp_navigation" | "nav_menu_item") {
             // No meta is registered for the type: an empty PHP array.
             fields.push(("meta", list(Vec::new())));
-        } else if ty.synced_pattern {
-            // wp_pattern_sync_status: the enum partial|unsynced, else null.
-            let status = ctx
-                .query_column(&format!(
-                    "SELECT meta_value FROM {prefix}postmeta WHERE post_id = {id} AND meta_key = 'wp_pattern_sync_status' ORDER BY meta_id ASC LIMIT 1"
-                ))?
-                .into_iter()
-                .next();
-            let status = match status {
-                Some(value) if value == b"partial" || value == b"unsynced" => text(&value),
-                _ => Value::Null,
-            };
-            fields.push((
-                "meta",
-                assoc(vec![
-                    ("footnotes", text(&footnotes)),
-                    ("wp_pattern_sync_status", status),
-                ]),
-            ));
         } else {
-            fields.push(("meta", assoc(vec![("footnotes", text(&footnotes))])));
+            let mut meta_entries: Vec<(&str, Value)> = Vec::new();
+            if include_key(b"footnotes") {
+                let footnotes = ctx
+                    .query_column(&format!(
+                        "SELECT meta_value FROM {prefix}postmeta WHERE post_id = {id} AND meta_key = 'footnotes' ORDER BY meta_id ASC LIMIT 1"
+                    ))?
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                // The stored value as get_post_meta() returns it (SPEC 5.3).
+                let footnotes = match wprs_php::decode_stored(&footnotes) {
+                    Value::String(text) => text,
+                    _ => return unsupported("non-string footnotes meta"),
+                };
+                meta_entries.push(("footnotes", text(&footnotes)));
+            }
+            // `@since 7.2.0` (WP_REST_Revision_Meta_Fields): `wp_pattern_sync_status` is NOT
+            // registered with `revisions_enabled`, so it is excluded on actual revision rows
+            // (and only included when autosaves returns the non-revision draft post itself, or
+            // if explicitly added via `wp_post_revision_meta_keys`).
+            if ty.synced_pattern && include_key(b"wp_pattern_sync_status") {
+                // wp_pattern_sync_status: the enum partial|unsynced, else null.
+                let status = ctx
+                    .query_column(&format!(
+                        "SELECT meta_value FROM {prefix}postmeta WHERE post_id = {id} AND meta_key = 'wp_pattern_sync_status' ORDER BY meta_id ASC LIMIT 1"
+                    ))?
+                    .into_iter()
+                    .next();
+                let status = match status {
+                    Some(value) if value == b"partial" || value == b"unsynced" => text(&value),
+                    _ => Value::Null,
+                };
+                meta_entries.push(("wp_pattern_sync_status", status));
+            }
+            if meta_entries.is_empty() {
+                fields.push(("meta", list(Vec::new())));
+            } else {
+                fields.push(("meta", assoc(meta_entries)));
+            }
         }
     }
     if autosave && edit && exact("preview_link") && !ty.viewable {

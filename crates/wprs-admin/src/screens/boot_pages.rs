@@ -276,11 +276,11 @@ fn enqueue_boot_assets(
         false,
     ));
 
-    // Register boot loader script module ($version defaults to false -> WP version 7.1.4).
+    // Register boot loader script module ($version defaults to false -> WP version 7.2).
     admin.modules.register(Module {
         id: page_id.clone(),
         src: format!("{{{{site_url}}}}/wp-includes/build/pages/{slug}/loader.js"),
-        version: Some("7.1.4".into()),
+        version: Some("7.2".into()),
         dependencies: boot_deps,
         in_footer: false,
         fetchpriority: "auto",

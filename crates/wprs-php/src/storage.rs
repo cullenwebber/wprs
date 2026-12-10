@@ -411,12 +411,8 @@ fn matches_scalar_serialized(rest: &[u8], strict: bool) -> bool {
 /// Never instantiates classes: serialized objects become `Value::Object { class, properties }`.
 /// Rejects custom `C:`/`E:` payloads, trailing bytes, cyclic references, and nesting >= 511.
 pub fn php_unserialize(bytes: &[u8]) -> Result<Value, StorageError> {
-    let mut parser = PhpUnserializer {
-        src: bytes,
-        pos: 0,
-        vars: Vec::new(),
-    };
-    let value = parser.parse_value(0)?;
+    let mut parser = PhpUnserializer::new(bytes);
+    let (value, _cost) = parser.parse_value(0)?;
     if parser.pos != parser.src.len() {
         return Err(StorageError::PhpUnserialize(format!(
             "trailing bytes at offset {}",
@@ -429,12 +425,9 @@ pub fn php_unserialize(bytes: &[u8]) -> Result<Value, StorageError> {
 /// PHP 8.3+ `unserialize()`: bytes after the first complete value only
 /// raise a warning, and the value is still returned.
 pub fn php_unserialize_prefix(bytes: &[u8]) -> Result<Value, StorageError> {
-    let mut parser = PhpUnserializer {
-        src: bytes,
-        pos: 0,
-        vars: Vec::new(),
-    };
-    parser.parse_value(0)
+    let mut parser = PhpUnserializer::new(bytes);
+    let (value, _cost) = parser.parse_value(0)?;
+    Ok(value)
 }
 
 /// WordPress `maybe_unserialize()` for PHP-serialized WXR meta values (SPEC §6.19).
@@ -450,15 +443,65 @@ pub fn maybe_unserialize_php(bytes: &[u8]) -> Value {
     }
 }
 
+const MAX_UNSERIALIZE_STRING_PREALLOC: usize = 64 * 1024;
+const MIN_UNSERIALIZE_BYTES_BUDGET: usize = 1024 * 1024;
+const MAX_UNSERIALIZE_BYTES_BUDGET: usize = 32 * 1024 * 1024;
+const MIN_UNSERIALIZE_NODES_BUDGET: usize = 16_384;
+const MAX_UNSERIALIZE_NODES_BUDGET: usize = 500_000;
+
+#[derive(Clone, Copy, Default)]
+struct ValueCost {
+    nodes: usize,
+    bytes: usize,
+}
+
 struct PhpUnserializer<'a> {
     src: &'a [u8],
     pos: usize,
-    /// 1-based PHP var_hash table for `r:` / `R:` backreferences.
+    /// 1-based PHP var_hash table for `r:` / `R:` backreferences, paired with materialized cost.
     /// `None` indicates an in-progress container (detects self-cycles).
-    vars: Vec<Option<Value>>,
+    vars: Vec<Option<(Value, ValueCost)>>,
+    nodes_used: usize,
+    bytes_used: usize,
+    max_nodes: usize,
+    max_bytes: usize,
 }
 
 impl<'a> PhpUnserializer<'a> {
+    fn new(src: &'a [u8]) -> Self {
+        let max_bytes = src
+            .len()
+            .saturating_mul(64)
+            .max(MIN_UNSERIALIZE_BYTES_BUDGET)
+            .min(
+                src.len()
+                    .saturating_mul(2)
+                    .max(MAX_UNSERIALIZE_BYTES_BUDGET),
+            );
+        let max_nodes = src
+            .len()
+            .saturating_mul(16)
+            .max(MIN_UNSERIALIZE_NODES_BUDGET)
+            .min(src.len().max(MAX_UNSERIALIZE_NODES_BUDGET));
+        Self {
+            src,
+            pos: 0,
+            vars: Vec::new(),
+            nodes_used: 0,
+            bytes_used: 0,
+            max_nodes,
+            max_bytes,
+        }
+    }
+
+    fn charge(&mut self, cost: ValueCost) -> Result<(), StorageError> {
+        self.nodes_used = self.nodes_used.saturating_add(cost.nodes);
+        self.bytes_used = self.bytes_used.saturating_add(cost.bytes);
+        if self.nodes_used > self.max_nodes || self.bytes_used > self.max_bytes {
+            return Err(self.err("unserialize complexity/memory budget exceeded"));
+        }
+        Ok(())
+    }
     fn err(&self, msg: impl Into<String>) -> StorageError {
         StorageError::PhpUnserialize(format!("{} at byte {}", msg.into(), self.pos))
     }
@@ -507,7 +550,10 @@ impl<'a> PhpUnserializer<'a> {
             self.pos += len;
             bytes
         } else {
-            let mut bytes = Vec::with_capacity(len);
+            if self.rest().len() < len {
+                return Err(self.err("truncated escaped string payload"));
+            }
+            let mut bytes = Vec::with_capacity(len.min(MAX_UNSERIALIZE_STRING_PREALLOC));
             for _ in 0..len {
                 let Some(&b) = self.rest().first() else {
                     return Err(self.err("truncated escaped string payload"));
@@ -555,11 +601,11 @@ impl<'a> PhpUnserializer<'a> {
         }
     }
 
-    fn parse_value(&mut self, depth: usize) -> Result<Value, StorageError> {
+    fn parse_value(&mut self, depth: usize) -> Result<(Value, ValueCost), StorageError> {
         stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || self.parse_value_inner(depth))
     }
 
-    fn parse_value_inner(&mut self, depth: usize) -> Result<Value, StorageError> {
+    fn parse_value_inner(&mut self, depth: usize) -> Result<(Value, ValueCost), StorageError> {
         if depth >= 511 {
             return Err(StorageError::TooDeep);
         }
@@ -570,8 +616,13 @@ impl<'a> PhpUnserializer<'a> {
         match tag {
             b'N' => {
                 self.expect_byte(b';')?;
-                self.vars.push(Some(Value::Null));
-                Ok(Value::Null)
+                let cost = ValueCost {
+                    nodes: 1,
+                    bytes: 16,
+                };
+                self.charge(cost)?;
+                self.vars.push(Some((Value::Null, cost)));
+                Ok((Value::Null, cost))
             }
             b'b' => {
                 self.expect_byte(b':')?;
@@ -581,8 +632,13 @@ impl<'a> PhpUnserializer<'a> {
                     b"1" => Value::Bool(true),
                     _ => return Err(self.err("invalid bool value")),
                 };
-                self.vars.push(Some(v.clone()));
-                Ok(v)
+                let cost = ValueCost {
+                    nodes: 1,
+                    bytes: 16,
+                };
+                self.charge(cost)?;
+                self.vars.push(Some((v.clone(), cost)));
+                Ok((v, cost))
             }
             b'i' => {
                 self.expect_byte(b':')?;
@@ -590,8 +646,13 @@ impl<'a> PhpUnserializer<'a> {
                 let n = parse_php_serialized_int(raw)
                     .ok_or_else(|| self.err("invalid integer value"))?;
                 let v = Value::Int(n);
-                self.vars.push(Some(v.clone()));
-                Ok(v)
+                let cost = ValueCost {
+                    nodes: 1,
+                    bytes: 16,
+                };
+                self.charge(cost)?;
+                self.vars.push(Some((v.clone(), cost)));
+                Ok((v, cost))
             }
             b'd' => {
                 self.expect_byte(b':')?;
@@ -599,33 +660,65 @@ impl<'a> PhpUnserializer<'a> {
                 let f = parse_php_serialized_float(raw)
                     .ok_or_else(|| self.err("invalid float value"))?;
                 let v = Value::Float(f);
-                self.vars.push(Some(v.clone()));
-                Ok(v)
+                let cost = ValueCost {
+                    nodes: 1,
+                    bytes: 16,
+                };
+                self.charge(cost)?;
+                self.vars.push(Some((v.clone(), cost)));
+                Ok((v, cost))
             }
             b's' | b'S' => {
                 self.expect_byte(b':')?;
                 let bytes = self.read_string_payload(tag == b'S')?;
                 self.expect_byte(b';')?;
+                let cost = ValueCost {
+                    nodes: 1,
+                    bytes: 32usize.saturating_add(bytes.len()),
+                };
+                self.charge(cost)?;
                 let v = Value::String(bytes);
-                self.vars.push(Some(v.clone()));
-                Ok(v)
+                self.vars.push(Some((v.clone(), cost)));
+                Ok((v, cost))
             }
             b'a' => {
                 self.expect_byte(b':')?;
                 let count = self.read_usize(b':')?;
                 self.expect_byte(b'{')?;
+                // Every array entry requires at least 6 bytes in serialized form (e.g. `i:0;N;`).
+                if count > self.rest().len() / 6 {
+                    return Err(self.err("truncated array payload"));
+                }
+                let mut total = ValueCost {
+                    nodes: 1,
+                    bytes: 64,
+                };
+                self.charge(total)?;
                 let slot = self.vars.len();
                 self.vars.push(None);
                 let mut array = crate::PhpArray::new();
                 for _ in 0..count {
                     let key = self.parse_key()?;
-                    let val = self.parse_value(depth + 1)?;
+                    let key_bytes = match &key {
+                        Key::Int(_) => 16,
+                        Key::String(b) => 32usize.saturating_add(b.len()),
+                    };
+                    self.charge(ValueCost {
+                        nodes: 0,
+                        bytes: key_bytes,
+                    })?;
+                    let (val, val_cost) = self.parse_value(depth + 1)?;
+                    total.nodes = total.nodes.saturating_add(val_cost.nodes);
+                    total.bytes = total
+                        .bytes
+                        .saturating_add(key_bytes)
+                        .saturating_add(val_cost.bytes);
                     array.insert(key, val);
                 }
                 self.expect_byte(b'}')?;
                 let v = Value::Array(array);
-                self.vars[slot] = Some(v.clone());
-                Ok(v)
+                self.vars[slot] = Some((v.clone(), total));
+                Ok((v, total))
             }
             b'O' => {
                 self.expect_byte(b':')?;
@@ -633,20 +726,41 @@ impl<'a> PhpUnserializer<'a> {
                 self.expect_byte(b':')?;
                 let count = self.read_usize(b':')?;
                 self.expect_byte(b'{')?;
+                if count > self.rest().len() / 6 {
+                    return Err(self.err("truncated object payload"));
+                }
                 let class = String::from_utf8(class_bytes)
                     .map_err(|e| StorageError::InvalidUtf8(e.utf8_error()))?;
+                let mut total = ValueCost {
+                    nodes: 1,
+                    bytes: 64usize.saturating_add(class.len()),
+                };
+                self.charge(total)?;
                 let slot = self.vars.len();
                 self.vars.push(None);
                 let mut properties = crate::PhpArray::new();
                 for _ in 0..count {
                     let key = self.parse_key()?;
-                    let val = self.parse_value(depth + 1)?;
+                    let key_bytes = match &key {
+                        Key::Int(_) => 16,
+                        Key::String(b) => 32usize.saturating_add(b.len()),
+                    };
+                    self.charge(ValueCost {
+                        nodes: 0,
+                        bytes: key_bytes,
+                    })?;
+                    let (val, val_cost) = self.parse_value(depth + 1)?;
+                    total.nodes = total.nodes.saturating_add(val_cost.nodes);
+                    total.bytes = total
+                        .bytes
+                        .saturating_add(key_bytes)
+                        .saturating_add(val_cost.bytes);
                     properties.insert(key, val);
                 }
                 self.expect_byte(b'}')?;
                 let v = Value::Object { class, properties };
-                self.vars[slot] = Some(v.clone());
-                Ok(v)
+                self.vars[slot] = Some((v.clone(), total));
+                Ok((v, total))
             }
             b'r' | b'R' => {
                 self.expect_byte(b':')?;
@@ -656,20 +770,29 @@ impl<'a> PhpUnserializer<'a> {
                 if id <= 0 {
                     return Err(self.err("non-positive reference id"));
                 }
-                let target = self
+                let entry = self
                     .vars
                     .get((id - 1) as usize)
-                    .ok_or_else(|| self.err("reference id out of range"))?
-                    .clone()
-                    .ok_or_else(|| self.err("cyclic reference in serialized data"))?;
-                if tag == b'r' {
+                    .ok_or_else(|| self.err("reference id out of range"))?;
+                let Some((target_ref, target_cost)) = entry.as_ref() else {
+                    return Err(self.err("cyclic reference in serialized data"));
+                };
+                let target_cost = *target_cost;
+                if tag == b'r' && !matches!(target_ref, Value::Object { .. }) {
                     // PHP's `r:` (object reference) fails unless it names an object.
-                    if !matches!(target, Value::Object { .. }) {
-                        return Err(self.err("object reference to a non-object"));
-                    }
-                    self.vars.push(Some(target.clone()));
+                    return Err(self.err("object reference to a non-object"));
                 }
-                Ok(target)
+                // Charge full cloned cost BEFORE cloning to stop exponential reference bombs.
+                self.charge(target_cost)?;
+                let target = self.vars[(id - 1) as usize]
+                    .as_ref()
+                    .expect("checked above")
+                    .0
+                    .clone();
+                if tag == b'r' {
+                    self.vars.push(Some((target.clone(), target_cost)));
+                }
+                Ok((target, target_cost))
             }
             _ => Err(self.err(format!("unsupported serialized tag '{}'", tag as char))),
         }
@@ -771,5 +894,69 @@ mod php_unserialize_tests {
         assert!(!is_serialized(b"hello", true));
         assert!(!is_serialized(b"a:0:{} trailing", true));
         assert!(is_serialized(b"a:0:{} trailing", false));
+    }
+
+    #[test]
+    fn rejects_oom_string_and_container_lengths() {
+        assert!(php_unserialize(br#"S:9999999999:"";"#).is_err());
+        assert!(php_unserialize(br#"S:9999999999:""#).is_err());
+        assert!(php_unserialize(br#"s:9999999999:"";"#).is_err());
+        assert!(php_unserialize(b"a:9999999999:{}").is_err());
+        assert!(php_unserialize(br#"O:8:"stdClass":9999999999:{}"#).is_err());
+    }
+
+    #[test]
+    fn rejects_exponential_reference_amplification() {
+        // Build a 30-level `R:` billion-laughs DAG:
+        // slot 1: outer array
+        // slot 2: base array (slots 3, 4 are its leaf strings)
+        // slot 5: [R:2, R:2], slot 6: [R:5, R:5], ..., slot 34: [R:33, R:33]
+        let mut payload = String::from(r#"a:31:{i:0;a:2:{i:0;s:4:"aaaa";i:1;s:4:"bbbb";}"#);
+        let mut prev_id = 2usize;
+        for (idx, next_id) in (1..=30).zip(5usize..) {
+            payload.push_str(&format!("i:{idx};a:2:{{i:0;R:{prev_id};i:1;R:{prev_id};}}"));
+            prev_id = next_id;
+        }
+        payload.push('}');
+        assert!(php_unserialize(payload.as_bytes()).is_err());
+
+        // Same attack via `r:` object references:
+        // slot 1: outer array
+        // slot 2: base stdClass (slot 3: "aaaa")
+        // slot 4: stdClass { a: r:2 (slot 5), b: r:2 (slot 6) }
+        // slot 7: stdClass { a: r:4 (slot 8), b: r:4 (slot 9) } ...
+        let mut obj_payload = String::from(r#"a:31:{i:0;O:8:"stdClass":1:{s:1:"x";s:4:"aaaa";}"#);
+        let mut prev_obj_id = 2usize;
+        let mut next_obj_id = 4usize;
+        for idx in 1..=30 {
+            obj_payload.push_str(&format!(
+                r#"i:{idx};O:8:"stdClass":2:{{s:1:"a";r:{prev_obj_id};s:1:"b";r:{prev_obj_id};}}"#
+            ));
+            prev_obj_id = next_obj_id;
+            next_obj_id += 3;
+        }
+        obj_payload.push('}');
+        assert!(php_unserialize(obj_payload.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn unserializes_large_legitimate_wordpress_array() {
+        let mut arr = PhpArray::new();
+        for i in 0..2000 {
+            let mut item = PhpArray::new();
+            item.insert(
+                Key::String(b"title".to_vec()),
+                Value::String(format!("Menu Item {i}").into_bytes()),
+            );
+            item.insert(
+                Key::String(b"url".to_vec()),
+                Value::String(format!("https://example.com/item-{i}/").into_bytes()),
+            );
+            arr.insert(Key::Int(i), Value::Array(item));
+        }
+        let val = Value::Array(arr);
+        let ser = php_serialize(&val).expect("serialize");
+        let back = php_unserialize(&ser).expect("large legitimate payload should parse");
+        assert_eq!(back, val);
     }
 }

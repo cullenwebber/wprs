@@ -56,7 +56,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 UMask=0027
 
-ReadWritePaths=/srv/wprs/wp-content/uploads /srv/wprs/wp-content/languages /srv/wprs/wp-content/cache /var/log/wprs /run/wprs
+ReadWritePaths=/srv/wprs/wp-content/uploads /srv/wprs/wp-content/languages /srv/wprs/wp-content/cache /srv/wprs/wp-content/upgrade /srv/wprs/wp-content/plugins /srv/wprs/wp-content/themes /var/log/wprs /run/wprs
 
 LimitNOFILE=65535
 

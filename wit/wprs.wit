@@ -1,0 +1,29 @@
+// Canonical WIT interface definition for WPRS drop-in extensions (`wprs:extension@1.0.0`).
+//
+// WPRS natively loads both:
+// 1. WebAssembly Component Model (WASI Preview 2) components targeting this world
+//    (`componentize-js` for JS/TS, `componentize-py` for Python, `cargo-component`,
+//    `wit-bindgen`, etc.)
+// 2. Core WebAssembly modules (bare wasm32 and WASI Preview 1 reactors) using the
+//    matching `wprs_v1` linear-memory ABI.
+package wprs:extension@1.0.0;
+
+interface host {
+    /// Invoke a permission-checked WPRS host operation encoded as UTF-8 JSON
+    /// (`HostCall` -> `HostResponse`), including `do_action`, `apply_filters`,
+    /// options, transients, parameterized SQL, posts, meta, users, SCF, Commerce,
+    /// MiniJinja views, SSE streaming, mail, media, and allow-listed HTTP.
+    host-call: func(request-json: string) -> string;
+}
+
+world plugin {
+    import host;
+
+    /// Return the static UTF-8 JSON `GuestManifest` declaring all hooks, filters,
+    /// REST routes, blocks, shortcodes, admin pages, CLI commands, and Commerce
+    /// providers registered by this extension.
+    export manifest: func() -> string;
+
+    /// Dispatch a single host callback (`DispatchRequest` JSON -> `DispatchResponse` JSON).
+    export dispatch: func(request-json: string) -> string;
+}

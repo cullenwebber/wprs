@@ -16,6 +16,7 @@ pub use wprs_auth as auth;
 pub use wprs_cache as cache;
 pub use wprs_formatting as core_formatting;
 pub use wprs_hooks as core_hooks;
+pub use wprs_mail as mail;
 pub use wprs_model as model;
 pub use wprs_options as core_options;
 pub use wprs_php as php;
@@ -24,13 +25,27 @@ pub use wprs_theme as theme;
 
 pub use extensions::{
     AdminPageHandler, AdminPageMeta, AdminPageRegistration, AdminPageRequest, AdminPageResponse,
-    BlockBindingSource, BlockBindingValueFn, DiscoveredExtension, ExtensionContext,
-    ExtensionRegistry, HostAttachmentInfo, HostPostSummary, MetaBoxPost, MetaBoxRegistration,
-    MetaBoxRenderFn, MetaBoxSaveFn, PluginHost, RestPostFieldGetFn, RestPostFieldRegistration,
-    RestPostFieldUpdateFn, SecurityFailureOutcome, SecurityGate, SecurityPolicy, SharedStateMap,
-    ShortcodeCallback, ShortcodeRegistration, register_admin_page, register_block_bindings_source,
-    register_meta_box, register_rest_post_field, register_shortcode, set_security_gate,
-    set_security_policy,
+    AjaxActionRegistration, BlockBindingSource, BlockBindingValueFn, CliArgs, CliCommandHandler,
+    CliCommandRegistration, CliOutcome, CronTaskHandler, CronTaskRegistration,
+    DashboardWidgetRegistration, DashboardWidgetRenderFn, DiscoveredExtension,
+    DynamicBlockRegistration, DynamicBlockRenderFn, ExtensionContext, ExtensionRegistry,
+    ExternalCartFee, ExternalCartFeesRegistry, ExternalGatewayRegistry, ExternalGatewaySpec,
+    FrontendRouteHandler, FrontendRouteRegistration, HostAttachmentInfo, HostDbField, HostDbRow,
+    HostHttpRequest, HostHttpResponse, HostPostSummary, HostUserInfo, MailHandlerFn, MetaBoxPost,
+    MetaBoxRegistration, MetaBoxRenderFn, MetaBoxSaveFn, PatternRestRouteHandler,
+    PatternRestRouteRegistration, PluginAjaxHandler, PluginAjaxRequest, PluginFrontendRequest,
+    PluginFrontendResponse, PluginHost, PluginRestRequest, PluginRestResponse, RequestSurface,
+    RestPostFieldGetFn, RestPostFieldRegistration, RestPostFieldUpdateFn, RestRouteHandler,
+    RestRouteRegistration, RestRouteRequest, RestRouteResponse, RouteCaptures,
+    SecurityFailureOutcome, SecurityGate, SecurityPolicy, SharedDynamicBlockGroup,
+    SharedShortcodeGroup, SharedStateMap, ShortcodeCallback, ShortcodeRegistration,
+    StructuredCliCommandHandler, StructuredCliCommandRegistration, match_route_pattern,
+    register_admin_page, register_ajax_action, register_block_bindings_source,
+    register_cli_command, register_cron_task, register_dashboard_widget, register_dynamic_block,
+    register_frontend_route, register_frontend_route_matching, register_meta_box,
+    register_rest_pattern_route, register_rest_post_field, register_rest_route,
+    register_shared_dynamic_blocks, register_shared_shortcodes, register_shortcode,
+    register_structured_cli_command, set_mail_handler, set_security_gate, set_security_policy,
 };
 pub use plugin::{Plugin, PluginError, PluginMeta, PluginRegistry, SDK_VERSION, is_sdk_compatible};
 
@@ -335,5 +350,37 @@ mod tests {
         ));
         // ReadingTime still loaded cleanly after Panicky panicked.
         assert!(has_filter(&mut cx, hooks::THE_CONTENT.name));
+    }
+
+    #[test]
+    fn apply_filters_short_circuits_unobserved_hooks_and_string_from_value_handles_utf8() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct MustNotMarshal(&'static str);
+
+        impl hooks::HookValue for MustNotMarshal {
+            fn from_value(_: Value) -> Self {
+                panic!("from_value must not run when hook is unobserved");
+            }
+            fn into_value(self) -> Value {
+                panic!("into_value must not run when hook is unobserved");
+            }
+        }
+
+        const UNOBSERVED: hooks::FilterHook<MustNotMarshal> =
+            hooks::FilterHook::new("wprs_unobserved_test_hook");
+
+        let mut cx = TestCtx::default();
+        let out = apply_filters(&mut cx, UNOBSERVED, MustNotMarshal("kept"), &[]);
+        assert_eq!(out, MustNotMarshal("kept"));
+        assert_eq!(did_filter(&mut cx, UNOBSERVED.name), 1);
+
+        assert_eq!(
+            <String as hooks::HookValue>::from_value(Value::String(b"hello world".to_vec())),
+            "hello world"
+        );
+        assert_eq!(
+            <String as hooks::HookValue>::from_value(Value::String(vec![b'a', 0xff, b'b'])),
+            "a\u{FFFD}b"
+        );
     }
 }

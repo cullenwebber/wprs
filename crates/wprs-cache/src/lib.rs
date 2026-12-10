@@ -220,6 +220,28 @@ impl ObjectCache {
         Arc::downcast::<T>(found).ok()
     }
 
+    /// Borrow a derived options-epoch-bound artifact without bumping its `Arc`
+    /// reference count on L1 hits.
+    #[inline]
+    pub fn get_options_derived_ref<T: Send + Sync + 'static>(
+        &mut self,
+        key: &'static str,
+    ) -> Option<&T> {
+        if let Some(idx) = self
+            .shared_options_derived
+            .iter()
+            .position(|(k, _)| *k == key)
+        {
+            return self.shared_options_derived[idx].1.downcast_ref::<T>();
+        }
+        let shared = self.active_shared()?;
+        let found = shared.get_options_derived(key)?;
+        self.shared_options_derived.push((key, found));
+        self.shared_options_derived
+            .last()
+            .and_then(|(_, arc)| arc.downcast_ref::<T>())
+    }
+
     /// Store a derived options-epoch-bound artifact into L1 and the shared L2 cache.
     pub fn set_options_derived<T: Send + Sync + 'static>(
         &mut self,
@@ -1265,14 +1287,19 @@ impl ObjectCache {
         if self.suspended_additions {
             return;
         }
-        if let Some(shared) = self.active_shared() {
+        if self.posts.contains_key(&id) {
+            return;
+        }
+        if let Some(shared) = self.active_shared()
+            && !shared.contains_post(id)
+        {
             shared.put_post(
                 id,
                 row.clone(),
                 self.shared_epochs[SharedGroup::Posts.index()],
             );
         }
-        self.posts.entry(id).or_insert(row);
+        self.posts.insert(id, row);
     }
 
     pub fn get_post_query(&mut self, key: &str, with_terms: bool) -> Option<Vec<CachedRow>> {

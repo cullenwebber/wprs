@@ -98,17 +98,22 @@ pub(crate) fn wp_tempnam<C: HookContext>(
         return wp_tempnam(ctx, &parent, dir_bytes, default_dir);
     }
 
-    // 6-character alphanumeric suffix (mirrors wp_generate_password( 6, false )).
-    let mut suffix = [0u8; 6];
-    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut seed = (std::process::id() as u64)
-        ^ (std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.subsec_nanos() as u64));
-    for slot in &mut suffix {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-        *slot = alphabet[((seed >> 33) as usize) % alphabet.len()];
-    }
+    // 6-character alphanumeric suffix (mirrors wp_generate_password( 6, false )) using CSPRNG.
+    let suffix_str = wprs_auth::pluggable::generate_password(6).unwrap_or_else(|_| "tmp000".into());
+    let suffix: Vec<u8> = suffix_str
+        .bytes()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .take(6)
+        .collect();
+    let suffix = if suffix.len() == 6 {
+        suffix
+    } else {
+        let mut s = suffix;
+        while s.len() < 6 {
+            s.push(b'0');
+        }
+        s
+    };
 
     let mut candidate = temp_base.to_vec();
     candidate.push(b'-');

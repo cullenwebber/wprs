@@ -52,10 +52,19 @@ pub fn translate_create_table(mysql_ddl: &str, driver: DatabaseDriver) -> Vec<St
             if cols.len() == 1 {
                 single_pk_col = Some(cols[0].clone());
             }
-        } else if upper.contains("AUTO_INCREMENT")
-            && let Some(col) = s.split_whitespace().next()
-        {
-            auto_inc_col = Some(col.trim_matches('`').to_owned());
+        } else {
+            if (upper.contains("AUTO_INCREMENT")
+                || upper.contains("AUTOINCREMENT")
+                || upper.contains("BIGSERIAL"))
+                && let Some(col) = s.split_whitespace().next()
+            {
+                auto_inc_col = Some(col.trim_matches(|c| c == '`' || c == '"').to_owned());
+            }
+            if upper.contains("PRIMARY KEY")
+                && let Some(col) = s.split_whitespace().next()
+            {
+                single_pk_col = Some(col.trim_matches(|c| c == '`' || c == '"').to_owned());
+            }
         }
     }
 
@@ -132,11 +141,15 @@ pub fn translate_create_table(mysql_ddl: &str, driver: DatabaseDriver) -> Vec<St
 }
 
 fn quote_ident(name: &str, driver: DatabaseDriver) -> String {
-    let clean = name.trim_matches(|c| c == '`' || c == '"');
+    let clean = name
+        .trim_matches(|c| c == '`' || c == '"')
+        .replace('\0', "");
     match driver {
-        DatabaseDriver::MySql => format!("`{clean}`"),
-        DatabaseDriver::Sqlite => format!("\"{clean}\""),
-        DatabaseDriver::Postgres => format!("\"{}\"", clean.to_ascii_lowercase()),
+        DatabaseDriver::MySql => format!("`{}`", clean.replace('`', "``")),
+        DatabaseDriver::Sqlite => format!("\"{}\"", clean.replace('"', "\"\"")),
+        DatabaseDriver::Postgres => {
+            format!("\"{}\"", clean.to_ascii_lowercase().replace('"', "\"\""))
+        }
     }
 }
 
@@ -235,9 +248,14 @@ fn translate_column_def(def: &str, driver: DatabaseDriver, single_pk_col: Option
     let rest = def[raw_col.len()..].trim();
     let upper = rest.to_ascii_uppercase();
 
-    let is_auto_inc = upper.contains("AUTO_INCREMENT");
+    let is_auto_inc = upper.contains("AUTO_INCREMENT")
+        || upper.contains("AUTOINCREMENT")
+        || upper.contains("BIGSERIAL");
+    let has_inline_pk = upper.contains("PRIMARY KEY");
+    let has_inline_unique = upper.contains("UNIQUE");
     let is_not_null = upper.contains("NOT NULL");
-    let is_single_pk = single_pk_col.is_some_and(|pk| pk.eq_ignore_ascii_case(col_name));
+    let is_single_pk =
+        has_inline_pk || single_pk_col.is_some_and(|pk| pk.eq_ignore_ascii_case(col_name));
 
     let default_clause = extract_default_clause(rest);
 
@@ -248,12 +266,21 @@ fn translate_column_def(def: &str, driver: DatabaseDriver, single_pk_col: Option
     if driver == DatabaseDriver::Sqlite && is_auto_inc && is_single_pk {
         return format!("{quoted_col} INTEGER PRIMARY KEY AUTOINCREMENT");
     }
+    if driver == DatabaseDriver::Postgres && is_auto_inc && has_inline_pk {
+        return format!("{quoted_col} BIGSERIAL PRIMARY KEY");
+    }
 
     let mut out = format!("{quoted_col} {sql_type}");
     if driver == DatabaseDriver::Sqlite && is_text_type {
         out.push_str(" COLLATE NOCASE");
     }
-    if is_not_null && !(driver == DatabaseDriver::Postgres && is_auto_inc) {
+    if has_inline_pk {
+        out.push_str(" PRIMARY KEY");
+    }
+    if has_inline_unique {
+        out.push_str(" UNIQUE");
+    }
+    if is_not_null && !has_inline_pk && !(driver == DatabaseDriver::Postgres && is_auto_inc) {
         out.push_str(" NOT NULL");
     }
     if !is_auto_inc {

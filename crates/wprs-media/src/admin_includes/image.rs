@@ -109,37 +109,75 @@ impl Tiff<'_> {
 
     /// One IFD: (tag, value) for the tags read here, and the next IFD offset.
     fn ifd(&self, offset: usize) -> Result<Ifd, MediaError> {
+        const MAX_IFD_ENTRIES: usize = 512;
+        const MAX_TAG_INTS: usize = 256;
         let count = self.u16(offset)?;
+        if count > MAX_IFD_ENTRIES {
+            return unsupported("EXIF IFD with excessive tag count");
+        }
         let mut tags = Vec::new();
         let mut pointers = Vec::new();
         for i in 0..count {
-            let entry = offset + 2 + 12 * i;
+            let entry = offset
+                .checked_add(2)
+                .and_then(|v| v.checked_add(12usize.checked_mul(i)?))
+                .ok_or_else(|| MediaError::Unsupported("EXIF offset overflow".into()))?;
             let tag = self.u16(entry)? as u16;
             let kind = self.u16(entry + 2)?;
             let n = self.u32(entry + 4)?;
             let unit = match kind {
-                1 | 2 | 6 | 7 => 1,
+                1 | 2 | 6 | 7 => 1usize,
                 3 | 8 => 2,
                 4 | 9 | 11 => 4,
                 5 | 10 | 12 => 8,
                 _ => return unsupported("EXIF tags of unknown formats"),
             };
-            let size = unit * n;
+            let size = unit
+                .checked_mul(n)
+                .ok_or_else(|| MediaError::Unsupported("EXIF tag size overflow".into()))?;
             let at = if size <= 4 {
                 entry + 8
             } else {
                 self.u32(entry + 8)?
             };
-            let Some(bytes) = self.data.get(at..at + size) else {
+            let end_at = at
+                .checked_add(size)
+                .ok_or_else(|| MediaError::Unsupported("EXIF slice overflow".into()))?;
+            let Some(bytes) = self.data.get(at..end_at) else {
                 return unsupported("EXIF values outside the APP1 segment");
             };
+            // Skip tags that WordPress's `wp_read_image_metadata` never reads before
+            // decoding/allocating arrays (blocks overlapping-offset memory amplification).
+            let interesting = matches!(
+                tag,
+                0x010e
+                    | 0x0110
+                    | 0x0112
+                    | 0x013b
+                    | 0x8298
+                    | 0x829a
+                    | 0x829d
+                    | 0x8769
+                    | 0x8825
+                    | 0x8827
+                    | 0x9004
+                    | 0x920a
+                    | 0x9286
+                    | 0xa005
+            );
+            if !interesting {
+                continue;
+            }
             let value = match kind {
                 2 => {
                     let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
                     Tag::Text(bytes[..end].to_vec())
                 }
                 3 | 4 => {
-                    let mut ints = Vec::new();
+                    if n > MAX_TAG_INTS {
+                        return unsupported("EXIF integer array too large");
+                    }
+                    let mut ints = Vec::with_capacity(n);
                     for k in 0..n {
                         ints.push(if kind == 3 {
                             self.u16(at + 2 * k)? as i64
@@ -223,10 +261,15 @@ fn exif_read_data(app1: &[u8]) -> Result<Exif, MediaError> {
     if reader.u32(ifd0 + 2 + 12 * count)? != 0 {
         return unsupported("EXIF thumbnails (IFD1)");
     }
+    let mut seen_exif_ifd = false;
     for (tag, offset) in pointers {
         if tag != 0x8769 {
             return unsupported("EXIF GPS and interoperability data");
         }
+        if seen_exif_ifd {
+            return unsupported("duplicate EXIF IFD pointers");
+        }
+        seen_exif_ifd = true;
         let (exif_tags, nested) = reader.ifd(offset)?;
         if !nested.is_empty() {
             return unsupported("nested EXIF IFDs");
@@ -651,7 +694,8 @@ impl<'a> XmlParser<'a> {
     }
 
     fn parse_elem(&mut self, scopes: &mut Vec<Vec<(String, String)>>) -> Option<XmlNode> {
-        if !self.rest().starts_with('<') {
+        const MAX_XML_DEPTH: usize = 64;
+        if scopes.len() >= MAX_XML_DEPTH || !self.rest().starts_with('<') {
             return None;
         }
         self.pos += 1;

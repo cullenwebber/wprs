@@ -104,11 +104,17 @@ RUN chmod 0755 /usr/local/bin/wprs /usr/local/bin/wprs-entrypoint.sh \
              /srv/wprs/wp-content/database \
              /srv/wprs/wp-content/languages \
              /srv/wprs/wp-content/cache \
+             /srv/wprs/wp-content/upgrade \
+             /srv/wprs/wp-content/plugins \
+             /srv/wprs/wp-content/themes \
              /var/log/wprs \
     && chown -R wprs:wprs /srv/wprs/wp-content/uploads \
                           /srv/wprs/wp-content/database \
                           /srv/wprs/wp-content/languages \
                           /srv/wprs/wp-content/cache \
+                          /srv/wprs/wp-content/upgrade \
+                          /srv/wprs/wp-content/plugins \
+                          /srv/wprs/wp-content/themes \
                           /var/log/wprs
 
 USER wprs

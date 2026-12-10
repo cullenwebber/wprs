@@ -85,11 +85,19 @@ pub fn style_header(style_css: &str, header: &str) -> String {
     for line in source.split('\n') {
         let mut rest = line;
         let trimmed = rest.trim_start_matches([' ', '\t']);
-        if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("<?php") {
+        if trimmed
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"<?php"))
+        {
             rest = &trimmed[5..];
         }
         let rest = rest.trim_start_matches([' ', '\t', '/', '*', '#', '@']);
-        if rest.len() >= needle.len() && rest[..needle.len()].eq_ignore_ascii_case(&needle) {
+        if rest
+            .as_bytes()
+            .get(..needle.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(needle.as_bytes()))
+        {
             return cleanup_header_comment(&rest[needle.len()..]);
         }
     }
@@ -191,7 +199,7 @@ pub fn current_theme_supports<C: crate::ThemeContext>(
     ctx: &mut C,
     feature: &str,
 ) -> Result<bool, crate::ThemeError> {
-    if crate::classic::loaded(ctx).is_some() {
+    if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
         return crate::classic::supports::current_theme_supports(ctx, feature, &[]);
     }
     let theme = crate::bundled::active(ctx)?;

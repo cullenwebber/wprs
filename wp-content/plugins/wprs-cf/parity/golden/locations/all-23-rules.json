@@ -1,0 +1,356 @@
+{
+    "id": "locations/all-23-rules",
+    "results": [
+        {
+            "step": 0,
+            "call": "acf_get_location_rule_types",
+            "ret": "a:4:{s:4:\"Post\";a:7:{s:9:\"post_type\";s:9:\"Post Type\";s:13:\"post_template\";s:13:\"Post Template\";s:11:\"post_status\";s:11:\"Post Status\";s:11:\"post_format\";s:11:\"Post Format\";s:13:\"post_category\";s:13:\"Post Category\";s:13:\"post_taxonomy\";s:13:\"Post Taxonomy\";s:4:\"post\";s:4:\"Post\";}s:4:\"Page\";a:4:{s:13:\"page_template\";s:13:\"Page Template\";s:9:\"page_type\";s:9:\"Page Type\";s:11:\"page_parent\";s:11:\"Page Parent\";s:4:\"page\";s:4:\"Page\";}s:4:\"User\";a:4:{s:12:\"current_user\";s:12:\"Current User\";s:17:\"current_user_role\";s:17:\"Current User Role\";s:9:\"user_form\";s:9:\"User Form\";s:9:\"user_role\";s:9:\"User Role\";}s:5:\"Forms\";a:8:{s:8:\"taxonomy\";s:8:\"Taxonomy\";s:10:\"attachment\";s:10:\"Attachment\";s:7:\"comment\";s:7:\"Comment\";s:6:\"widget\";s:6:\"Widget\";s:8:\"nav_menu\";s:4:\"Menu\";s:13:\"nav_menu_item\";s:9:\"Menu Item\";s:5:\"block\";s:5:\"Block\";s:12:\"options_page\";s:12:\"Options Page\";}}",
+            "json": {
+                "Post": {
+                    "post_type": "Post Type",
+                    "post_template": "Post Template",
+                    "post_status": "Post Status",
+                    "post_format": "Post Format",
+                    "post_category": "Post Category",
+                    "post_taxonomy": "Post Taxonomy",
+                    "post": "Post"
+                },
+                "Page": {
+                    "page_template": "Page Template",
+                    "page_type": "Page Type",
+                    "page_parent": "Page Parent",
+                    "page": "Page"
+                },
+                "User": {
+                    "current_user": "Current User",
+                    "current_user_role": "Current User Role",
+                    "user_form": "User Form",
+                    "user_role": "User Role"
+                },
+                "Forms": {
+                    "taxonomy": "Taxonomy",
+                    "attachment": "Attachment",
+                    "comment": "Comment",
+                    "widget": "Widget",
+                    "nav_menu": "Menu",
+                    "nav_menu_item": "Menu Item",
+                    "block": "Block",
+                    "options_page": "Options Page"
+                }
+            },
+            "out": ""
+        },
+        {
+            "step": 1,
+            "call": "acf_get_location_rule_operators",
+            "ret": "a:2:{s:2:\"==\";s:11:\"is equal to\";s:2:\"!=\";s:15:\"is not equal to\";}",
+            "json": {
+                "==": "is equal to",
+                "!=": "is not equal to"
+            },
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "acf_validate_location_rule",
+            "ret": "a:5:{s:2:\"id\";s:0:\"\";s:5:\"group\";s:0:\"\";s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}",
+            "json": {
+                "id": "",
+                "group": "",
+                "param": "post_type",
+                "operator": "==",
+                "value": "post"
+            },
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 11,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 12,
+            "call": "acf_match_location_rule",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 13,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 14,
+            "call": "acf_match_location_rule",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 15,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 16,
+            "call": "acf_match_location_rule",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 17,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 18,
+            "call": "acf_match_location_rule",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 19,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 20,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 21,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 22,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 23,
+            "call": "acf_match_location_rule",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 24,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 25,
+            "call": "acf_match_location_rule",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 26,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 27,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 28,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 29,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 30,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 31,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 32,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 33,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 34,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 35,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 36,
+            "call": "acf_match_location_rule",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [],
+        "termmeta": [],
+        "usermeta": [],
+        "commentmeta": [],
+        "terms": [],
+        "options": []
+    }
+}

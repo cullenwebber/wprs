@@ -10,6 +10,7 @@ pub mod class_wp_matchesmapregex;
 pub mod date_query;
 #[path = "wp_query/loop_state.rs"]
 pub mod loop_state;
+pub mod meta;
 #[path = "wp_meta_query.rs"]
 pub mod meta_query;
 pub mod ms_load;
@@ -84,6 +85,16 @@ impl<E> From<wprs_formatting::escaping::EscapeError<E>> for QueryError {
 pub type Row = Vec<(String, Option<Vec<u8>>)>;
 
 pub trait QueryContext: HookContext + OptionsWriteContext {
+    /// Post types plugins registered this request (`register_post_type()`),
+    /// in registration order after the core table.
+    fn registered_post_types(&mut self) -> Vec<&'static wprs_model::registry::PostType> {
+        Vec::new()
+    }
+    /// Post statuses plugins registered this request (`register_post_status()`),
+    /// in registration order after the core table.
+    fn registered_post_statuses(&mut self) -> Vec<&'static wprs_model::registry::PostStatus> {
+        Vec::new()
+    }
     fn rewrite_cache(&mut self) -> Option<&mut rewrite::RewriteCache> {
         None
     }

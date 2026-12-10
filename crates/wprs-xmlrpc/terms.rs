@@ -91,12 +91,20 @@ pub fn get_term_custom_fields(ctx: &mut Ctx, term_id: i64) -> Result<Value, Stri
     let mut idx = 0_i64;
     if let Value::Array(list) = rows {
         for (_, meta) in list.iter() {
-            let can = current_user_can(ctx, b"edit_term_meta", &[Value::Int(term_id)])
-                .map_err(|e| format!("{e:?}"))?;
-            if !can {
-                continue;
-            }
             if let Value::Array(m) = meta {
+                let meta_key = m
+                    .get(&key("meta_key"))
+                    .map(Value::to_string_bytes)
+                    .unwrap_or_default();
+                let can = current_user_can(
+                    ctx,
+                    b"edit_term_meta",
+                    &[Value::Int(term_id), Value::String(meta_key)],
+                )
+                .map_err(|e| format!("{e:?}"))?;
+                if !can {
+                    continue;
+                }
                 let mut item = PhpArray::new();
                 item.insert(
                     key("id"),
@@ -162,58 +170,72 @@ pub fn set_term_custom_fields(
             } else {
                 Vec::new()
             };
-            let pmeta = rows.first();
+            let Some(row) = rows.first() else {
+                continue;
+            };
+            let row_term_id = Value::String(row_field(row, "term_id")).to_int();
+            if row_term_id != term_id {
+                continue;
+            }
+            let row_meta_key = row_field(row, "meta_key");
             if let Some(meta_key_val) = meta.get(&key("key"))
                 && !matches!(meta_key_val, Value::Null)
             {
                 let unslashed_key = wp_unslash(meta_key_val.clone()).to_string_bytes();
-                let Some(row) = pmeta else {
-                    continue;
-                };
-                if unslashed_key != row_field(row, "meta_key") {
+                if unslashed_key != row_meta_key {
                     continue;
                 }
                 let raw_val = meta.get(&key("value")).cloned().unwrap_or(Value::Null);
                 let unslashed_val = wp_unslash(raw_val);
-                if current_user_can(ctx, b"edit_term_meta", &[Value::Int(term_id)])
-                    .map_err(|e| format!("{e:?}"))?
+                if current_user_can(
+                    ctx,
+                    b"edit_term_meta",
+                    &[Value::Int(term_id), Value::String(unslashed_key)],
+                )
+                .map_err(|e| format!("{e:?}"))?
                 {
-                    let obj_id = Value::String(row_field(row, "term_id")).to_int();
                     let stored = maybe_serialize_bytes(&unslashed_val);
                     let escaped = String::from_utf8_lossy(&wprs_db::esc_sql(&stored)).into_owned();
                     ctx.query_execute(&format!(
                         "UPDATE {prefix}termmeta SET meta_value = '{escaped}' WHERE meta_id = {mid}"
                     ))
                     .map_err(|e| e.to_string())?;
-                    let _ = ctx.cache.delete(&Value::Int(obj_id), b"term_meta");
+                    let _ = ctx.cache.delete(&Value::Int(row_term_id), b"term_meta");
                 }
-            } else if current_user_can(ctx, b"delete_term_meta", &[Value::Int(term_id)])
-                .map_err(|e| format!("{e:?}"))?
+            } else if current_user_can(
+                ctx,
+                b"delete_term_meta",
+                &[Value::Int(term_id), Value::String(row_meta_key)],
+            )
+            .map_err(|e| format!("{e:?}"))?
             {
-                let obj_id = pmeta.map(|r| Value::String(row_field(r, "term_id")).to_int());
                 let _ =
                     meta::delete_by_mid(ctx, MetaType::Term, mid).map_err(|e| format!("{e:?}"))?;
-                if let Some(oid) = obj_id {
-                    let _ = ctx.cache.delete(&Value::Int(oid), b"term_meta");
-                }
+                let _ = ctx.cache.delete(&Value::Int(row_term_id), b"term_meta");
             }
-        } else if current_user_can(ctx, b"add_term_meta", &[Value::Int(term_id)])
-            .map_err(|e| format!("{e:?}"))?
-        {
+        } else {
             let meta_key = meta
                 .get(&key("key"))
                 .map(Value::to_string_bytes)
                 .unwrap_or_default();
-            let meta_value = meta.get(&key("value")).cloned().unwrap_or(Value::Null);
-            let _ = add_term_meta(
+            if current_user_can(
                 ctx,
-                reg,
-                &Value::Int(term_id),
-                &meta_key,
-                &meta_value,
-                false,
+                b"add_term_meta",
+                &[Value::Int(term_id), Value::String(meta_key.clone())],
             )
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| format!("{e:?}"))?
+            {
+                let meta_value = meta.get(&key("value")).cloned().unwrap_or(Value::Null);
+                let _ = add_term_meta(
+                    ctx,
+                    reg,
+                    &Value::Int(term_id),
+                    &meta_key,
+                    &meta_value,
+                    false,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            }
         }
     }
     Ok(())

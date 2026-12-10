@@ -107,21 +107,18 @@ fn empty_page(_: &mut Ctx, _: &str) -> Result<Response> {
 }
 
 /// upgrade-functions.php calls _deprecated_file() before anything loads
-/// WordPress: PHP's fatal error, as the reference's PHP prints it.
+/// WordPress. Never disclose absolute server paths (`INSTALL_ROOT`) to
+/// unauthenticated callers.
 fn upgrade_functions(_: &mut Ctx, _: &str) -> Result<Response> {
-    let root = crate::login::INSTALL_ROOT
-        .get()
-        .and_then(|r| r.to_str().map(str::to_string))
-        .ok_or("no install root")?;
-    let file = format!("{root}/wp-admin/upgrade-functions.php");
-    let body = format!(
-        "<br />\n<b>Fatal error</b>:  Uncaught Error: Call to undefined function _deprecated_file() in {file}:11\nStack trace:\n#0 {{main}}\n  thrown in <b>{file}</b> on line <b>11</b><br />\n"
-    );
-    Ok(Response {
-        status: 200,
+    Ok(upgrade_functions_response())
+}
+
+fn upgrade_functions_response() -> Response {
+    Response {
+        status: 500,
         headers: vec![("Content-Type".into(), "text/html; charset=UTF-8".into())],
-        body: body.into_bytes(),
-    })
+        body: Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -148,5 +145,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn upgrade_functions_does_not_disclose_install_root() {
+        let resp = super::upgrade_functions_response();
+        assert_eq!(resp.status, 500);
+        assert!(
+            resp.body.is_empty(),
+            "upgrade-functions.php must not disclose filesystem paths or stack traces"
+        );
     }
 }

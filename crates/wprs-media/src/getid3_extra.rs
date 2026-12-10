@@ -156,6 +156,14 @@ impl<'a> XmlParser<'a> {
     }
 
     fn parse_element(&mut self, is_root: bool) -> Option<(&'a str, Value)> {
+        self.parse_element_depth(is_root, 0)
+    }
+
+    fn parse_element_depth(&mut self, is_root: bool, depth: usize) -> Option<(&'a str, Value)> {
+        const MAX_XML_DEPTH: usize = 64;
+        if depth >= MAX_XML_DEPTH {
+            return None;
+        }
         if !self.rest().starts_with('<')
             || self.rest().starts_with("</")
             || self.rest().starts_with("<!")
@@ -233,7 +241,7 @@ impl<'a> XmlParser<'a> {
                 continue;
             }
             if self.rest().starts_with('<') {
-                let child = self.parse_element(false)?;
+                let child = self.parse_element_depth(false, depth + 1)?;
                 children.push(child);
                 continue;
             }

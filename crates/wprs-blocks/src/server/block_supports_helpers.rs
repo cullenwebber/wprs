@@ -1043,6 +1043,7 @@ pub fn wp_register_typography_support(bt: &mut BlockTypeState) {
     };
     let has_font_family = flag("__experimentalFontFamily");
     let has_font_size = flag("fontSize");
+    let has_text_shadow = flag("textShadow");
     let has_typo = has_font_family
         || has_font_size
         || flag("__experimentalFontStyle")
@@ -1054,6 +1055,7 @@ pub fn wp_register_typography_support(bt: &mut BlockTypeState) {
         || flag("__experimentalTextDecoration")
         || flag("__experimentalTextTransform")
         || flag("textIndent")
+        || has_text_shadow
         || flag("__experimentalWritingMode");
 
     let attrs = ensure_attributes_truthy(bt);
@@ -1065,5 +1067,8 @@ pub fn wp_register_typography_support(bt: &mut BlockTypeState) {
     }
     if has_font_family && !has_attr_key(attrs, "fontFamily") {
         attrs.insert(key("fontFamily"), type_schema("string"));
+    }
+    if has_text_shadow && !has_attr_key(attrs, "textShadow") {
+        attrs.insert(key("textShadow"), type_schema("string"));
     }
 }

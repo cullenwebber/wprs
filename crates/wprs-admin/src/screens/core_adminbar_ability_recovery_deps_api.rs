@@ -21,6 +21,8 @@ pub struct WpAdminBarNode {
     pub parent: String,
     pub href: String,
     pub group: bool,
+    /// Optional namespaced SVG icon name (e.g. `"core-admin/home"`), added in WP 7.2.
+    pub icon: Option<String>,
     pub meta: BTreeMap<String, String>,
     pub children: Vec<WpAdminBarNode>,
 }
@@ -158,8 +160,14 @@ impl WpAdminBar {
     }
 
     pub fn _render_item(&self, node: &WpAdminBarNode) -> String {
+        let icon_html = node
+            .icon
+            .as_deref()
+            .filter(|name| wprs_admin::icons::wp_is_valid_icon_name(name))
+            .map(wprs_admin::icons::wp_admin_bar_icon)
+            .unwrap_or_default();
         format!(
-            "<li id=\"wp-admin-bar-{}\"><a class=\"ab-item\" href=\"{}\">{}</a></li>",
+            "<li id=\"wp-admin-bar-{}\"><a class=\"ab-item\" href=\"{}\">{icon_html}{}</a></li>",
             node.id, node.href, node.title
         )
     }

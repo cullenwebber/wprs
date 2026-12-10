@@ -21,12 +21,71 @@ pub use settings::{
     OPTION_SECURITY_SETTINGS, SecuritySettings, load_settings, normalize_login_slug, save_settings,
 };
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use wprs_php::Value;
 use wprs_sdk::{
-    Plugin, PluginHost, PluginMeta, SecurityFailureOutcome, SecurityGate, set_security_gate,
-    set_security_policy,
+    Plugin, PluginHost, PluginMeta, SecurityFailureOutcome, SecurityGate, SecurityPolicy,
+    set_security_gate, set_security_policy,
 };
+
+const POLICY_CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct CachedPolicy {
+    table_prefix: String,
+    fetched_at: Instant,
+    policy: Arc<SecurityPolicy>,
+}
+
+struct SecuritySharedState {
+    limiter: Arc<SecurityLimiter>,
+    policy: RwLock<Option<CachedPolicy>>,
+}
+
+impl Default for SecuritySharedState {
+    fn default() -> Self {
+        Self {
+            limiter: Arc::new(SecurityLimiter::new()),
+            policy: RwLock::new(None),
+        }
+    }
+}
+
+fn shared_state<C: PluginHost>(cx: &C) -> Arc<SecuritySharedState> {
+    cx.host_shared_state()
+        .get_or_init(SecuritySharedState::default)
+}
+
+pub(crate) fn invalidate_cached_policy<C: PluginHost>(cx: &C) {
+    let state = shared_state(cx);
+    if let Ok(mut guard) = state.policy.write() {
+        *guard = None;
+    }
+}
+
+fn load_cached_policy<C: WprsSecurityContext>(
+    cx: &mut C,
+    state: &SecuritySharedState,
+) -> Arc<SecurityPolicy> {
+    let prefix = cx.host_table_prefix();
+    let now = Instant::now();
+    if let Ok(guard) = state.policy.read()
+        && let Some(cached) = guard.as_ref()
+        && cached.table_prefix == prefix
+        && now.duration_since(cached.fetched_at) < POLICY_CACHE_TTL
+    {
+        return Arc::clone(&cached.policy);
+    }
+    let policy = Arc::new(load_settings(cx).to_policy());
+    if let Ok(mut guard) = state.policy.write() {
+        *guard = Some(CachedPolicy {
+            table_prefix: prefix,
+            fetched_at: now,
+            policy: Arc::clone(&policy),
+        });
+    }
+    policy
+}
 
 impl SecurityGate for SecurityLimiter {
     fn check_lockout(&self, ip: &str) -> Option<u64> {
@@ -99,7 +158,7 @@ pub trait WprsSecurityContext: PluginHost {
 
     /// Access the shared brute-force rate limiter & lockout store.
     fn security_limiter(&self) -> Arc<SecurityLimiter> {
-        self.host_shared_state().get_or_init(SecurityLimiter::new)
+        Arc::clone(&shared_state(self).limiter)
     }
 }
 
@@ -160,12 +219,14 @@ impl<C: WprsSecurityContext + 'static> Plugin<C> for WprsSecurityPlugin {
     }
 
     fn load(&self, cx: &mut C) {
-        let settings = load_settings(cx);
-        let policy = settings.to_policy();
-        set_security_policy(cx, policy);
-        let limiter = cx.security_limiter();
-        set_security_gate(cx, limiter);
-        admin_ui::register_security_admin_page(cx);
+        let surface = cx.host_request_surface();
+        let state = shared_state(cx);
+        let policy = load_cached_policy(cx, &state);
+        set_security_policy(cx, (*policy).clone());
+        set_security_gate(cx, Arc::clone(&state.limiter) as Arc<dyn SecurityGate>);
+        if surface.admin {
+            admin_ui::register_security_admin_page(cx);
+        }
     }
 }
 
@@ -186,7 +247,8 @@ mod tests {
     use wprs_php::{Key, PhpArray};
     use wprs_sdk::cache::ObjectCache;
     use wprs_sdk::{
-        AdminPageRequest, AdminPageResponse, ExtensionContext, ExtensionRegistry, SharedStateMap,
+        AdminPageRequest, AdminPageResponse, ExtensionContext, ExtensionRegistry, RequestSurface,
+        SharedStateMap,
     };
 
     struct TestCtx {
@@ -200,6 +262,8 @@ mod tests {
         options: HashMap<Vec<u8>, Vec<u8>>,
         caps: HashSet<String>,
         shared_state: SharedStateMap,
+        surface: RequestSurface,
+        option_reads: usize,
     }
 
     impl Default for TestCtx {
@@ -217,6 +281,8 @@ mod tests {
                 options: HashMap::new(),
                 caps,
                 shared_state: SharedStateMap::new(),
+                surface: RequestSurface::ALL,
+                option_reads: 0,
             }
         }
     }
@@ -293,6 +359,7 @@ mod tests {
                 .collect())
         }
         fn option_value(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+            self.option_reads += 1;
             Ok(self.options.get(name).cloned())
         }
     }
@@ -360,6 +427,9 @@ mod tests {
         }
         fn host_shared_state(&self) -> &SharedStateMap {
             &self.shared_state
+        }
+        fn host_request_surface(&self) -> RequestSurface {
+            self.surface
         }
     }
 
@@ -480,5 +550,77 @@ mod tests {
             ),
             "https://example.com/secret-door?action=logout&amp;_wpnonce=abc"
         );
+    }
+
+    #[test]
+    fn admin_get_preserves_policy_cache_and_save_settings_invalidates_it() {
+        let mut cx = TestCtx::default();
+        WprsSecurityPlugin.activate(&mut cx);
+        cx.cache = ObjectCache::default();
+        cx.option_reads = 0;
+
+        // First frontend load populates the shared policy cache.
+        cx.surface = RequestSurface::from_http("/", "");
+        WprsSecurityPlugin.load(&mut cx);
+        assert_eq!(
+            cx.extensions_ref()
+                .security_policy
+                .as_ref()
+                .unwrap()
+                .custom_login_slug,
+            None
+        );
+
+        // Fresh request object caches with the same SharedStateMap: admin GET must NOT
+        // invalidate or bypass the cached policy.
+        cx.cache = ObjectCache::default();
+        cx.option_reads = 0;
+        cx.surface = RequestSurface::from_http("/wp-admin/index.php", "");
+        WprsSecurityPlugin.load(&mut cx);
+        assert_eq!(
+            cx.option_reads, 0,
+            "admin GET should reuse cached SecurityPolicy"
+        );
+
+        cx.surface = RequestSurface::from_http("/", "");
+        WprsSecurityPlugin.load(&mut cx);
+        assert_eq!(
+            cx.option_reads, 0,
+            "frontend GET after admin GET must remain cached"
+        );
+
+        // Saving updated settings immediately invalidates the cache.
+        let updated = SecuritySettings {
+            custom_login_slug: "vault-gate".into(),
+            ..SecuritySettings::default()
+        };
+        save_settings(&mut cx, &updated).unwrap();
+        cx.cache = ObjectCache::default();
+        WprsSecurityPlugin.load(&mut cx);
+        assert_eq!(
+            cx.extensions_ref()
+                .security_policy
+                .as_ref()
+                .unwrap()
+                .custom_login_slug
+                .as_deref(),
+            Some("vault-gate")
+        );
+    }
+
+    #[test]
+    fn limiter_atomic_fast_path_tracks_lockout_lifecycle() {
+        let lim = SecurityLimiter::new();
+        // Clean traffic hits the zero-lockout atomic fast path.
+        assert_eq!(lim.check_lockout("203.0.113.1"), None);
+        assert_eq!(lim.check_lockout_at("203.0.113.1", 100), None);
+
+        // Reaching lockout increments active_lockouts; clearing/unlocking resets it.
+        lim.record_failure_at("203.0.113.1", "a", "login", 2, 15, 10, 100);
+        assert_eq!(lim.check_lockout_at("203.0.113.1", 105), None);
+        lim.record_failure_at("203.0.113.1", "a", "login", 2, 15, 10, 105);
+        assert_eq!(lim.check_lockout_at("203.0.113.1", 106), Some(10));
+        assert_eq!(lim.clear_all_lockouts(), 1);
+        assert_eq!(lim.check_lockout_at("203.0.113.1", 106), None);
     }
 }

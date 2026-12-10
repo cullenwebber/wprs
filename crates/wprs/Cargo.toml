@@ -24,5 +24,7 @@ wprs-xmlrpc = { path = "../wprs-xmlrpc", optional = true }
 wprs-sdk = { path = "../wprs-sdk" }
 wprs-theme = { path = "../wprs-theme" }
 wprs-plugin-cf = { path = "../../wp-content/plugins/wprs-cf" }
+wprs-plugin-commerce = { path = "../../wp-content/plugins/wprs-commerce" }
 wprs-plugin-security = { path = "../../wp-content/plugins/wprs-security" }
+wprs-plugin-smtp = { path = "../../wp-content/plugins/wprs-smtp" }
 wprs-theme-twentytwentyone = { path = "../../wp-content/themes/twentytwentyone" }

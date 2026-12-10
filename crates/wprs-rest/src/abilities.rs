@@ -524,7 +524,7 @@ fn site_info<C: RestContext>(ctx: &mut C) -> Result<Vec<(&'static str, Value)>, 
         ("admin_email", option(ctx, "admin_email")?),
         ("charset", charset),
         ("language", text(b"en-US")),
-        ("version", text(b"7.1.4")),
+        ("version", text(b"7.2")),
     ])
 }
 

@@ -647,44 +647,19 @@ fn providers<C: FeedContext>(ctx: &mut C) -> Result<Vec<Provider>, FeedError> {
     Ok(Provider::ALL.to_vec())
 }
 
-/// WP_Sitemaps_Renderer stylesheet processing instruction.
-fn stylesheet_pi<C: FeedContext>(ctx: &mut C, index: bool) -> Result<Vec<u8>, FeedError> {
-    let pretty = !option_bytes(ctx, "permalink_structure")?.is_empty();
-    let (path, hook): (&[u8], _) = if index {
-        (
-            if pretty {
-                b"/wp-sitemap-index.xsl"
-            } else {
-                b"/?sitemap-stylesheet=index"
-            },
-            "wp_sitemaps_stylesheet_index_url",
-        )
+/// `WP_Sitemaps_Renderer::apply_deprecated_stylesheet_filters()` (WordPress 7.2).
+///
+/// XSL stylesheets were removed in WordPress 7.2; applying the deprecated filters
+/// preserves hook observation while emitting no `<?xml-stylesheet?>` PI.
+fn apply_deprecated_stylesheet_filters<C: wprs_hooks::HookContext>(ctx: &mut C, index: bool) {
+    if index {
+        let _ = apply_filters(ctx, "wp_sitemaps_stylesheet_index_url", text(b""), &[]);
+        let _ = apply_filters(ctx, "wp_sitemaps_stylesheet_index_content", text(b""), &[]);
     } else {
-        (
-            if pretty {
-                b"/wp-sitemap.xsl"
-            } else {
-                b"/?sitemap-stylesheet=sitemap"
-            },
-            "wp_sitemaps_stylesheet_url",
-        )
-    };
-    let url = home_url(ctx, path)?;
-    let url = match apply_filters(ctx, hook, Value::String(url), &[]) {
-        Value::Bool(false) | Value::Null => Vec::new(),
-        Value::Bool(true) => b"1".to_vec(),
-        other => string(other, hook)?,
-    };
-    if url.is_empty() || url == b"0" {
-        return Ok(Vec::new());
+        let _ = apply_filters(ctx, "wp_sitemaps_stylesheet_url", text(b""), &[]);
+        let _ = apply_filters(ctx, "wp_sitemaps_stylesheet_content", text(b""), &[]);
     }
-    let url = content::esc_url(ctx, &url)?;
-    Ok([
-        b"<?xml-stylesheet type=\"text/xsl\" href=\"".as_slice(),
-        &url,
-        b"\" ?>\n",
-    ]
-    .concat())
+    let _ = apply_filters(ctx, "wp_sitemaps_stylesheet_css", text(b""), &[]);
 }
 
 /// get_sitemap_xml / get_sitemap_index_xml, serialized as SimpleXMLElement::asXML.
@@ -693,16 +668,13 @@ fn render_xml<C: FeedContext>(
     entries: &[Entry],
     index: bool,
 ) -> Result<Response, FeedError> {
-    // The renderer is constructed (and its URL filters applied) before rendering.
-    let sitemap_pi = stylesheet_pi(ctx, false)?;
-    let index_pi = stylesheet_pi(ctx, true)?;
+    apply_deprecated_stylesheet_filters(ctx, index);
     let (root, child) = if index {
         ("sitemapindex", "sitemap")
     } else {
         ("urlset", "url")
     };
     let mut body = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n".to_vec();
-    body.extend(if index { index_pi } else { sitemap_pi });
     body.extend(
         format!("<{root} xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"").as_bytes(),
     );
@@ -1010,6 +982,19 @@ pub fn render_sitemaps<C: FeedContext>(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use wprs_hooks::{HookContext, Hooks};
+
+    #[derive(Default)]
+    struct HookOnlyCtx {
+        hooks: Hooks<Self>,
+    }
+    impl HookContext for HookOnlyCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+
     #[test]
     fn templates_match_heredocs() {
         assert!(super::SITEMAP_XSL.ends_with("</xsl:stylesheet>\n"));
@@ -1020,5 +1005,25 @@ mod tests {
             b"<a x>{$l}"
         );
         assert_eq!(super::urlencode(b"post_tag a"), b"post_tag+a");
+    }
+
+    #[test]
+    fn wp72_sitemap_renderer_deprecates_xsl_stylesheets() {
+        let mut ctx = HookOnlyCtx::default();
+        let renderer = api::WpSitemapsRenderer::new(&mut ctx).unwrap();
+        assert!(renderer.stylesheet.is_empty());
+        assert!(renderer.stylesheet_index.is_empty());
+        assert!(
+            api::WpSitemapsRenderer::get_sitemap_stylesheet_url(&mut ctx)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            api::WpSitemapsRenderer::get_sitemap_index_stylesheet_url(&mut ctx)
+                .unwrap()
+                .is_empty()
+        );
+        apply_deprecated_stylesheet_filters(&mut ctx, false);
+        apply_deprecated_stylesheet_filters(&mut ctx, true);
     }
 }

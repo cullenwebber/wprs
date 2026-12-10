@@ -204,7 +204,9 @@ impl WpCommentsListTable {
         } else {
             "all".to_owned()
         };
-        let comment_type = if !cfg.comment_type.is_empty() && cfg.comment_type != "note" {
+        let comment_type = if !cfg.comment_type.is_empty()
+            && !matches!(cfg.comment_type.as_str(), "note" | "reaction")
+        {
             cfg.comment_type.clone()
         } else {
             String::new()
@@ -267,6 +269,7 @@ impl WpCommentsListTable {
         args.insert(key("type"), str_val(&self.comment_type));
         let mut not_in = PhpArray::new();
         not_in.insert(Key::Int(0), str_val("note"));
+        not_in.insert(Key::Int(1), str_val("reaction"));
         args.insert(key("type__not_in"), Value::Array(not_in));
         args.insert(key("post_type"), str_val(&self.cfg.post_type));
         args.insert(key("update_comment_post_cache"), Value::Bool(true));
@@ -279,7 +282,7 @@ impl WpCommentsListTable {
         );
 
         let prefix = ctx.upgrade_prefix().to_owned();
-        let mut where_parts = vec!["comment_type != 'note'".to_owned()];
+        let mut where_parts = vec!["comment_type NOT IN ('note', 'reaction')".to_owned()];
         match self.comment_status.as_str() {
             "moderated" => where_parts.push("comment_approved = '0'".to_owned()),
             "approved" => where_parts.push("comment_approved = '1'".to_owned()),
@@ -1379,5 +1382,26 @@ mod tests {
         assert_eq!(t.get_default_primary_column_name(), "username");
         assert_eq!(t.get_bulk_actions().len(), 2);
         assert!(t.ajax_user_can());
+    }
+
+    #[test]
+    fn comments_table_excludes_note_and_reaction_comment_types() {
+        let t_reaction = WpCommentsListTable::new(CommentsTableConfig {
+            comment_type: "reaction".to_owned(),
+            ..Default::default()
+        });
+        assert!(t_reaction.comment_type.is_empty());
+
+        let t_note = WpCommentsListTable::new(CommentsTableConfig {
+            comment_type: "note".to_owned(),
+            ..Default::default()
+        });
+        assert!(t_note.comment_type.is_empty());
+
+        let t_pings = WpCommentsListTable::new(CommentsTableConfig {
+            comment_type: "pings".to_owned(),
+            ..Default::default()
+        });
+        assert_eq!(t_pings.comment_type, "pings");
     }
 }

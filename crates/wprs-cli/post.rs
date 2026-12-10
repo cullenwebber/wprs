@@ -153,55 +153,28 @@ fn edit(cli: &mut Cli, args: &[String], _: &Assoc) -> Result<(), Halt> {
 
 /// `WP_CLI\Utils\launch_editor_for_input`.
 fn launch_editor_for_input(input: &[u8], title: &str, ext: &str) -> Result<Option<Vec<u8>>, Halt> {
-    let tmpdir = std::env::temp_dir();
     let base = title.rsplit('/').next().unwrap_or(title);
     let stem = match base.rfind('.') {
         Some(pos) => &base[..pos],
         None => base,
     };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let mut tmpfile = None;
-    for attempt in 0u32..32 {
-        let tag = format!(
-            "{:06x}",
-            (nanos as u64 ^ ((pid as u64) << 16) ^ (attempt as u64)) & 0xffffff
-        );
-        let candidate = tmpdir.join(format!("{stem}-{tag}.{ext}"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut f) => {
-                use std::io::Write;
-                if f.write_all(input).is_err() {
-                    let _ = std::fs::remove_file(&candidate);
-                    return Err(super::error("Error creating temporary file."));
-                }
-                tmpfile = Some(candidate);
-                break;
-            }
-            Err(_) => continue,
-        }
-    }
-    let Some(tmpfile) = tmpfile else {
-        return Err(super::error("Error creating temporary file."));
-    };
     let editor = std::env::var("EDITOR")
         .ok()
-        .filter(|e| !e.is_empty())
+        .filter(|e| !e.trim().is_empty())
         .unwrap_or_else(|| "vi".to_string());
-    let escaped = format!("'{}'", tmpfile.to_string_lossy().replace('\'', "'\\''"));
-    let cmd = format!("{editor} {escaped}");
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(&cmd)
+    let Some((prog, editor_args)) = super::config::split_editor_command(&editor) else {
+        return Err(super::error("Invalid EDITOR command."));
+    };
+    let tmpfile = super::config::create_private_temp_file(stem, ext, input)
+        .map_err(|_| super::error("Error creating temporary file."))?;
+    let status = std::process::Command::new(&prog)
+        .args(&editor_args)
+        .arg(&tmpfile)
         .status()
-        .map_err(|_| super::error("Error launching editor."))?;
+        .map_err(|_| {
+            let _ = std::fs::remove_file(&tmpfile);
+            super::error("Error launching editor.")
+        })?;
     if !status.success() {
         let _ = std::fs::remove_file(&tmpfile);
         return Err(Halt(status.code().unwrap_or(1)));

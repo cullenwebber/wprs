@@ -16,7 +16,7 @@ use wprs_formatting::query_arg::{
 };
 use wprs_php::{Key, PhpArray, Value};
 
-const WP_VERSION: &str = "7.1.4";
+const WP_VERSION: &str = "7.2";
 const PHP_VERSION: &str = "8.4.28";
 
 fn key(s: &str) -> Key {

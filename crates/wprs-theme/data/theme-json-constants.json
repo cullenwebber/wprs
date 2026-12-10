@@ -112,6 +112,7 @@
         "button": ".wp-element-button, .wp-block-button__link",
         "caption": ".wp-element-caption, .wp-block-audio figcaption, .wp-block-embed figcaption, .wp-block-gallery figcaption, .wp-block-image figcaption, .wp-block-table figcaption, .wp-block-video figcaption",
         "cite": "cite",
+        "label": "label",
         "textInput": "textarea, input:where([type=email],[type=number],[type=password],[type=search],[type=text],[type=tel],[type=url])",
         "select": "select"
     },
@@ -297,6 +298,25 @@
         },
         {
             "path": [
+                "typography",
+                "textShadowPresets"
+            ],
+            "prevent_override": [
+                "typography",
+                "defaultTextShadowPresets"
+            ],
+            "use_default_names": false,
+            "value_key": "textShadow",
+            "css_vars": "--wp--preset--text-shadow--$slug",
+            "classes": {
+                ".has-$slug-text-shadow": "text-shadow"
+            },
+            "properties": [
+                "text-shadow"
+            ]
+        },
+        {
+            "path": [
                 "spacing",
                 "spacingSizes"
             ],
@@ -393,6 +413,10 @@
         "background-attachment": [
             "background",
             "backgroundAttachment"
+        ],
+        "background-clip": [
+            "background",
+            "backgroundClip"
         ],
         "border-radius": [
             "border",
@@ -703,6 +727,20 @@
             ":focus",
             ":focus-visible",
             ":active"
+        ],
+        "textInput": [
+            ":required",
+            ":user-valid",
+            ":user-invalid",
+            ":focus",
+            ":focus-visible",
+            "::placeholder"
+        ],
+        "select": [
+            ":hover",
+            ":focus",
+            ":focus-visible",
+            ":active"
         ]
     },
     "VALID_ORIGINS": [
@@ -715,6 +753,7 @@
         "appearanceTools": null,
         "useRootPaddingAwareAlignments": null,
         "background": {
+            "backgroundClip": null,
             "backgroundImage": null,
             "backgroundSize": null,
             "gradient": null
@@ -801,6 +840,9 @@
             "textDecoration": null,
             "textIndent": null,
             "textTransform": null,
+            "textShadow": null,
+            "defaultTextShadowPresets": null,
+            "textShadowPresets": null,
             "writingMode": null
         },
         "viewport": {
@@ -810,6 +852,7 @@
     },
     "VALID_STYLES": {
         "background": {
+            "backgroundClip": null,
             "backgroundImage": null,
             "backgroundPosition": null,
             "backgroundRepeat": null,

@@ -1,23 +1,68 @@
 #!/usr/bin/env sh
 set -eu
 
-WPRS_BIN="${WPRS_BIN:-/usr/local/bin/wprs}"
-WPRS_ROOT="${WPRS_ROOT:-/srv/wprs}"
+if [ -z "${WPRS_BIN:-}" ]; then
+  if [ -x /usr/local/bin/wprs ]; then
+    WPRS_BIN="/usr/local/bin/wprs"
+  elif [ -x /var/www/bin/wprs ]; then
+    WPRS_BIN="/var/www/bin/wprs"
+  elif command -v wprs >/dev/null 2>&1; then
+    WPRS_BIN="$(command -v wprs)"
+  elif [ -x ./target/release/wprs ]; then
+    WPRS_BIN="./target/release/wprs"
+  else
+    WPRS_BIN="/usr/local/bin/wprs"
+  fi
+fi
+if [ -z "${WPRS_ROOT:-}" ]; then
+  if [ -d /srv/wprs ]; then
+    WPRS_ROOT="/srv/wprs"
+  else
+    WPRS_ROOT="$(pwd)"
+  fi
+fi
 CONFIG_PATH="${WPRS_CONFIG:-${WPRS_ROOT}/wprs.toml}"
 PORT="${PORT:-8080}"
+if [ -n "${WPRS_LISTEN_HOST:-}" ]; then
+  LISTEN_HOST="$WPRS_LISTEN_HOST"
+elif [ -n "${LARAVEL_CLOUD:-}" ]; then
+  LISTEN_HOST="[::]"
+else
+  LISTEN_HOST="0.0.0.0"
+fi
+LISTEN_ADDR="${LISTEN_HOST}:${PORT}"
 LITESTREAM_BIN="${LITESTREAM_BIN:-/usr/local/bin/litestream}"
 LITESTREAM_CONFIG="${WPRS_LITESTREAM_CONFIG:-/tmp/litestream.yml}"
 
 toml_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+  printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 yaml_single_quote() {
-  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+  printf "'%s'" "$(printf '%s' "$1" | tr -d '\000-\037\177' | sed "s/'/''/g")"
 }
 
-# Derive site URL from WPRS_SITE_URL or Vercel's automatic deployment URLs.
-SITE_URL="${WPRS_SITE_URL:-}"
+sh_single_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+url_encode_component() {
+  # RFC 3986 percent-encoding for DB URL userinfo/path components (pure POSIX sh).
+  raw="$1"
+  LC_ALL=C awk -v s="$raw" 'BEGIN {
+    for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c ~ /[A-Za-z0-9._~-]/) out = out c
+      else out = out sprintf("%%%02X", ord[c])
+    }
+    printf "%s", out
+  }'
+}
+
+# Derive site URL from WPRS_SITE_URL, Laravel Cloud (APP_URL), or Vercel URLs.
+SITE_URL="${WPRS_SITE_URL:-${APP_URL:-}}"
 if [ -z "$SITE_URL" ] && [ -n "${VERCEL_PROJECT_PRODUCTION_URL:-}" ]; then
   SITE_URL="https://${VERCEL_PROJECT_PRODUCTION_URL}"
 elif [ -z "$SITE_URL" ] && [ -n "${VERCEL_URL:-}" ]; then
@@ -25,10 +70,47 @@ elif [ -z "$SITE_URL" ] && [ -n "${VERCEL_URL:-}" ]; then
 fi
 
 DB_URL="${WPRS_DATABASE_URL:-${DATABASE_URL:-${POSTGRES_URL:-${POSTGRES_PRISMA_URL:-}}}}"
+# Assemble a connection URL from Laravel-style DB_* env vars when DB_URL is unset.
+if [ -z "$DB_URL" ] && [ -n "${DB_HOST:-}" ] && [ -n "${DB_DATABASE:-}" ]; then
+  DB_CONN="$(printf '%s' "${DB_CONNECTION:-pgsql}" | tr '[:upper:]' '[:lower:]')"
+  case "$DB_CONN" in
+    pgsql|postgres|postgresql)
+      DB_SCHEME="postgresql"
+      DB_PORT_DEFAULT="5432"
+      ;;
+    mysql|mariadb)
+      DB_SCHEME="mysql"
+      DB_PORT_DEFAULT="3306"
+      ;;
+    *)
+      DB_SCHEME=""
+      DB_PORT_DEFAULT=""
+      ;;
+  esac
+  if [ -n "$DB_SCHEME" ]; then
+    DB_PORT_VAL="${DB_PORT:-$DB_PORT_DEFAULT}"
+    DB_AUTH=""
+    if [ -n "${DB_USERNAME:-}" ]; then
+      DB_AUTH="$(url_encode_component "$DB_USERNAME")"
+      if [ -n "${DB_PASSWORD:-}" ]; then
+        DB_AUTH="${DB_AUTH}:$(url_encode_component "$DB_PASSWORD")"
+      fi
+      DB_AUTH="${DB_AUTH}@"
+    fi
+    DB_HOST_PART="$DB_HOST"
+    case "$DB_HOST_PART" in
+      *:*) DB_HOST_PART="[${DB_HOST_PART}]" ;;
+    esac
+    DB_URL="${DB_SCHEME}://${DB_AUTH}${DB_HOST_PART}:${DB_PORT_VAL}/$(url_encode_component "$DB_DATABASE")"
+    if [ "$DB_SCHEME" = "postgresql" ] && [ -n "${DB_SSLMODE:-}" ]; then
+      DB_URL="${DB_URL}?sslmode=$(url_encode_component "$DB_SSLMODE")"
+    fi
+  fi
+fi
 SQLITE_PATH="${WPRS_SQLITE_PATH:-${WPRS_ROOT}/wp-content/database/site.sqlite}"
 
 # When no wprs.toml is mounted (Cloudflare Containers, Vercel Container Runtime,
-# Fly.io, Railway, Render), generate one in /tmp/wprs.toml from env vars.
+# Laravel Cloud, Fly.io, Railway, Render), generate one in /tmp/wprs.toml from env vars.
 if [ ! -f "$CONFIG_PATH" ]; then
   CONFIG_PATH="${WPRS_GENERATED_CONFIG:-/tmp/wprs.toml}"
   DB_PREFIX="${WPRS_DB_PREFIX:-wp_}"
@@ -37,16 +119,16 @@ if [ ! -f "$CONFIG_PATH" ]; then
   if [ -z "$STORAGE_DRIVER" ]; then
     if [ -n "${BLOB_READ_WRITE_TOKEN:-}" ]; then
       STORAGE_DRIVER="vercel_blob"
-    elif [ -n "${R2_BUCKET:-${S3_BUCKET:-}}" ]; then
+    elif [ -n "${R2_BUCKET:-${S3_BUCKET:-${AWS_BUCKET:-}}}" ]; then
       STORAGE_DRIVER="s3"
     else
       STORAGE_DRIVER="local"
     fi
   fi
 
-  # Multi-replica serverless hosts (such as Vercel Fluid Compute) disable
+  # Multi-replica serverless hosts (Vercel Fluid Compute, Laravel Cloud) disable
   # process-local caching by default so concurrent replicas stay consistent.
-  if [ -n "${VERCEL:-}" ]; then
+  if [ -n "${VERCEL:-}" ] || [ -n "${LARAVEL_CLOUD:-}" ]; then
     DEFAULT_CACHE="false"
   else
     DEFAULT_CACHE="true"
@@ -58,8 +140,8 @@ if [ ! -f "$CONFIG_PATH" ]; then
   # fall back to a domain-separated hash of existing persistent platform secrets
   # so sessions survive container restarts with zero extra configuration.
   SEED_SOURCE="${WPRS_SECRET_SEED:-}"
-  if [ -z "$SEED_SOURCE" ] && [ -n "${DB_URL}${BLOB_READ_WRITE_TOKEN:-}${R2_SECRET_ACCESS_KEY:-}" ]; then
-    SEED_SOURCE="wprs-auto-seed:${DB_URL}:${BLOB_READ_WRITE_TOKEN:-}:${R2_SECRET_ACCESS_KEY:-}"
+  if [ -z "$SEED_SOURCE" ] && [ -n "${APP_KEY:-}${DB_URL}${BLOB_READ_WRITE_TOKEN:-}${R2_SECRET_ACCESS_KEY:-}${AWS_SECRET_ACCESS_KEY:-}" ]; then
+    SEED_SOURCE="wprs-auto-seed:${APP_KEY:-}:${DB_URL}:${BLOB_READ_WRITE_TOKEN:-}:${R2_SECRET_ACCESS_KEY:-}:${AWS_SECRET_ACCESS_KEY:-}"
   fi
 
   gen_key() {
@@ -79,6 +161,8 @@ if [ ! -f "$CONFIG_PATH" ]; then
     echo "wprs: no persistent secret found; generating ephemeral auth salts (set WPRS_SECRET_SEED to keep sessions across restarts)" >&2
   fi
 
+  OLD_UMASK="$(umask)"
+  umask 077
   {
     echo "[database]"
     if [ -n "$DB_URL" ]; then
@@ -105,13 +189,32 @@ if [ ! -f "$CONFIG_PATH" ]; then
     echo 'transport = "log"'
     echo 'log_path = "/tmp/wprs-mail.jsonl"'
     echo ""
+    if [ -n "${WPRS_UPDATE_FEED:-}${WPRS_UPDATE_DEPLOY_HOOK:-}${WPRS_UPDATE_CHANNEL:-}" ]; then
+      echo "[updates]"
+      if [ -n "${WPRS_UPDATE_FEED:-}" ]; then
+        printf 'feed = "%s"\n' "$(toml_escape "$WPRS_UPDATE_FEED")"
+      fi
+      if [ -n "${WPRS_UPDATE_CHANNEL:-}" ]; then
+        printf 'channel = "%s"\n' "$(toml_escape "$WPRS_UPDATE_CHANNEL")"
+      fi
+      if [ -n "${WPRS_UPDATE_DEPLOY_HOOK:-}" ]; then
+        printf 'deploy_hook = "%s"\n' "$(toml_escape "$WPRS_UPDATE_DEPLOY_HOOK")"
+      fi
+      if [ -n "${WPRS_UPDATE_DEPLOY_HOOK_TOKEN:-}" ]; then
+        printf 'deploy_hook_token = "%s"\n' "$(toml_escape "$WPRS_UPDATE_DEPLOY_HOOK_TOKEN")"
+      fi
+      if [ -n "${WPRS_UPDATE_DEPLOY_HOOK_REF:-}" ]; then
+        printf 'deploy_hook_ref = "%s"\n' "$(toml_escape "$WPRS_UPDATE_DEPLOY_HOOK_REF")"
+      fi
+      echo ""
+    fi
     echo "[wordpress]"
     case "$SITE_URL" in
       https://*)
         echo "FORCE_SSL_ADMIN = true"
         ;;
       *)
-        if [ -n "${VERCEL:-}" ]; then
+        if [ -n "${VERCEL:-}" ] || [ -n "${LARAVEL_CLOUD:-}" ]; then
           echo "FORCE_SSL_ADMIN = true"
         fi
         ;;
@@ -126,6 +229,7 @@ if [ ! -f "$CONFIG_PATH" ]; then
     printf 'NONCE_SALT = "%s"\n' "$(gen_key NONCE_SALT)"
   } > "$CONFIG_PATH"
   chmod 600 "$CONFIG_PATH"
+  umask "$OLD_UMASK"
 fi
 
 if [ "$#" -gt 0 ]; then
@@ -135,9 +239,9 @@ fi
 # Automatic Litestream -> R2 / S3 SQLite replication when running embedded
 # SQLite (no DATABASE_URL) with R2 or S3 credentials configured.
 USE_LITESTREAM=0
-LS_BUCKET="${WPRS_LITESTREAM_BUCKET:-${R2_BUCKET:-${S3_BUCKET:-}}}"
-LS_ENDPOINT="${WPRS_LITESTREAM_ENDPOINT:-${R2_ENDPOINT:-${S3_ENDPOINT:-}}}"
-LS_REGION="${WPRS_LITESTREAM_REGION:-${R2_REGION:-${S3_REGION:-${AWS_REGION:-auto}}}}"
+LS_BUCKET="${WPRS_LITESTREAM_BUCKET:-${R2_BUCKET:-${S3_BUCKET:-${AWS_BUCKET:-}}}}"
+LS_ENDPOINT="${WPRS_LITESTREAM_ENDPOINT:-${R2_ENDPOINT:-${S3_ENDPOINT:-${AWS_ENDPOINT:-}}}}"
+LS_REGION="${WPRS_LITESTREAM_REGION:-${R2_REGION:-${S3_REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-auto}}}}}"
 LS_ACCESS_KEY="${WPRS_LITESTREAM_ACCESS_KEY_ID:-${R2_ACCESS_KEY_ID:-${S3_ACCESS_KEY_ID:-${AWS_ACCESS_KEY_ID:-}}}}"
 LS_SECRET_KEY="${WPRS_LITESTREAM_SECRET_ACCESS_KEY:-${R2_SECRET_ACCESS_KEY:-${S3_SECRET_ACCESS_KEY:-${AWS_SECRET_ACCESS_KEY:-}}}}"
 LS_PATH="${WPRS_LITESTREAM_PATH:-db/site.sqlite}"
@@ -151,6 +255,8 @@ if [ -z "$DB_URL" ] \
    && [ -x "$LITESTREAM_BIN" ]; then
   USE_LITESTREAM=1
   mkdir -p "$(dirname "$SQLITE_PATH")"
+  OLD_UMASK="$(umask)"
+  umask 077
   {
     echo "dbs:"
     printf "  - path: %s\n" "$(yaml_single_quote "$SQLITE_PATH")"
@@ -167,6 +273,7 @@ if [ -z "$DB_URL" ] \
     printf "        sync-interval: %s\n" "$(yaml_single_quote "$LS_SYNC_INTERVAL")"
   } > "$LITESTREAM_CONFIG"
   chmod 600 "$LITESTREAM_CONFIG"
+  umask "$OLD_UMASK"
 
   if [ ! -f "$SQLITE_PATH" ]; then
     echo "wprs: restoring SQLite database from s3://${LS_BUCKET}/${LS_PATH} (if replica exists)..." >&2
@@ -204,11 +311,11 @@ fi
 
 if [ "$USE_LITESTREAM" -eq 1 ]; then
   echo "wprs: replicating SQLite -> s3://${LS_BUCKET}/${LS_PATH} (sync=${LS_SYNC_INTERVAL})" >&2
-  exec "$LITESTREAM_BIN" replicate -config "$LITESTREAM_CONFIG" \
-    -exec "${WPRS_BIN} serve --config ${CONFIG_PATH} --listen 0.0.0.0:${PORT} --root ${WPRS_ROOT}"
+  LITESTREAM_EXEC="$(sh_single_quote "$WPRS_BIN") serve --config $(sh_single_quote "$CONFIG_PATH") --listen $(sh_single_quote "$LISTEN_ADDR") --root $(sh_single_quote "$WPRS_ROOT")"
+  exec "$LITESTREAM_BIN" replicate -config "$LITESTREAM_CONFIG" -exec "$LITESTREAM_EXEC"
 fi
 
 exec "$WPRS_BIN" serve \
   --config "$CONFIG_PATH" \
-  --listen "0.0.0.0:${PORT}" \
+  --listen "$LISTEN_ADDR" \
   --root "$WPRS_ROOT"

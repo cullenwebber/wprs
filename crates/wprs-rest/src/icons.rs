@@ -27,6 +27,8 @@ struct Icon {
     label: String,
     content: String,
     collection: String,
+    #[serde(default)]
+    keywords: Vec<String>,
 }
 
 /// WP_Icons_Registry::get_registered_icons() in registration order.
@@ -70,14 +72,16 @@ fn missing_collection(slug: &[u8]) -> RestResponse {
     missing("rest_icon_collection_not_found", "Icon collection", slug)
 }
 
-/// WP_REST_Icons_Controller::prepare_item_for_response(). All four fields
-/// are available in each context. The server applies `_fields`.
+/// WP_REST_Icons_Controller::prepare_item_for_response(). All five fields
+/// (`@since 7.2.0` adds `keywords`) are available in each context. The server applies `_fields`.
 fn icon_data(icon: &Icon) -> Value {
+    let keywords = list(icon.keywords.iter().map(|k| text(k.as_bytes())).collect());
     assoc(vec![
         ("name", text(icon.name.as_bytes())),
         ("label", text(icon.label.as_bytes())),
         ("content", text(icon.content.as_bytes())),
         ("collection", text(icon.collection.as_bytes())),
+        ("keywords", keywords),
     ])
 }
 

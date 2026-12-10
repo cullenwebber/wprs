@@ -98,7 +98,7 @@ pub fn wp_get_media_library(
     );
 
     let parent_id = match filter_struct.get(&key("parent_id")) {
-        Some(v) if !matches!(v, Value::Null) => Value::Int(v.to_int().abs()),
+        Some(v) if !matches!(v, Value::Null) => Value::Int(v.to_int().saturating_abs()),
         _ => text(""),
     };
     let mime_type = match filter_struct.get(&key("mime_type")) {
@@ -106,11 +106,11 @@ pub fn wp_get_media_library(
         _ => text(""),
     };
     let offset = match filter_struct.get(&key("offset")) {
-        Some(v) if !matches!(v, Value::Null) => v.to_int().abs(),
+        Some(v) if !matches!(v, Value::Null) => v.to_int().saturating_abs(),
         _ => 0,
     };
     let number = match filter_struct.get(&key("number")) {
-        Some(v) if !matches!(v, Value::Null) => v.to_int().abs(),
+        Some(v) if !matches!(v, Value::Null) => v.to_int().saturating_abs(),
         _ => -1,
     };
 

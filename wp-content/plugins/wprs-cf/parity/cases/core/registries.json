@@ -1,0 +1,22 @@
+{"id": "core/registries", "steps": [
+  {"call": "post_type_exists", "args": ["acf-field-group"]},
+  {"call": "post_type_exists", "args": ["acf-field"]},
+  {"call": "post_type_exists", "args": ["page"]},
+  {"call": "post_type_exists", "args": ["no-such-type"]},
+  {"call": "get_post_types", "args": []},
+  {"call": "get_post_types", "args": [{"_builtin": false}]},
+  {"call": "get_post_types", "args": [{"public": true}]},
+  {"call": "get_post_types", "args": [{"hierarchical": true, "show_ui": true}, "names", "or"]},
+  {"call": "get_post_types", "args": [{"exclude_from_search": false}]},
+  {"call": "get_post_types", "args": [{"name": "acf-field"}, "objects"]},
+  {"call": "get_taxonomies", "args": [{"name": "category"}, "objects"]},
+  {"call": "taxonomy_exists", "args": ["category"]},
+  {"call": "taxonomy_exists", "args": ["wp_pattern_category"]},
+  {"call": "taxonomy_exists", "args": ["no_such_tax"]},
+  {"call": "get_taxonomies", "args": []},
+  {"call": "get_taxonomies", "args": [{"public": true}]},
+  {"call": "get_taxonomies", "args": [{"hierarchical": true}, "names", "or"]},
+  {"call": "acf_decode_post_id", "args": ["category_5"]},
+  {"call": "acf_decode_post_id", "args": ["post_tag_3"]},
+  {"call": "acf_decode_post_id", "args": ["no_such_tax_3"]}
+]}

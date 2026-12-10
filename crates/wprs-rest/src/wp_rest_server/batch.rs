@@ -279,6 +279,7 @@ fn validate<C: RestContext + 'static>(
         }
         .into_response();
         response.matched_route = Some(matched.index);
+        response.matched_state = Some(matched);
         return Ok(Some(response));
     }
     dispatch_request(
@@ -343,6 +344,8 @@ pub(crate) fn serve_batch_request_v1<C: RestContext + 'static>(
             responses.push(match error {
                 Some(mut error) => {
                     error.matched_route = None;
+                    error.matched_state = None;
+                    error.matched_query = None;
                     envelope(ctx, &PhpArray::new(), error)?
                 }
                 None => Value::Null,

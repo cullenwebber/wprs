@@ -1043,9 +1043,13 @@ impl Smtp {
 
     /// `client_send($data, $command = '')`
     pub fn client_send(&mut self, data: &[u8], command: &[u8], now: i64) -> Value {
-        if self.do_debug.to_int() < DEBUG_LOWLEVEL
-            && matches!(command, b"User & Password" | b"Username" | b"Password")
-        {
+        let is_secret_cmd = matches!(
+            command,
+            b"User & Password" | b"Username" | b"Password" | b"OAuth TOKEN"
+        ) || (command == b"AUTH"
+            && data.len() >= 12
+            && data[..12].eq_ignore_ascii_case(b"AUTH XOAUTH2"));
+        if self.do_debug.to_int() < DEBUG_LOWLEVEL && is_secret_cmd {
             self.edebug(b"CLIENT -> SERVER: [credentials hidden]", DEBUG_CLIENT, now);
         } else {
             let mut dbg = b"CLIENT -> SERVER: ".to_vec();

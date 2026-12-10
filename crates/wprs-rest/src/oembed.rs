@@ -551,7 +551,9 @@ fn proxy_remote<C: RestContext + 'static>(
 ) -> Outcome {
     let url_str = String::from_utf8_lossy(url).into_owned();
     let maxheight = get(args, "maxheight").map(|v| wprs_php::absint(v).to_int());
-    let discover = get(args, "discover").map(|v| v.to_bool()).unwrap_or(true);
+    let discover = get(args, "discover")
+        .and_then(crate::params::boolean)
+        .unwrap_or(true);
     let oembed_args = OEmbedArgs {
         width: Some(width),
         height: maxheight,

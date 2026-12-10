@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - 'v*'
+  schedule:
+    # Refresh the 14-day signed update manifests weekly so replay/freeze
+    # protection never expires between releases (ADR 0020).
+    - cron: '0 3 * * 1'
   workflow_dispatch:
     inputs:
       version:
@@ -18,6 +22,10 @@ on:
         description: 'Create the GitHub Release as a draft (manual dispatch only)'
         type: boolean
         default: true
+      security:
+        description: 'Mark this release as a security update in the signed feed'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +33,7 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.target }})
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -74,6 +83,8 @@ jobs:
       - name: Build production wprs binary
         env:
           CARGO_INCREMENTAL: '0'
+          WPRS_RELEASE_BUILD: '1'
+          WPRS_RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           cargo build --release --locked \
             --target "${{ matrix.target }}" \
@@ -109,7 +120,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    if: github.ref_type == 'tag' || inputs.version != ''
+    if: github.event_name != 'schedule' && (github.ref_type == 'tag' || inputs.version != '')
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -132,6 +143,7 @@ jobs:
           ARG TARGETARCH
           ARG LITESTREAM_VERSION=0.5.19
           ENV DEBIAN_FRONTEND=noninteractive
+          ENV WPRS_CONTAINER=1
           RUN apt-get update \
               && apt-get install -y --no-install-recommends ca-certificates curl \
               && rm -rf /var/lib/apt/lists/* \
@@ -154,11 +166,17 @@ jobs:
                        /srv/wprs/wp-content/database \
                        /srv/wprs/wp-content/languages \
                        /srv/wprs/wp-content/cache \
+                       /srv/wprs/wp-content/upgrade \
+                       /srv/wprs/wp-content/plugins \
+                       /srv/wprs/wp-content/themes \
                        /var/log/wprs \
               && chown -R wprs:wprs /srv/wprs/wp-content/uploads \
                                     /srv/wprs/wp-content/database \
                                     /srv/wprs/wp-content/languages \
                                     /srv/wprs/wp-content/cache \
+                                    /srv/wprs/wp-content/upgrade \
+                                    /srv/wprs/wp-content/plugins \
+                                    /srv/wprs/wp-content/themes \
                                     /var/log/wprs
           USER wprs
           EXPOSE 8080
@@ -201,6 +219,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
+    if: github.event_name != 'schedule'
     needs: [build, docker]
     runs-on: ubuntu-latest
     permissions:
@@ -208,6 +227,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-signer
 
       - name: Download all platform bundles
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -224,6 +249,66 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           ls -lh
 
+      - name: Build wprs-release signing tool
+        if: github.event_name != 'schedule' && (github.ref_type == 'tag' || inputs.version != '')
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo build --release --locked -p wprs-update --bin wprs-release
+
+      - name: Sign release update feed(s)
+        if: github.event_name != 'schedule' && (github.ref_type == 'tag' || inputs.version != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WPRS_RELEASE_SIGNING_KEY: ${{ secrets.WPRS_RELEASE_SIGNING_KEY }}
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+          IS_SECURITY: ${{ github.event_name == 'workflow_dispatch' && inputs.security || false }}
+        shell: bash
+        run: |
+          if [[ -z "${WPRS_RELEASE_SIGNING_KEY}" ]]; then
+            echo "::warning::WPRS_RELEASE_SIGNING_KEY secret is not set; skipping signed feed generation."
+            exit 0
+          fi
+
+          tag="${TAG_NAME}"
+          [[ "${tag}" == v* ]] || tag="v${tag}"
+          ver="${tag#v}"
+          base_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
+          notes_url="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
+          db_ver="$(sed -n 's/^pub const WPRS_DB_VERSION: &str = "\([0-9]*\)";/\1/p' crates/wprs-db/src/lib.rs | head -n1)"
+          db_ver="${db_ver:-1}"
+
+          if [[ "${ver}" == *-* ]]; then
+            channels=(beta)
+          else
+            channels=(stable beta)
+          fi
+
+          mkdir -p /tmp/prev-feeds
+          for ch in "${channels[@]}"; do
+            prev_args=()
+            if gh release download updates --pattern "${ch}.json" --dir /tmp/prev-feeds --clobber >/dev/null 2>&1; then
+              prev_args=(--previous "/tmp/prev-feeds/${ch}.json")
+            fi
+            ./target/release/wprs-release sign-feed \
+              --key-env WPRS_RELEASE_SIGNING_KEY \
+              --channel "${ch}" \
+              --version "${ver}" \
+              --notes-url "${notes_url}" \
+              --db-version "${db_ver}" \
+              --min-db-version 1 \
+              --security "${IS_SECURITY}" \
+              --artifact "x86_64-unknown-linux-gnu=dist/wprs-${ver}-linux-x86_64.tar.gz=${base_url}/wprs-${ver}-linux-x86_64.tar.gz" \
+              --artifact "aarch64-unknown-linux-gnu=dist/wprs-${ver}-linux-aarch64.tar.gz=${base_url}/wprs-${ver}-linux-aarch64.tar.gz" \
+              --artifact "aarch64-apple-darwin=dist/wprs-${ver}-darwin-arm64.tar.gz=${base_url}/wprs-${ver}-darwin-arm64.tar.gz" \
+              "${prev_args[@]}" \
+              --out "dist/${ch}.json"
+            ./target/release/wprs-release verify-feed \
+              --public-key crates/wprs-update/keys/release.pub \
+              --channel "${ch}" \
+              "dist/${ch}.json" >/dev/null
+          done
+
       - name: Upload combined checksums artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -231,7 +316,7 @@ jobs:
           path: dist/
 
       - name: Create GitHub Release
-        if: github.ref_type == 'tag' || inputs.version != ''
+        if: github.event_name != 'schedule' && (github.ref_type == 'tag' || inputs.version != '')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
@@ -243,7 +328,15 @@ jobs:
           cat > /tmp/release-notes.md <<EOF
           ## WPRS (${tag})
 
-          Standalone native Rust CMS with pluggable databases (MySQL, MariaDB, PostgreSQL/Neon, embedded SQLite), remote media uploads (S3/Cloudflare R2, Vercel Blob), built-in WPRS-CF and WPRS Security plugins, and zero-Docker production bundles for Linux (\`x86_64\`, \`aarch64\`) and macOS (\`arm64\`).
+          Standalone native Rust CMS with WordPress 7.2 core parity, **12-language polyglot WASM plugins & themes**, pluggable databases (MySQL, MariaDB, PostgreSQL/Neon, embedded SQLite), remote media uploads (S3/Cloudflare R2, Vercel Blob), bundled first-party plugins (**Commerce**, **Secure Custom Fields / WPRS-CF**, **WPRS SMTP**, **WPRS Security** — all inactive until activated), bundled themes (**Ipsum**, Twenty Twenty-Five/Four/Three/One), Ed25519-signed one-click/automatic updates (\`wprs update\`), and zero-Docker production bundles for Linux (\`x86_64\`, \`aarch64\`) and macOS (\`arm64\`).
+
+          ### Highlights
+          - **12-Language Polyglot WASM Runtime (\`wprs-wasm\`, \`wprs-guest\`, \`sdk/\`, \`wit/wprs.wit\`):** Build drop-in plugins and themes in **TypeScript, JavaScript, Python, PHP 8.x, Ruby 3.2, Lua 5.4, Go, Rust, C#, C/C++, Zig, or AssemblyScript** — all sharing the same WordPress hooks, filters, REST API, shortcodes, blocks, SCF, and Commerce bus inside Wasmtime with fuel/memory limits, Pooling Instance Allocator, Copy-on-Write memory init, warm pools, and HMAC-signed AOT caching.
+          - **Ergonomic Theme Templating & Standalone CLI (\`wprs ext\`):** Zero-dependency TSX/JSX (\`h\`, \`html\`), real \`.php\` templates (\`renderTemplate\`), Go \`html/template\`, declarative auto-escaping HTML builders for Lua/Ruby/Python/C#, MiniJinja views, and 100% standalone embedded SDKs in \`wprs ext new|build|watch|check|package\`.
+          - **WordPress 7.2 Core & Admin Parity:** Full WordPress 7.2 **Ipsum** theme (editor styles, block styles, patterns, Site Editor live preview via \`wp_theme_preview\`), 135 inline SVG admin icons with official WP 7.2 \`admin-menu\`, \`admin-bar\`, and 8 color-scheme stylesheets, Entity Fields/Actions, Interactivity API 7.2, and \`edit.php\`/\`upload.php\` screen callbacks.
+          - **Bundled First-Party Plugins (Inactive by Default):** \`wprs-commerce\` (WooCommerce-compatible storefront, Store API, WC REST v3, gateways, downloads, coupons), \`wprs-cf\` (Secure Custom Fields / ACF Pro parity), \`wprs-smtp\` (Cloudflare Email, Resend, SES, Postmark, Brevo, Mailgun, SendGrid, OAuth, failover & smart routing), and \`wprs-security\`.
+          - **Signed Built-In Updater (\`wprs-update\`):** Ed25519-signed \`stable\`/\`beta\` release feeds, pre-upgrade DB backups, zero-downtime listener handoff, \`/__wprs/health\` verification, automatic rollback, and 1-click deploy hooks for Vercel/Cloudflare/CI.
+          - **Deployment & Cross-Platform:** Zero-config Laravel Cloud support, Cloudflare Containers + R2 Litestream, Vercel one-click deploy, and Windows build support.
 
           ### One-Command VPS Install (Embedded SQLite + Caddy HTTPS)
 
@@ -264,8 +357,13 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           \`\`\`
 
-          See [docs/DEPLOY.md](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/DEPLOY.md) for Cloudflare Containers, Vercel, Docker, Caddy/Nginx, Multisite, and upgrade instructions.
+          See [Writing Plugins](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/writing-plugins.md), [Writing Themes](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/writing-themes.md), [Built-in Updates](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/updates.md), and [Deployment](https://github.com/${GITHUB_REPOSITORY}/blob/${tag}/docs/DEPLOY.md).
           EOF
+
+          assets=(dist/wprs-*.tar.gz dist/wprs-*.tar.gz.sha256 dist/SHA256SUMS.txt)
+          for ch in stable beta; do
+            [[ -f "dist/${ch}.json" ]] && assets+=("dist/${ch}.json")
+          done
 
           extra_args=()
           if [[ "${IS_DRAFT}" == "true" ]]; then
@@ -273,13 +371,82 @@ jobs:
           fi
 
           if gh release view "${tag}" >/dev/null 2>&1; then
-            gh release upload "${tag}" dist/wprs-*.tar.gz dist/wprs-*.tar.gz.sha256 dist/SHA256SUMS.txt --clobber
+            gh release upload "${tag}" "${assets[@]}" --clobber
             gh release edit "${tag}" --notes-file /tmp/release-notes.md
           else
             gh release create "${tag}" \
-              dist/wprs-*.tar.gz dist/wprs-*.tar.gz.sha256 dist/SHA256SUMS.txt \
+              "${assets[@]}" \
               --title "WPRS ${tag}" \
               --notes-file /tmp/release-notes.md \
               --generate-notes \
               "${extra_args[@]}"
+          fi
+
+          # Publish signed channel feeds to the rolling `updates` release
+          # (non-draft releases only).
+          if [[ "${IS_DRAFT}" != "true" ]]; then
+            feed_assets=()
+            for ch in stable beta; do
+              [[ -f "dist/${ch}.json" ]] && feed_assets+=("dist/${ch}.json")
+            done
+            if [[ "${#feed_assets[@]}" -gt 0 ]]; then
+              if gh release view updates >/dev/null 2>&1; then
+                gh release upload updates "${feed_assets[@]}" --clobber
+              else
+                gh release create updates \
+                  "${feed_assets[@]}" \
+                  --title "WPRS Signed Update Feeds" \
+                  --notes "Rolling signed update manifests (stable.json, beta.json) for WPRS built-in updates (ADR 0020)." \
+                  --prerelease=false
+              fi
+            fi
+          fi
+
+  refresh-feeds:
+    name: Refresh Signed Update Feeds
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-signer
+
+      - name: Refresh channel manifest signatures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WPRS_RELEASE_SIGNING_KEY: ${{ secrets.WPRS_RELEASE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          if [[ -z "${WPRS_RELEASE_SIGNING_KEY}" ]]; then
+            echo "WPRS_RELEASE_SIGNING_KEY is not set; nothing to refresh."
+            exit 0
+          fi
+          if ! gh release view updates >/dev/null 2>&1; then
+            echo "No rolling updates release yet; nothing to refresh."
+            exit 0
+          fi
+          cargo build --release --locked -p wprs-update --bin wprs-release
+          mkdir -p /tmp/feeds-in /tmp/feeds-out
+          uploaded=()
+          for ch in stable beta; do
+            if gh release download updates --pattern "${ch}.json" --dir /tmp/feeds-in --clobber >/dev/null 2>&1; then
+              ./target/release/wprs-release refresh-feed \
+                --key-env WPRS_RELEASE_SIGNING_KEY \
+                --in "/tmp/feeds-in/${ch}.json" \
+                --out "/tmp/feeds-out/${ch}.json"
+              ./target/release/wprs-release verify-feed \
+                --public-key crates/wprs-update/keys/release.pub \
+                --channel "${ch}" \
+                "/tmp/feeds-out/${ch}.json" >/dev/null
+              uploaded+=("/tmp/feeds-out/${ch}.json")
+            fi
+          done
+          if [[ "${#uploaded[@]}" -gt 0 ]]; then
+            gh release upload updates "${uploaded[@]}" --clobber
           fi

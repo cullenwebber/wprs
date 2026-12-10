@@ -7,6 +7,7 @@ FROM rust:1-bookworm AS builder
 
 ARG TARGETARCH
 ARG WPRS_PREBUILT_VERSION=1.0.0
+ARG WPRS_SHA256=""
 ARG BUILD_FROM_SOURCE=0
 ARG WPRS_FEATURES=""
 
@@ -35,10 +36,19 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     mkdir -p /srv/bin /srv/stage/wp-content; \
     used_prebuilt=0; \
     if [ "${BUILD_FROM_SOURCE}" != "1" ] && [ -n "${WPRS_PREBUILT_VERSION}" ] && [ -n "${rel_arch}" ]; then \
-      url="https://github.com/cullenwebber/wprs/releases/download/v${WPRS_PREBUILT_VERSION}/wprs-${WPRS_PREBUILT_VERSION}-linux-${rel_arch}.tar.gz"; \
-      if curl -fsSL --retry 2 --max-time 60 "${url}" -o /tmp/wprs-prebuilt.tar.gz 2>/dev/null \
-         && curl -fsSL --retry 2 --max-time 30 "${url}.sha256" -o /tmp/wprs-prebuilt.tar.gz.sha256 2>/dev/null; then \
-        expected_sha="$(awk '{print $1}' /tmp/wprs-prebuilt.tar.gz.sha256)"; \
+      base_url="https://github.com/cullenwebber/wprs/releases/download/v${WPRS_PREBUILT_VERSION}"; \
+      archive="wprs-${WPRS_PREBUILT_VERSION}-linux-${rel_arch}.tar.gz"; \
+      url="${base_url}/${archive}"; \
+      if curl -fsSL --retry 2 --max-time 60 "${url}" -o /tmp/wprs-prebuilt.tar.gz 2>/dev/null; then \
+        expected_sha=""; \
+        if [ -n "${WPRS_SHA256}" ]; then \
+          expected_sha="${WPRS_SHA256}"; \
+        elif curl -fsSL --retry 2 --max-time 30 "${url}.sha256" -o /tmp/wprs-prebuilt.tar.gz.sha256 2>/dev/null; then \
+          expected_sha="$(awk '{print $1}' /tmp/wprs-prebuilt.tar.gz.sha256)"; \
+        elif curl -fsSL --retry 2 --max-time 30 "${base_url}/SHA256SUMS.txt" -o /tmp/wprs-SHA256SUMS 2>/dev/null \
+             || curl -fsSL --retry 2 --max-time 30 "${base_url}/SHA256SUMS" -o /tmp/wprs-SHA256SUMS 2>/dev/null; then \
+          expected_sha="$(awk -v f="${archive}" '$2 == f || $2 == "*" f { print $1; exit }' /tmp/wprs-SHA256SUMS)"; \
+        fi; \
         if [ -n "${expected_sha}" ] && printf '%s  /tmp/wprs-prebuilt.tar.gz\n' "${expected_sha}" | sha256sum -c - >/dev/null 2>&1; then \
           mkdir -p /tmp/wprs-prebuilt \
           && tar -xzf /tmp/wprs-prebuilt.tar.gz --strip-components=1 -C /tmp/wprs-prebuilt \
@@ -46,7 +56,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
           && chmod 0755 /srv/bin/wprs \
           && used_prebuilt=1; \
         fi; \
-        rm -rf /tmp/wprs-prebuilt /tmp/wprs-prebuilt.tar.gz /tmp/wprs-prebuilt.tar.gz.sha256; \
+        rm -rf /tmp/wprs-prebuilt /tmp/wprs-prebuilt.tar.gz /tmp/wprs-prebuilt.tar.gz.sha256 /tmp/wprs-SHA256SUMS; \
       fi; \
     fi; \
     if [ "${used_prebuilt}" != "1" ]; then \
@@ -67,6 +77,7 @@ FROM ubuntu:24.04 AS runtime
 
 ARG TARGETARCH
 ARG LITESTREAM_VERSION=0.5.19
+ARG LITESTREAM_SHA256=""
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
@@ -77,8 +88,21 @@ RUN apt-get update \
          arm64|aarch64) ls_arch="arm64" ;; \
          *) echo "Unsupported arch: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
        esac \
-    && curl -fsSL "https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}/litestream-${LITESTREAM_VERSION}-linux-${ls_arch}.tar.gz" \
-       | tar -xz -C /usr/local/bin litestream \
+    && ls_base="https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}" \
+    && ls_archive="litestream-${LITESTREAM_VERSION}-linux-${ls_arch}.tar.gz" \
+    && curl -fsSL "${ls_base}/${ls_archive}" -o /tmp/litestream.tar.gz \
+    && if [ -n "${LITESTREAM_SHA256}" ]; then \
+         printf '%s  %s\n' "${LITESTREAM_SHA256}" /tmp/litestream.tar.gz | sha256sum -c -; \
+       elif curl -fsSL --retry 2 --max-time 30 "${ls_base}/checksums.txt" -o /tmp/litestream-checksums.txt 2>/dev/null \
+            || curl -fsSL --retry 2 --max-time 30 "${ls_base}/SHA256SUMS" -o /tmp/litestream-checksums.txt 2>/dev/null; then \
+         expected="$(awk -v f="${ls_archive}" '$2 == f || $2 == "*" f { print $1; exit }' /tmp/litestream-checksums.txt)"; \
+         rm -f /tmp/litestream-checksums.txt; \
+         if [ -n "${expected}" ]; then \
+           printf '%s  %s\n' "${expected}" /tmp/litestream.tar.gz | sha256sum -c -; \
+         fi; \
+       fi \
+    && tar -xzf /tmp/litestream.tar.gz -C /usr/local/bin litestream \
+    && rm -f /tmp/litestream.tar.gz \
     && chmod 0755 /usr/local/bin/litestream \
     && groupadd --system --gid 1001 wprs \
     && useradd --system --uid 1001 --gid wprs --home-dir /srv/wprs --shell /usr/sbin/nologin wprs
@@ -96,11 +120,17 @@ RUN chmod 0755 /usr/local/bin/wprs /usr/local/bin/wprs-entrypoint.sh \
              /srv/wprs/wp-content/database \
              /srv/wprs/wp-content/languages \
              /srv/wprs/wp-content/cache \
+             /srv/wprs/wp-content/upgrade \
+             /srv/wprs/wp-content/plugins \
+             /srv/wprs/wp-content/themes \
              /var/log/wprs \
     && chown -R wprs:wprs /srv/wprs/wp-content/uploads \
                           /srv/wprs/wp-content/database \
                           /srv/wprs/wp-content/languages \
                           /srv/wprs/wp-content/cache \
+                          /srv/wprs/wp-content/upgrade \
+                          /srv/wprs/wp-content/plugins \
+                          /srv/wprs/wp-content/themes \
                           /var/log/wprs
 
 USER wprs

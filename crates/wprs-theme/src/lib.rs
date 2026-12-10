@@ -197,6 +197,8 @@ pub struct ThemeState {
     /// WP_Sitemaps::send_404). A WP_Query that set is_404 itself makes
     /// handle_404 bail, leaving the 200 status.
     pub sent_404: bool,
+    /// Active drop-in MiniJinja/WASM theme slug (ADR 0021), when one is loaded.
+    pub dropin_stylesheet: Option<&'static str>,
     pub template_id: String,
     pub admin_bar: bool,
     pub mobile: bool,
@@ -295,6 +297,10 @@ pub trait ThemeContext:
     fn installed_classic_theme_names(&self) -> &[String] {
         &[]
     }
+    /// Render a registered public SVG icon (`wp_get_icon`) for `core/icon`.
+    fn public_icon_svg(&self, _name: &str, _class: &str, _label: &str) -> Option<String> {
+        None
+    }
     /// ABSPATH, with a trailing slash: the root of the notional paths that
     /// template hooks see. Template files are compiled in, never read.
     fn abspath(&self) -> Vec<u8> {
@@ -320,6 +326,14 @@ pub trait ThemeContext:
     fn custom_login_slug(&self) -> Option<&str> {
         None
     }
+    /// Returns true if `wp_styles_for_blocks` has already been verified to match
+    /// `hash` for the current blog and options epoch.
+    fn styles_for_blocks_verified(&mut self, _hash: &str) -> bool {
+        false
+    }
+    /// Record that `wp_styles_for_blocks` was verified for `hash` at the current
+    /// blog and options epoch.
+    fn mark_styles_for_blocks_verified(&mut self, _hash: &str) {}
 }
 
 /// The wp_get_current_commenter() array.

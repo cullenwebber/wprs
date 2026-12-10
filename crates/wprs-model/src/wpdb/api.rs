@@ -691,8 +691,32 @@ impl Wpdb {
         let placeholder = self
             .placeholder_escape_str
             .get_or_insert_with(|| {
-                // Deterministic 64-hex token wrapped in braces when no salt is supplied.
-                b"{0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}".to_vec()
+                // Per-instance CSPRNG 64-hex token wrapped in braces (CVE-2017-16510 mitigation).
+                let mut raw = [0u8; 32];
+                if getrandom::fill(&mut raw).is_err() {
+                    // Fallback entropy from monotonic/wall clock + stack address if OS RNG fails.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let addr = (&raw as *const [u8; 32] as usize) as u128;
+                    let mut state = now ^ (addr.rotate_left(37)) ^ 0x9e37_79b9_7f4a_7c15_u128;
+                    for chunk in raw.as_chunks_mut::<8>().0 {
+                        state = state
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        chunk.copy_from_slice(&(state as u64).to_le_bytes());
+                    }
+                }
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut out = Vec::with_capacity(66);
+                out.push(b'{');
+                for b in raw {
+                    out.push(HEX[(b >> 4) as usize]);
+                    out.push(HEX[(b & 0x0f) as usize]);
+                }
+                out.push(b'}');
+                out
             })
             .clone();
 

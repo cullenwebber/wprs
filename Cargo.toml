@@ -28,15 +28,21 @@ members = [
     "crates/wprs-sdk",
     "crates/wprs-theme",
     "crates/wprs-theme-macros",
+    "crates/wprs-wasm",
+    "crates/wprs-guest",
+    "crates/wprs-update",
+    "crates/wprs-e2e",
     "wp-content/plugins/wprs-cf",
+    "wp-content/plugins/wprs-commerce",
     "wp-content/plugins/wprs-security",
+    "wp-content/plugins/wprs-smtp",
     "wp-content/themes/twentytwentyone",
 ]
 default-members = ["crates/wprs"]
 resolver = "3"
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
 

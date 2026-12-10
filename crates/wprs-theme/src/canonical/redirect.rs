@@ -1316,6 +1316,11 @@ fn canonical_url<C: ThemeContext>(
     let mut user_home_path = home.path.clone();
     if !home.host.is_empty() {
         redirect.host = home.host.clone();
+    } else if let Ok(site_val) = wprs_options::get(ctx, "siteurl", None) {
+        let site = parse_url(&site_val.to_string_bytes());
+        if !site.host.is_empty() {
+            redirect.host = site.host;
+        }
     }
     if user_home_path.is_empty() {
         user_home_path = b"/".to_vec();
@@ -1408,14 +1413,11 @@ fn canonical_url<C: ThemeContext>(
     if pl::trailingslashit(redirect.path.clone()) == pl::trailingslashit(user_home_path.clone()) {
         redirect.path = pl::trailingslashit(redirect.path.clone());
     }
-    let original_low = original.host.to_ascii_lowercase();
-    let redirect_low = redirect.host.to_ascii_lowercase();
-    if original_low == redirect_low
-        || ([b"www.".as_slice(), &original_low].concat() != redirect_low
-            && [b"www.".as_slice(), &redirect_low].concat() != original_low)
-    {
-        redirect.host = original.host.clone();
-    }
+    // Never reflect an untrusted Host header into canonical redirects.
+    // Only preserve original.host casing when it matches the canonical host
+    // (avoiding case-only redirect loops); otherwise always keep redirect.host
+    // derived from home_url / siteurl.
+    apply_canonical_host(&original.host, &home.scheme, &mut redirect);
     let compare = |u: &Url| {
         let mut parts = vec![u.host.clone(), u.path.clone()];
         if !php_empty(&u.port) {
@@ -1565,4 +1567,38 @@ fn strip_leading_query_noise(query: &[u8]) -> Vec<u8> {
 
 fn replace_all(subject: &[u8], search: &[u8], with: &[u8]) -> Vec<u8> {
     wprs_formatting::query_arg::replace_all(subject, search, with)
+}
+
+fn apply_canonical_host(original_host: &[u8], home_scheme: &[u8], redirect: &mut Url) {
+    let original_low = original_host.to_ascii_lowercase();
+    let redirect_low = redirect.host.to_ascii_lowercase();
+    if original_low == redirect_low {
+        redirect.host = original_host.to_vec();
+    } else if !home_scheme.is_empty() {
+        redirect.scheme = home_scheme.to_vec();
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_redirect_never_reflects_untrusted_host_header() {
+        // Untrusted Host differs from home_url host: must keep canonical home host.
+        let mut redirect = parse_url(b"http://example.com/hello-world/");
+        apply_canonical_host(b"evil.invalid", b"https", &mut redirect);
+        assert_eq!(redirect.host, b"example.com");
+        assert_eq!(redirect.scheme, b"https");
+
+        // www. variant differs from home_url host: must keep canonical home host.
+        let mut redirect_www = parse_url(b"http://example.com/hello-world/");
+        apply_canonical_host(b"www.example.com", b"http", &mut redirect_www);
+        assert_eq!(redirect_www.host, b"example.com");
+
+        // Case-only match preserves original casing to avoid loops.
+        let mut redirect_case = parse_url(b"http://example.com/hello-world/");
+        apply_canonical_host(b"EXAMPLE.COM", b"http", &mut redirect_case);
+        assert_eq!(redirect_case.host, b"EXAMPLE.COM");
+    }
 }

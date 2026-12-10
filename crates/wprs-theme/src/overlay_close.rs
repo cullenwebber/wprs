@@ -1,7 +1,6 @@
-//! blocks/navigation-overlay-close.php and blocks/icon.php (the empty-icon
-//! branch; wp_get_icon's icon registry is not ported and refuses).
+//! blocks/navigation-overlay-close.php and blocks/icon.php.
 use crate::blocks::wrapper;
-use crate::widgets::{attributes, get, unsupported};
+use crate::widgets::{attributes, get};
 use crate::{ThemeContext, ThemeError};
 use wprs_blocks::Block;
 use wprs_php::Value;
@@ -55,13 +54,49 @@ pub fn close<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, The
     .concat())
 }
 
-/// render_block_core_icon.
-pub fn icon<C: ThemeContext>(_ctx: &mut C, block: &Block) -> Result<Vec<u8>, ThemeError> {
-    match crate::blocks::attribute(block, &["icon"]) {
-        None => Ok(Vec::new()),
-        Some(value) if !value.to_bool() || matches!(value, Value::Null) => Ok(Vec::new()),
-        Some(_) => unsupported("icon block icons (wp_get_icon)"),
+/// render_block_core_icon (WordPress 7.2 `wp-includes/blocks/icon.php`).
+pub fn icon<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, ThemeError> {
+    let icon_name = match crate::blocks::attribute(block, &["icon"]) {
+        Some(Value::String(bytes)) if !bytes.is_empty() => {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let aria_label = match crate::blocks::attribute(block, &["ariaLabel"]) {
+        Some(Value::String(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+        _ => String::new(),
+    };
+    let mut classes = Vec::new();
+    if crate::blocks::attribute(block, &["flipHorizontal"]).is_some_and(|v| v.to_bool()) {
+        classes.push("is-flip-horizontal");
     }
+    if crate::blocks::attribute(block, &["flipVertical"]).is_some_and(|v| v.to_bool()) {
+        classes.push("is-flip-vertical");
+    }
+    let class_str = classes.join(" ");
+    let Some(mut svg) = ctx.public_icon_svg(&icon_name, &class_str, &aria_label) else {
+        return Ok(Vec::new());
+    };
+    if svg.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rotation = crate::blocks::attribute(block, &["rotation"])
+        .map(|v| v.to_int())
+        .unwrap_or(0);
+    if rotation != 0
+        && let Some(pos) = svg.find("<svg")
+    {
+        let inject = format!(" style=\"rotate: {rotation}deg;\"");
+        svg.insert_str(pos + 4, &inject);
+    }
+    let wrapper_attrs = wrapper(ctx, block, b"")?;
+    let mut out = Vec::with_capacity(wrapper_attrs.len() + svg.len() + 16);
+    out.extend_from_slice(b"<div ");
+    out.extend_from_slice(&wrapper_attrs);
+    out.extend_from_slice(b">");
+    out.extend_from_slice(svg.as_bytes());
+    out.extend_from_slice(b"</div>");
+    Ok(out)
 }
 
 /// The dynamic blocks this module renders (their render_callback).

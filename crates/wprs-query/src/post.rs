@@ -593,7 +593,8 @@ pub fn get_last_post_time<C: QueryContext>(
             Value::String(s) => s,
             other => other.to_string_bytes(),
         };
-        format!("'{}'", String::from_utf8_lossy(&sanitized))
+        let escaped = wprs_db::esc_sql(&sanitized);
+        format!("'{}'", String::from_utf8_lossy(&escaped))
     };
     let prefix = ctx.table_prefix();
     let sql = match timezone.as_slice() {

@@ -287,12 +287,20 @@ impl Mo {
         let originals = reader.reader().str_split(&originals_bytes, 8);
         let translations = reader.reader().str_split(&translations_bytes, 8);
 
-        let strings_addr = hash_addr + hash_length * 4;
+        let Some(hash_bytes) = hash_length.checked_mul(4) else {
+            return false;
+        };
+        let Some(strings_addr) = hash_addr.checked_add(hash_bytes) else {
+            return false;
+        };
         reader.seekto(strings_addr);
         let Some(strings) = reader.read_all() else {
             return false;
         };
         reader.close();
+
+        const MAX_MO_DECODED_BYTES: usize = 64 * 1024 * 1024;
+        let mut decoded_bytes = 0usize;
 
         for i in 0..total {
             let Some(o_vals) = reader.reader().unpack_u32_array(&originals[i], 2) else {
@@ -305,6 +313,13 @@ impl Mo {
             let o_pos = o_vals[1] as isize - strings_addr as isize;
             let t_len = t_vals[0] as isize;
             let t_pos = t_vals[1] as isize - strings_addr as isize;
+
+            decoded_bytes = decoded_bytes
+                .saturating_add(o_vals[0] as usize)
+                .saturating_add(t_vals[0] as usize);
+            if decoded_bytes > MAX_MO_DECODED_BYTES {
+                return false;
+            }
 
             let orig_bytes = reader.reader().substr(&strings, o_pos, Some(o_len));
             let trans_bytes = reader.reader().substr(&strings, t_pos, Some(t_len));

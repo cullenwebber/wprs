@@ -91,3 +91,16 @@ transport = "log"                   # "log" | "smtp" | "sendmail"
 # tls = "starttls"                  # smtp: "starttls" | "opportunistic" | "tls" | "none"
 # sendmail_path = "/usr/sbin/sendmail"  # sendmail: run as `<path> -i -t`
 # timeout_seconds = 30
+
+# Built-in signed updates from wprs's own release feed (ADR 0020; never
+# contacts wordpress.org). Official release binaries use the default feed
+# automatically; local/custom builds only check a feed set here.
+# [updates]
+# feed = "https://github.com/cullenwebber/wprs/releases/download/updates/{channel}.json"
+# channel = "stable"                  # "stable" | "beta"
+# auto = "minor"                      # "minor" | "all" | "off"
+# mode = "self"                       # "self" | "managed"
+# health_timeout_secs = 60
+# deploy_hook = ""                    # optional: Vercel Deploy Hook or GitHub Actions dispatch URL (or WPRS_UPDATE_DEPLOY_HOOK)
+# deploy_hook_token = ""              # optional bearer token (or WPRS_UPDATE_DEPLOY_HOOK_TOKEN)
+# deploy_hook_ref = "main"            # optional git ref for GitHub Actions workflow_dispatch

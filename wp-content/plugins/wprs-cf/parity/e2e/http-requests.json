@@ -1,0 +1,163 @@
+[
+  {
+    "id": "asset/acf-js",
+    "method": "GET",
+    "path": "/wp-content/plugins/secure-custom-fields/assets/build/js/acf.min.js",
+    "compare": "html"
+  },
+  {
+    "id": "asset/acf-input-js",
+    "method": "GET",
+    "path": "/wp-content/plugins/secure-custom-fields/assets/build/js/acf-input.min.js",
+    "compare": "html"
+  },
+  {
+    "id": "asset/acf-field-group-js",
+    "method": "GET",
+    "path": "/wp-content/plugins/secure-custom-fields/assets/build/js/acf-field-group.min.js",
+    "compare": "html"
+  },
+  {
+    "id": "asset/acf-global-css",
+    "method": "GET",
+    "path": "/wp-content/plugins/secure-custom-fields/assets/build/css/acf-global.min.css",
+    "compare": "html"
+  },
+  {
+    "id": "asset/acf-input-css",
+    "method": "GET",
+    "path": "/wp-content/plugins/secure-custom-fields/assets/build/css/acf-input.min.css",
+    "compare": "html"
+  },
+  {
+    "id": "asset/acf-field-group-css",
+    "method": "GET",
+    "path": "/wp-content/plugins/secure-custom-fields/assets/build/css/acf-field-group.min.css",
+    "compare": "html"
+  },
+  {
+    "id": "rest/post-17",
+    "method": "GET",
+    "path": "/wp-json/wp/v2/posts/17",
+    "compare": "json"
+  },
+  {
+    "id": "rest/page-18",
+    "method": "GET",
+    "path": "/wp-json/wp/v2/pages/18",
+    "compare": "json"
+  },
+  {
+    "id": "rest/types",
+    "method": "GET",
+    "path": "/wp-json/wp/v2/types",
+    "compare": "json"
+  },
+  {
+    "id": "front/home",
+    "method": "GET",
+    "path": "/",
+    "compare": "status"
+  },
+  {
+    "id": "front/post",
+    "method": "GET",
+    "path": "/e2e-post/",
+    "compare": "status"
+  },
+  {
+    "id": "front/page",
+    "method": "GET",
+    "path": "/e2e-page/",
+    "compare": "status"
+  },
+  {
+    "id": "front/category",
+    "method": "GET",
+    "path": "/category/uncategorized/",
+    "compare": "status"
+  },
+  {
+    "id": "front/author",
+    "method": "GET",
+    "path": "/author/admin/",
+    "compare": "status"
+  },
+  {
+    "id": "admin/field-groups",
+    "method": "GET",
+    "path": "/wp-admin/edit.php?post_type=acf-field-group",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/post-types",
+    "method": "GET",
+    "path": "/wp-admin/edit.php?post_type=acf-post-type",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/taxonomies",
+    "method": "GET",
+    "path": "/wp-admin/edit.php?post_type=acf-taxonomy",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/options-pages",
+    "method": "GET",
+    "path": "/wp-admin/edit.php?post_type=acf-ui-options-page",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/tools",
+    "method": "GET",
+    "path": "/wp-admin/edit.php?post_type=acf-field-group&page=acf-tools",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/new-field-group",
+    "method": "GET",
+    "path": "/wp-admin/post-new.php?post_type=acf-field-group",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/edit-post-17",
+    "method": "GET",
+    "path": "/wp-admin/post.php?post=17&action=edit",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/edit-page-18",
+    "method": "GET",
+    "path": "/wp-admin/post.php?post=18&action=edit",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/edit-term-1",
+    "method": "GET",
+    "path": "/wp-admin/term.php?taxonomy=category&tag_ID=1&post_type=post",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/edit-user-1",
+    "method": "GET",
+    "path": "/wp-admin/profile.php",
+    "login": true,
+    "compare": "status"
+  },
+  {
+    "id": "admin/wprs-cf-legacy",
+    "method": "GET",
+    "path": "/wp-admin/admin.php?page=wprs-cf",
+    "login": true,
+    "compare": "status"
+  }
+]

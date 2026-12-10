@@ -81,6 +81,36 @@ impl DirectivesProcessor {
         true
     }
 
+    /// `skip_to_balanced_tag_closer( string $new_content )` (WordPress 7.2).
+    ///
+    /// Moves to the matching closer tag of the current opener tag and replaces
+    /// the content between them with `$new_content` verbatim (no HTML escaping,
+    /// no rewind).
+    pub fn skip_to_balanced_tag_closer(&mut self, new_content: &[u8]) -> bool {
+        let Some((opener, closer)) = self.get_balanced_tag_bookmarks() else {
+            return false;
+        };
+        let Some((o_start, o_len)) = self.p.bookmark_span(&opener) else {
+            self.p.release_bookmark(&opener);
+            self.p.release_bookmark(&closer);
+            return false;
+        };
+        let Some((c_start, _)) = self.p.bookmark_span(&closer) else {
+            self.p.release_bookmark(&opener);
+            self.p.release_bookmark(&closer);
+            return false;
+        };
+        let after_opener = o_start + o_len;
+        self.p.release_bookmark(&opener);
+        self.p.release_bookmark(&closer);
+        self.p.replace_span_signed(
+            after_opener,
+            c_start as isize - after_opener as isize,
+            new_content,
+        );
+        true
+    }
+
     /// `append_content_after_template_tag_closer( string $new_content )`
     pub fn append_content_after_template_tag_closer(&mut self, new_content: &[u8]) -> bool {
         if new_content.is_empty()

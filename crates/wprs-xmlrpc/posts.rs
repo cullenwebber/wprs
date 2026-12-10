@@ -1125,7 +1125,7 @@ fn insert_post(ctx: &mut Ctx, user_id: u64, content_struct: &PhpArray) -> CallOu
                 return CallOutcome::Unsupported(format!("{e:?}"));
             }
         } else {
-            let thumb_id = thumb_val.to_int().abs();
+            let thumb_id = thumb_val.to_int().saturating_abs();
             match get_post_row(ctx, thumb_id) {
                 Ok(Some(_)) => {}
                 Ok(None) => {
@@ -1812,12 +1812,15 @@ pub fn wp_get_posts(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Value)
     if let Some(num) = filter.get(&key("number"))
         && !matches!(num, Value::Null)
     {
-        query.insert(key("numberposts"), Value::Int(num.to_int().abs()));
+        query.insert(
+            key("numberposts"),
+            Value::Int(num.to_int().saturating_abs()),
+        );
     }
     if let Some(off) = filter.get(&key("offset"))
         && !matches!(off, Value::Null)
     {
-        query.insert(key("offset"), Value::Int(off.to_int().abs()));
+        query.insert(key("offset"), Value::Int(off.to_int().saturating_abs()));
     }
     if let Some(ob) = filter.get(&key("orderby"))
         && !matches!(ob, Value::Null)
@@ -2055,14 +2058,21 @@ pub fn wp_get_page_list(
     let rows = match ctx.query_rows(&format!(
         "SELECT ID page_id, post_title page_title, post_parent page_parent_id, \
          post_date_gmt, post_date, post_status \
-         FROM {prefix}posts WHERE post_type = 'page' ORDER BY ID"
+         FROM {prefix}posts WHERE post_type = 'page' AND post_status NOT IN ('auto-draft', 'trash') ORDER BY ID"
     )) {
         Ok(r) => r,
         Err(e) => return CallOutcome::Unsupported(e.to_string()),
     };
 
     let mut out = PhpArray::new();
-    for (idx, row) in rows.into_iter().enumerate() {
+    let mut out_idx = 0_i64;
+    for row in rows {
+        let page_id = Value::String(row_field(&row, "page_id")).to_int();
+        match current_user_can(ctx, b"edit_page", &[Value::Int(page_id)]) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => return CallOutcome::Unsupported(format!("{e:?}")),
+        }
         let post_date = row_field(&row, "post_date");
         let post_date_gmt = row_field(&row, "post_date_gmt");
         let date_created = match convert_date(ctx, &post_date) {
@@ -2085,7 +2095,8 @@ pub fn wp_get_page_list(
         );
         item.insert(key("dateCreated"), date_created);
         item.insert(key("date_created_gmt"), date_created_gmt);
-        out.insert(Key::Int(idx as i64), Value::Array(item));
+        out.insert(Key::Int(out_idx), Value::Array(item));
+        out_idx += 1;
     }
     CallOutcome::Value(Value::Array(out))
 }

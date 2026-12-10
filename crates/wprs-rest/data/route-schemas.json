@@ -1,5 +1,5 @@
 {
-    "reference_version": "7.1.4",
+    "reference_version": "7.2",
     "schemas": [
         {
             "route": "/wp/v2/posts",
@@ -22875,6 +22875,106 @@
                                             }
                                         }
                                     ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "route": "/wp/v2/entity-actions",
+            "schema": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "title": "entity-actions",
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "description": "Entity kind.",
+                        "type": "string",
+                        "readonly": true
+                    },
+                    "name": {
+                        "description": "Entity name.",
+                        "type": "string",
+                        "readonly": true
+                    },
+                    "actions": {
+                        "description": "The actions registered for the entity, in registration order.",
+                        "type": "array",
+                        "readonly": true,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "script_modules": {
+                        "description": "The script modules providing the JavaScript parts of the actions, each with the ids of the actions it applies to.",
+                        "type": "array",
+                        "readonly": true,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {
+                                    "description": "The id of the script module.",
+                                    "type": "string"
+                                },
+                                "actions": {
+                                    "description": "The ids of the actions the script module applies to.",
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "route": "/wp/v2/entity-fields",
+            "schema": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "title": "entity-fields",
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "description": "Entity kind.",
+                        "type": "string",
+                        "readonly": true
+                    },
+                    "name": {
+                        "description": "Entity name.",
+                        "type": "string",
+                        "readonly": true
+                    },
+                    "fields": {
+                        "description": "The fields registered for the entity, in registration order.",
+                        "type": "array",
+                        "readonly": true,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    },
+                    "script_modules": {
+                        "description": "The script modules providing the JavaScript parts of the fields, each with the ids of the fields it applies to.",
+                        "type": "array",
+                        "readonly": true,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {
+                                    "description": "The id of the script module.",
+                                    "type": "string"
+                                },
+                                "fields": {
+                                    "description": "The ids of the fields the script module applies to.",
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
                                 }
                             }
                         }

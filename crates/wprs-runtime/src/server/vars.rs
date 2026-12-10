@@ -1,4 +1,4 @@
-//! wp-includes/vars.php (7.1.4): `$pagenow`, the browser and server
+//! wp-includes/vars.php (7.2): `$pagenow`, the browser and server
 //! globals and wp_is_mobile(); with the general-template.php and theme.php
 //! functions that read them: user_can_richedit(), wp_default_editor(),
 //! wp_meta(), _add_default_theme_supports() and

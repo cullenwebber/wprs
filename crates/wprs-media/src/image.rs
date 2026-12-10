@@ -519,6 +519,129 @@ pub fn file_is_displayable_image(data: &[u8]) -> bool {
     })
 }
 
+/// Skip a GIF sub-block sequence (each sub-block starts with a length byte, ending with `0x00`).
+fn skip_gif_subblocks(data: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let len = usize::from(*data.get(at)?);
+        at += 1;
+        if len == 0 {
+            return Some(at);
+        }
+        at = at.checked_add(len)?;
+        if at > data.len() {
+            return None;
+        }
+    }
+}
+
+/// Detects whether a GIF byte stream contains more than one image frame (animated GIF).
+///
+/// Walks the GIF87a/GIF89a block stream (Logical Screen Descriptor, optional
+/// Global Color Table, Extension blocks, and Image Descriptors) and returns
+/// `true` as soon as a second Image Descriptor (`0x2C`) is encountered.
+pub fn is_animated_gif(data: &[u8]) -> bool {
+    if data.len() < 14 || !(data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) {
+        return false;
+    }
+    let packed = data[10];
+    let mut at = 13usize;
+    if packed & 0x80 != 0 {
+        let gct_entries = 1usize << ((packed & 0x07) + 1);
+        at = match at.checked_add(gct_entries * 3) {
+            Some(next) if next <= data.len() => next,
+            _ => return false,
+        };
+    }
+
+    let mut frames = 0usize;
+    while let Some(&introducer) = data.get(at) {
+        match introducer {
+            0x3B => break, // Trailer
+            0x21 => {
+                // Extension block: 0x21 <label> <sub-blocks...>
+                at = match at
+                    .checked_add(2)
+                    .and_then(|pos| skip_gif_subblocks(data, pos))
+                {
+                    Some(next) => next,
+                    None => break,
+                };
+            }
+            0x2C => {
+                // Image Descriptor: 10 bytes + optional Local Color Table + LZW min code size + sub-blocks
+                frames += 1;
+                if frames >= 2 {
+                    return true;
+                }
+                let Some(&img_packed) = data.get(at + 9) else {
+                    break;
+                };
+                at += 10;
+                if img_packed & 0x80 != 0 {
+                    let lct_entries = 1usize << ((img_packed & 0x07) + 1);
+                    at = match at.checked_add(lct_entries * 3) {
+                        Some(next) if next <= data.len() => next,
+                        _ => break,
+                    };
+                }
+                // LZW minimum code size byte + image data sub-blocks.
+                at = match at
+                    .checked_add(1)
+                    .and_then(|pos| skip_gif_subblocks(data, pos))
+                {
+                    Some(next) => next,
+                    None => break,
+                };
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+/// Detects whether a WebP byte stream is animated (extended `VP8X` animation flag
+/// bit `0x02` or an `ANIM` / multiple `ANMF` RIFF chunks, per RFC 9649).
+pub fn is_animated_webp(data: &[u8]) -> bool {
+    if data.len() < 20 || &data[0..4] != b"RIFF" || &data[8..12] != b"WEBP" {
+        return false;
+    }
+    if &data[12..16] == b"VP8X" && data.len() >= 30 {
+        // VP8X flags byte at offset 20: bit 1 (0x02) is the Animation flag.
+        if data[20] & 0x02 != 0 {
+            return true;
+        }
+    }
+    // Also scan RIFF chunks in case an ANIM chunk or multiple ANMF chunks appear.
+    let mut at = 12usize;
+    let mut anmf_count = 0usize;
+    while at + 8 <= data.len() {
+        let fourcc = &data[at..at + 4];
+        let chunk_size =
+            u32::from_le_bytes([data[at + 4], data[at + 5], data[at + 6], data[at + 7]]) as usize;
+        if fourcc == b"ANIM" {
+            return true;
+        }
+        if fourcc == b"ANMF" {
+            anmf_count += 1;
+            if anmf_count >= 2 {
+                return true;
+            }
+        }
+        let padded = chunk_size.saturating_add(chunk_size & 1);
+        at = match at.checked_add(8).and_then(|p| p.checked_add(padded)) {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    false
+}
+
+/// Detects whether image bytes represent an animated GIF or animated WebP
+/// (the formats supported by WordPress 7.2's `wp_generate_animated_image_subsizes` pipeline).
+pub fn is_animated_image(data: &[u8]) -> bool {
+    is_animated_gif(data) || is_animated_webp(data)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +675,69 @@ mod tests {
         assert!(wp_is_heic_image_mime_type("image/heif-sequence"));
         assert!(!wp_is_heic_image_mime_type("image/avif"));
         assert!(!wp_is_heic_image_mime_type("image/jpeg"));
+    }
+
+    fn make_test_gif(frame_count: usize) -> Vec<u8> {
+        let mut gif = Vec::new();
+        gif.extend_from_slice(b"GIF89a");
+        // Logical screen descriptor: 2x2, no GCT
+        gif.extend_from_slice(&[2, 0, 2, 0, 0, 0, 0]);
+        for _ in 0..frame_count {
+            // Graphic Control Extension
+            gif.extend_from_slice(&[0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00]);
+            // Image Descriptor: 2x2, no LCT
+            gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0]);
+            // LZW min code size = 2, 1-byte sub-block, terminator
+            gif.extend_from_slice(&[0x02, 0x01, 0x44, 0x00]);
+        }
+        gif.push(0x3B);
+        gif
+    }
+
+    fn make_vp8x_webp(flags: u8, with_anim_chunk: bool) -> Vec<u8> {
+        let mut body = Vec::new();
+        // VP8X chunk (10 bytes payload)
+        body.extend_from_slice(b"VP8X");
+        body.extend_from_slice(&10u32.to_le_bytes());
+        body.extend_from_slice(&[flags, 0, 0, 0, 9, 0, 0, 9, 0, 0]);
+        if with_anim_chunk {
+            body.extend_from_slice(b"ANIM");
+            body.extend_from_slice(&6u32.to_le_bytes());
+            body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        } else {
+            body.extend_from_slice(b"VP8 ");
+            body.extend_from_slice(&4u32.to_le_bytes());
+            body.extend_from_slice(&[0, 0, 0, 0]);
+        }
+        let mut webp = Vec::new();
+        webp.extend_from_slice(b"RIFF");
+        webp.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        webp.extend_from_slice(b"WEBP");
+        webp.extend_from_slice(&body);
+        webp
+    }
+
+    #[test]
+    fn animated_gif_and_webp_detection() {
+        let static_gif = make_test_gif(1);
+        let animated_gif = make_test_gif(2);
+        assert!(!is_animated_gif(&static_gif));
+        assert!(!is_animated_image(&static_gif));
+        assert!(is_animated_gif(&animated_gif));
+        assert!(is_animated_image(&animated_gif));
+
+        // VP8X with alpha flag only (0x10) is static, not animated.
+        let alpha_webp = make_vp8x_webp(0x10, false);
+        assert!(!is_animated_webp(&alpha_webp));
+        assert!(!is_animated_image(&alpha_webp));
+
+        // VP8X with animation flag (0x02) is animated.
+        let anim_webp = make_vp8x_webp(0x02, true);
+        assert!(is_animated_webp(&anim_webp));
+        assert!(is_animated_image(&anim_webp));
+
+        // Non-animated VP8X header with an ANIM chunk is also detected.
+        let anim_chunk_only = make_vp8x_webp(0x00, true);
+        assert!(is_animated_webp(&anim_chunk_only));
     }
 }

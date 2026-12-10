@@ -1,15 +1,14 @@
 <?php
 /**
- * @package WPRS_CF
- * @version 1.0.0
+ * Plugin Name:       Secure Custom Fields
+ * Plugin URI:        https://developer.wordpress.org/secure-custom-fields/
+ * Description:       Secure Custom Fields (SCF) offers an intuitive way for developers to enhance WordPress content management by adding extra fields and options without coding requirements.
+ * Version:           6.9.10
+ * Author:            WordPress.org
+ * Author URI:        https://wordpress.org/
+ * Text Domain:       secure-custom-fields
+ * License:           GPLv2 or later
+ *
+ * @package wordpress/secure-custom-fields
  */
-/*
-Plugin Name: WPRS Custom Fields
-Plugin URI: https://wordpress.org/
-Description: Custom Fields (SCF/ACF-compatible) for WPRS with Block Bindings, Shortcodes, REST API, ACF JSON sync, and wp-admin Field Group Builder.
-Author: WPRS Contributors
-Version: 1.0.0
-Author URI: https://wordpress.org/
-Text Domain: wprs-cf
-*/
 // Executed natively by the compiled Rust `wprs-plugin-cf` crate in wprs.

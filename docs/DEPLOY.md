@@ -14,10 +14,11 @@ WPRS (`wprs`) compiles a standalone native Rust CMS, block & classic themes, and
 4. [Automatic HTTPS with Caddy or Nginx](#4-automatic-https-with-caddy-or-nginx)
 5. [Docker & Docker Compose](#5-docker--docker-compose)
 6. [Cloudflare CDN & Cloudflare Containers](#6-cloudflare-cdn--cloudflare-containers)
-7. [WPRS Multisite Setup](#7-wprs-multisite-setup)
-8. [Enabling Stock & Custom Plugins (`WPRS-CF`) and Themes](#8-enabling-stock--custom-plugins-wprs-cf-and-themes)
-9. [Production Hardening (`wprs.toml` & `systemd`)](#9-production-hardening-wprstoml--systemd)
-10. [Operations: Health Checks, Backups, Upgrades & Rollbacks](#10-operations-health-checks-backups-upgrades--rollbacks)
+7. [Laravel Cloud (Native Rust + Serverless Postgres + Object Storage)](#7-laravel-cloud-native-rust--serverless-postgres--object-storage)
+8. [WPRS Multisite Setup](#8-wprs-multisite-setup)
+9. [Enabling Stock & Custom Plugins (`WPRS-CF`) and Themes](#9-enabling-stock--custom-plugins-wprs-cf-and-themes)
+10. [Production Hardening (`wprs.toml` & `systemd`)](#10-production-hardening-wprstoml--systemd)
+11. [Operations: Health Checks, Backups, Upgrades & Rollbacks](#11-operations-health-checks-backups-upgrades--rollbacks)
 
 ---
 
@@ -338,7 +339,43 @@ Credentials can be passed via environment variables (`R2_ACCESS_KEY_ID`, `R2_SEC
 
 ---
 
-## 7. WPRS Multisite Setup
+## 7. Laravel Cloud (Native Rust + Serverless Postgres + Object Storage)
+
+Laravel Cloud natively detects and builds Rust repositories from `Cargo.toml` with cached Cargo dependencies—no `Dockerfile`, no `wprs.toml`, and **no custom build or start commands** required.
+
+### 1. Connect the Repository & Attach Services
+
+1. Create a new **Rust** application in Laravel Cloud pointing at your repository and keep Laravel Cloud's default build (`cargo build --release`) and start (`/var/www/bin/wprs`) commands.
+   - *(Optional, for faster compiles & a smaller Postgres-only binary)* set the Build Command to:
+     ```bash
+     cargo build --release --no-default-features --features postgres --locked -p wprs --bin wprs
+     ```
+2. On the Laravel Cloud canvas, attach:
+   - **Laravel Serverless Postgres** (or managed MySQL): `wprs` reads `DATABASE_URL` directly or automatically assembles one from `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, and `DB_SSLMODE`.
+   - **Laravel Object Storage** (S3-compatible): `wprs` automatically detects `AWS_BUCKET`, `AWS_ENDPOINT`, `AWS_URL`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_USE_PATH_STYLE_ENDPOINT` and stores all uploads & thumbnails in the bucket.
+3. Click **Deploy**, then open your Laravel Cloud URL to finish the standard WordPress setup wizard at `/wp-admin/install.php`.
+
+### What `wprs` Does Automatically on Laravel Cloud
+
+When launched with no arguments (e.g. `/var/www/bin/wprs`) and `LARAVEL_CLOUD` / `PORT` / database env vars are present:
+
+- Synthesizes a `0600` runtime config from your attached Postgres and Object Storage variables (deriving deterministic auth salts from `WPRS_SECRET_SEED` or `APP_KEY` + service credentials).
+- Binds dual-stack `[::]:$PORT` (with automatic fallback to `0.0.0.0:$PORT`, overridable via `WPRS_LISTEN_HOST`) and handles `SIGTERM` graceful shutdown.
+- Exposes `GET /up` (Laravel Cloud's default readiness/liveness probe) alongside `GET /__wprs/health`, returning `200 OK` both while awaiting `/wp-admin/install.php` and once installed.
+- Enables `FORCE_SSL_ADMIN = true` and defaults process-local caches off so multi-replica instances never serve stale writes.
+
+### Optional Environment Variables
+
+| Variable | Purpose |
+| --- | --- |
+| `WPRS_SITE_URL` (or `APP_URL`) | Canonical HTTPS URL (e.g. `https://example.com`). |
+| `WPRS_SECRET_SEED` | Explicit random seed for WordPress auth keys/salts (auto-derived from `APP_KEY` + attached service secrets if omitted). |
+| `WPRS_ADMIN_EMAIL` & `WPRS_ADMIN_PASSWORD` | Runs zero-click first-boot install on an empty database (safe no-op once installed; optional `WPRS_SITE_TITLE` / `WPRS_ADMIN_USER`). |
+| `WPRS_CACHE_SHARED` / `WPRS_PAGE_CACHE` | Default to `false` on `LARAVEL_CLOUD` for multi-replica safety; set both to `true` if pinned to a single replica. |
+
+---
+
+## 8. WPRS Multisite Setup
 
 `wprs` supports both **subdirectory** (`/site-a/`) and **subdomain** (`site-a.example.com`) Multisite networks.
 
@@ -384,7 +421,7 @@ For **subdomain networks**, add a wildcard DNS record (`*.example.com`) pointing
 
 ---
 
-## 8. Enabling Stock & Custom Plugins (`WPRS-CF`) and Themes
+## 9. Enabling Stock & Custom Plugins (`WPRS-CF`) and Themes
 
 All plugins and classic themes in `wprs` are **compiled native Rust crates** registered via `wprs-sdk`—no PHP is ever executed at runtime.
 
@@ -425,7 +462,7 @@ wprs new plugin my-plugin
 
 ---
 
-## 9. Production Hardening (`wprs.toml` & `systemd`)
+## 10. Production Hardening (`wprs.toml` & `systemd`)
 
 ### Configuration (`deploy/wprs.toml.prod.example`)
 
@@ -459,7 +496,7 @@ The bundled `wprs.service` runs `wprs` with strict kernel and filesystem isolati
 
 ---
 
-## 10. Operations: Health Checks, Backups, Upgrades & Rollbacks
+## 11. Operations: Health Checks, Backups, Upgrades & Rollbacks
 
 ### Diagnostics & Health Check
 

@@ -324,13 +324,8 @@ fn application_passwords_available(ctx: &mut Ctx) -> Result<bool> {
     let site_https = option(ctx, "siteurl")?
         .to_string_bytes()
         .starts_with(b"https://");
-    let header_https = ctx
-        .request_headers
-        .iter()
-        .find(|(n, _)| n == "x-forwarded-proto")
-        .is_some_and(|(_, v)| v.eq_ignore_ascii_case(b"https"));
     let supported = wprs_auth::class_wp_application_passwords::WpApplicationPasswords::is_supported(
-        site_https || header_https,
+        site_https || ctx.is_ssl(),
     );
     let avail = wprs_hooks::apply_filters(
         ctx,
@@ -895,6 +890,22 @@ pub fn render(ctx: &mut Ctx, admin: &mut Admin, profile: &Profile) -> Result<Str
             out.push_str(&format!(
                 "\n\t\t\t\t\t<h2>Additional Capabilities</h2>\n\t\t\t\t\t<table class=\"form-table\" role=\"presentation\">\n\t\t\t\t\t\t<tr class=\"user-capabilities-wrap\">\n\t\t\t\t\t\t\t<th scope=\"row\">Capabilities</th>\n\t\t\t\t\t\t\t<td>{list}</td>\n\t\t\t\t\t\t</tr>\n\t\t\t\t\t</table>\n"
             ));
+        }
+    }
+    if !ctx.plugin_extensions.meta_boxes.is_empty() {
+        let mb_user = wprs_sdk::MetaBoxPost {
+            id: user_id as i64,
+            post_type: "user".into(),
+            post_status: if own { "profile" } else { "edit" }.into(),
+            post_title: user.edit(ctx, "display_name").unwrap_or_default(),
+            page_template: String::new(),
+        };
+        let boxes = ctx.plugin_extensions.meta_boxes_for("user");
+        for mb in boxes {
+            let rendered = (mb.render)(ctx, &mb_user);
+            if !rendered.is_empty() {
+                out.push_str(&rendered);
+            }
         }
     }
     let submit = if own { "Update Profile" } else { "Update User" };

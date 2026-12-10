@@ -13,12 +13,14 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Utc};
 use md5::{Digest as _, Md5};
 use regex::RegexBuilder;
 use rusqlite::{
-    Connection as RawSqlite, OpenFlags,
+    Connection as RawSqlite, OpenFlags, ToSql,
     functions::FunctionFlags,
-    types::{Value as SqValue, ValueRef},
+    types::{ToSqlOutput, Value as SqValue, ValueRef},
 };
 use sha2::{Sha256, Sha512};
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     path::Path,
     sync::{
         Arc, Condvar, Mutex,
@@ -26,6 +28,36 @@ use std::{
     },
     time::Duration,
 };
+
+/// Prepared statement LRU cache capacity per pooled SQLite connection
+/// (`rusqlite` defaults to 16, which thrashes on WordPress/WooCommerce's
+/// 40-80 distinct queries per page load).
+const SQLITE_STMT_CACHE_CAPACITY: usize = 256;
+/// Maximum number of cached MySQL->SQLite SQL translations per pooled connection.
+const MAX_TRANSLATE_CACHE_ENTRIES: usize = 512;
+/// Skip caching SQL translations for very large literal bulk statements.
+const MAX_TRANSLATE_CACHE_SQL_LEN: usize = 4096;
+/// Maximum compiled regex patterns cached per SQLite connection for `REGEXP`.
+const MAX_REGEX_CACHE_ENTRIES: usize = 64;
+
+struct PooledRawSqlite {
+    conn: RawSqlite,
+    translate_cache: HashMap<String, TranslatedSql>,
+}
+
+impl PooledRawSqlite {
+    fn new(conn: RawSqlite) -> Self {
+        Self {
+            conn,
+            translate_cache: HashMap::with_capacity(64),
+        }
+    }
+}
+
+struct PoolState {
+    idle: Vec<PooledRawSqlite>,
+    checked_out: usize,
+}
 
 #[derive(Clone)]
 pub struct SqlitePool {
@@ -37,8 +69,7 @@ struct SqlitePoolInner {
     is_uri: bool,
     max_conns: usize,
     timeout: Duration,
-    idle: Mutex<Vec<RawSqlite>>,
-    checked_out: Mutex<usize>,
+    state: Mutex<PoolState>,
     available: Condvar,
     /// Anchor connection kept alive for shared in-memory databases (`:memory:`).
     _anchor: Option<Mutex<RawSqlite>>,
@@ -52,7 +83,7 @@ impl SqlitePool {
         let (uri, is_uri, anchor) = if path == ":memory:" || path.is_empty() {
             let id = MEM_DB_COUNTER.fetch_add(1, Ordering::Relaxed);
             let uri = format!("file:wprs_mem_{id}?mode=memory&cache=shared");
-            let anchor_conn = open_sqlite_conn(&uri, true)?;
+            let anchor_conn = open_sqlite_conn(&uri, true, false)?;
             (uri, true, Some(Mutex::new(anchor_conn)))
         } else {
             if let Some(parent) = Path::new(path).parent()
@@ -60,16 +91,18 @@ impl SqlitePool {
             {
                 let _ = std::fs::create_dir_all(parent);
             }
-            // Validate we can open the file right now.
-            let initial = open_sqlite_conn(path, false)?;
+            // Validate we can open the file and enable WAL once on initial open.
+            let initial = open_sqlite_conn(path, false, true)?;
             let pool = Self {
                 inner: Arc::new(SqlitePoolInner {
                     uri: path.to_owned(),
                     is_uri: false,
                     max_conns,
                     timeout,
-                    idle: Mutex::new(vec![initial]),
-                    checked_out: Mutex::new(0),
+                    state: Mutex::new(PoolState {
+                        idle: vec![PooledRawSqlite::new(initial)],
+                        checked_out: 0,
+                    }),
                     available: Condvar::new(),
                     _anchor: None,
                 }),
@@ -83,8 +116,10 @@ impl SqlitePool {
                 is_uri,
                 max_conns,
                 timeout,
-                idle: Mutex::new(Vec::new()),
-                checked_out: Mutex::new(0),
+                state: Mutex::new(PoolState {
+                    idle: Vec::new(),
+                    checked_out: 0,
+                }),
                 available: Condvar::new(),
                 _anchor: anchor,
             }),
@@ -93,34 +128,30 @@ impl SqlitePool {
 
     pub fn get(&self) -> Result<SqlitePooledConn, DbError> {
         let deadline = std::time::Instant::now() + self.inner.timeout;
-        let mut checked_out = self
-            .inner
-            .checked_out
-            .lock()
-            .map_err(|_| DbError::Connection)?;
+        let mut state = self.inner.state.lock().map_err(|_| DbError::Connection)?;
         loop {
-            if let Ok(mut idle) = self.inner.idle.lock()
-                && let Some(conn) = idle.pop()
-            {
-                *checked_out += 1;
+            if let Some(conn) = state.idle.pop() {
+                state.checked_out += 1;
                 return Ok(SqlitePooledConn {
                     conn: Some(conn),
                     pool: Arc::clone(&self.inner),
+                    dirty: false,
                 });
             }
-            if *checked_out < self.inner.max_conns {
-                *checked_out += 1;
-                drop(checked_out);
-                match open_sqlite_conn(&self.inner.uri, self.inner.is_uri) {
+            if state.checked_out < self.inner.max_conns {
+                state.checked_out += 1;
+                drop(state);
+                match open_sqlite_conn(&self.inner.uri, self.inner.is_uri, false) {
                     Ok(conn) => {
                         return Ok(SqlitePooledConn {
-                            conn: Some(conn),
+                            conn: Some(PooledRawSqlite::new(conn)),
                             pool: Arc::clone(&self.inner),
+                            dirty: false,
                         });
                     }
                     Err(e) => {
-                        if let Ok(mut co) = self.inner.checked_out.lock() {
-                            *co = co.saturating_sub(1);
+                        if let Ok(mut st) = self.inner.state.lock() {
+                            st.checked_out = st.checked_out.saturating_sub(1);
                             self.inner.available.notify_one();
                         }
                         return Err(e);
@@ -134,9 +165,9 @@ impl SqlitePool {
             let (guard, wait_res) = self
                 .inner
                 .available
-                .wait_timeout(checked_out, deadline - now)
+                .wait_timeout(state, deadline - now)
                 .map_err(|_| DbError::Connection)?;
-            checked_out = guard;
+            state = guard;
             if wait_res.timed_out() {
                 return Err(DbError::Connection);
             }
@@ -145,23 +176,36 @@ impl SqlitePool {
 }
 
 pub struct SqlitePooledConn {
-    conn: Option<RawSqlite>,
+    conn: Option<PooledRawSqlite>,
     pool: Arc<SqlitePoolInner>,
+    dirty: bool,
+}
+
+impl SqlitePooledConn {
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
 }
 
 impl Drop for SqlitePooledConn {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take() {
-            // Roll back any lingering uncommitted transaction on dirty return.
-            if !conn.is_autocommit() {
-                let _ = conn.execute_batch("ROLLBACK");
+        let returned = if self.dirty {
+            // Drop dirty connections so session-level PRAGMAs and temp tables cannot leak.
+            self.conn.take();
+            None
+        } else {
+            self.conn.take().inspect(|pooled| {
+                // Roll back any lingering uncommitted transaction on return.
+                if !pooled.conn.is_autocommit() {
+                    let _ = pooled.conn.execute_batch("ROLLBACK");
+                }
+            })
+        };
+        if let Ok(mut state) = self.pool.state.lock() {
+            if let Some(pooled) = returned {
+                state.idle.push(pooled);
             }
-            if let Ok(mut idle) = self.pool.idle.lock() {
-                idle.push(conn);
-            }
-        }
-        if let Ok(mut co) = self.pool.checked_out.lock() {
-            *co = co.saturating_sub(1);
+            state.checked_out = state.checked_out.saturating_sub(1);
             self.pool.available.notify_one();
         }
     }
@@ -175,77 +219,145 @@ impl SqlitePooledConn {
         last_found_rows: u64,
         last_insert_id: u64,
     ) -> Result<QueryOutcome, (u16, String)> {
-        let translated = translate(original_sql, DatabaseDriver::Sqlite);
-        match translated {
-            TranslatedSql::FoundRows => Ok(QueryOutcome {
-                columns: vec!["FOUND_ROWS()".to_owned()],
-                rows: vec![vec![Some(last_found_rows.to_string().into_bytes())]],
-                has_result_set: true,
-                affected: 0,
-                insert_id: last_insert_id,
-                found_rows: None,
-            }),
-            TranslatedSql::LastInsertId { alias } => Ok(QueryOutcome {
-                columns: vec![alias],
-                rows: vec![vec![Some(last_insert_id.to_string().into_bytes())]],
-                has_result_set: true,
-                affected: 0,
-                insert_id: last_insert_id,
-                found_rows: None,
-            }),
-            TranslatedSql::Multi(stmts) => {
-                let conn = self.conn.as_mut().ok_or((2006, "SQLite closed".into()))?;
-                for stmt in stmts {
-                    conn.execute(&stmt, []).map_err(map_sqlite_err)?;
-                }
-                Ok(QueryOutcome::default())
+        let pooled = self.conn.as_mut().ok_or((2006, "SQLite closed".into()))?;
+        if original_sql.len() <= MAX_TRANSLATE_CACHE_SQL_LEN {
+            if let Some(translated) = pooled.translate_cache.get(original_sql) {
+                return execute_translated_ref(
+                    &mut pooled.conn,
+                    translated,
+                    params,
+                    last_found_rows,
+                    last_insert_id,
+                );
             }
-            TranslatedSql::Statement {
-                sql,
-                found_rows_sql,
-                ..
-            } => {
-                let conn = self.conn.as_mut().ok_or((2006, "SQLite closed".into()))?;
-                let sq_params: Vec<SqValue> = params.iter().map(param_to_sqlite).collect();
-                let mut outcome = run_single_sqlite(conn, &sql, &sq_params)?;
-                if let Some(count_sql) = found_rows_sql {
-                    let count_out = run_single_sqlite(conn, &count_sql, &sq_params)?;
-                    let cnt = count_out
-                        .rows
-                        .first()
-                        .and_then(|r| r.first())
-                        .and_then(|v| v.as_deref())
-                        .and_then(|b| std::str::from_utf8(b).ok())
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0);
-                    outcome.found_rows = Some(cnt);
-                }
-                Ok(outcome)
+            let translated = translate(original_sql, DatabaseDriver::Sqlite);
+            if pooled.translate_cache.len() >= MAX_TRANSLATE_CACHE_ENTRIES {
+                pooled.translate_cache.clear();
             }
+            pooled
+                .translate_cache
+                .insert(original_sql.to_owned(), translated);
+            let translated = pooled
+                .translate_cache
+                .get(original_sql)
+                .expect("translation inserted");
+            return execute_translated_ref(
+                &mut pooled.conn,
+                translated,
+                params,
+                last_found_rows,
+                last_insert_id,
+            );
         }
+        let translated = translate(original_sql, DatabaseDriver::Sqlite);
+        execute_translated_ref(
+            &mut pooled.conn,
+            &translated,
+            params,
+            last_found_rows,
+            last_insert_id,
+        )
     }
 
     pub fn exec_raw_ddl(&mut self, sql: &str) -> Result<(), (u16, String)> {
-        let conn = self.conn.as_mut().ok_or((2006, "SQLite closed".into()))?;
-        conn.execute(sql, []).map_err(map_sqlite_err)?;
+        let pooled = self.conn.as_mut().ok_or((2006, "SQLite closed".into()))?;
+        pooled.conn.execute(sql, []).map_err(map_sqlite_err)?;
         Ok(())
     }
+}
+
+fn execute_translated_ref(
+    conn: &mut RawSqlite,
+    translated: &TranslatedSql,
+    params: &[DbParam],
+    last_found_rows: u64,
+    last_insert_id: u64,
+) -> Result<QueryOutcome, (u16, String)> {
+    match translated {
+        TranslatedSql::FoundRows => Ok(QueryOutcome {
+            columns: vec!["FOUND_ROWS()".to_owned()],
+            rows: vec![vec![Some(last_found_rows.to_string().into_bytes())]],
+            has_result_set: true,
+            affected: 0,
+            insert_id: last_insert_id,
+            found_rows: None,
+        }),
+        TranslatedSql::LastInsertId { alias } => Ok(QueryOutcome {
+            columns: vec![alias.clone()],
+            rows: vec![vec![Some(last_insert_id.to_string().into_bytes())]],
+            has_result_set: true,
+            affected: 0,
+            insert_id: last_insert_id,
+            found_rows: None,
+        }),
+        TranslatedSql::Multi(stmts) => {
+            for stmt in stmts {
+                conn.execute(stmt, []).map_err(map_sqlite_err)?;
+            }
+            Ok(QueryOutcome::default())
+        }
+        TranslatedSql::Statement {
+            sql,
+            found_rows_sql,
+            ..
+        } => {
+            let mut outcome = run_single_sqlite(conn, sql, params)?;
+            if let Some(count_sql) = found_rows_sql {
+                let count_out = run_single_sqlite(conn, count_sql, params)?;
+                let cnt = count_out
+                    .rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .and_then(|v| v.as_deref())
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                outcome.found_rows = Some(cnt);
+            }
+            Ok(outcome)
+        }
+    }
+}
+
+struct SqliteParamRef<'a>(&'a DbParam);
+
+impl ToSql for SqliteParamRef<'_> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(match self.0 {
+            DbParam::Null => ToSqlOutput::Borrowed(ValueRef::Null),
+            DbParam::Int(n) => ToSqlOutput::Borrowed(ValueRef::Integer(*n)),
+            DbParam::Text(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
+            DbParam::Bytes(b) => match std::str::from_utf8(b) {
+                Ok(s) => ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes())),
+                Err(_) => ToSqlOutput::Borrowed(ValueRef::Blob(b)),
+            },
+        })
+    }
+}
+
+#[inline]
+fn is_insert_or_replace_sql(sql: &str) -> bool {
+    let trimmed = sql.trim_start().as_bytes();
+    trimmed
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"INSERT"))
+        || trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"REPLACE"))
 }
 
 fn run_single_sqlite(
     conn: &mut RawSqlite,
     sql: &str,
-    params: &[SqValue],
+    params: &[DbParam],
 ) -> Result<QueryOutcome, (u16, String)> {
     let mut stmt = conn.prepare_cached(sql).map_err(map_sqlite_err)?;
     let col_count = stmt.column_count();
-    let param_refs = rusqlite::params_from_iter(params.iter());
+    let param_refs = rusqlite::params_from_iter(params.iter().map(SqliteParamRef));
 
     if col_count == 0 {
         let affected = stmt.execute(param_refs).map_err(map_sqlite_err)? as u64;
-        let insert_id = if sql.trim_start().to_ascii_uppercase().starts_with("INSERT")
-            || sql.trim_start().to_ascii_uppercase().starts_with("REPLACE")
-        {
+        let insert_id = if is_insert_or_replace_sql(sql) {
             conn.last_insert_rowid().max(0) as u64
         } else {
             0
@@ -260,7 +372,10 @@ fn run_single_sqlite(
         });
     }
 
-    let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+    let mut columns = Vec::with_capacity(col_count);
+    for i in 0..col_count {
+        columns.push(stmt.column_name(i).unwrap_or("").to_owned());
+    }
     let mut rows_iter = stmt.query(param_refs).map_err(map_sqlite_err)?;
     let mut rows = Vec::new();
     while let Some(row) = rows_iter.next().map_err(map_sqlite_err)? {
@@ -279,18 +394,6 @@ fn run_single_sqlite(
         insert_id: 0,
         found_rows: None,
     })
-}
-
-fn param_to_sqlite(p: &DbParam) -> SqValue {
-    match p {
-        DbParam::Null => SqValue::Null,
-        DbParam::Int(n) => SqValue::Integer(*n),
-        DbParam::Text(s) => SqValue::Text(s.clone()),
-        DbParam::Bytes(b) => match std::str::from_utf8(b) {
-            Ok(s) => SqValue::Text(s.to_owned()),
-            Err(_) => SqValue::Blob(b.clone()),
-        },
-    }
 }
 
 fn sqlite_val_to_bytes(v: ValueRef<'_>) -> Option<Vec<u8>> {
@@ -315,19 +418,25 @@ fn map_sqlite_err(e: rusqlite::Error) -> (u16, String) {
     (code, e.to_string())
 }
 
-fn open_sqlite_conn(path: &str, is_uri: bool) -> Result<RawSqlite, DbError> {
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+fn open_sqlite_conn(path: &str, is_uri: bool, init_wal: bool) -> Result<RawSqlite, DbError> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
     if is_uri {
-        flags |= OpenFlags::SQLITE_OPEN_URI;
+        flags |= OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+    } else {
+        // Each pooled connection is exclusively owned by one thread at a time
+        // (`SqlitePooledConn` / `Mutex<PoolState>`), so SQLite's internal
+        // per-statement mutex is redundant overhead.
+        flags |= OpenFlags::SQLITE_OPEN_NO_MUTEX;
     }
     let conn = RawSqlite::open_with_flags(path, flags).map_err(|_| DbError::Connection)?;
+    conn.set_prepared_statement_cache_capacity(SQLITE_STMT_CACHE_CAPACITY);
     let _ = conn.busy_timeout(Duration::from_secs(10));
     let pragmas = if is_uri {
-        "PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = OFF;"
+        "PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000; PRAGMA foreign_keys = OFF;"
+    } else if init_wal {
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000; PRAGMA mmap_size = 268435456; PRAGMA foreign_keys = OFF;"
     } else {
-        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA foreign_keys = OFF;"
+        "PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32000; PRAGMA mmap_size = 268435456; PRAGMA foreign_keys = OFF;"
     };
     conn.execute_batch(pragmas)
         .map_err(|_| DbError::Connection)?;
@@ -378,18 +487,26 @@ fn register_mysql_functions(conn: &RawSqlite) -> rusqlite::Result<()> {
     let utf8 = FunctionFlags::SQLITE_UTF8;
 
     // REGEXP(pattern, text) -> 1 or 0 (case-insensitive like MySQL default collation)
-    conn.create_scalar_function("regexp", 2, det, |ctx| {
+    let regex_cache: RefCell<HashMap<String, Option<regex::Regex>>> = RefCell::new(HashMap::new());
+    conn.create_scalar_function("regexp", 2, det, move |ctx| {
         let Some(pat) = val_to_string(&ctx.get_raw(0)) else {
             return Ok(SqValue::Null);
         };
         let Some(text) = val_to_string(&ctx.get_raw(1)) else {
             return Ok(SqValue::Null);
         };
-        let matched = RegexBuilder::new(&pat)
-            .case_insensitive(true)
-            .build()
-            .map(|re| re.is_match(&text))
-            .unwrap_or(false);
+        let mut cache = regex_cache.borrow_mut();
+        if !cache.contains_key(&pat) {
+            if cache.len() >= MAX_REGEX_CACHE_ENTRIES {
+                cache.clear();
+            }
+            let compiled = RegexBuilder::new(&pat).case_insensitive(true).build().ok();
+            cache.insert(pat.clone(), compiled);
+        }
+        let matched = cache
+            .get(&pat)
+            .and_then(Option::as_ref)
+            .is_some_and(|re| re.is_match(&text));
         Ok(SqValue::Integer(i64::from(matched)))
     })?;
 
@@ -700,10 +817,10 @@ fn register_mysql_functions(conn: &RawSqlite) -> rusqlite::Result<()> {
             0
         };
         let sub: String = haystack.chars().skip(start).collect();
-        let pos = sub
-            .to_lowercase()
+        let sub_lower = sub.to_lowercase();
+        let pos = sub_lower
             .find(&needle.to_lowercase())
-            .map(|bidx| sub[..bidx].chars().count() + start + 1)
+            .map(|bidx| sub_lower[..bidx].chars().count() + start + 1)
             .unwrap_or(0);
         Ok(SqValue::Integer(pos as i64))
     })?;
@@ -802,4 +919,87 @@ fn shift_months(dt: NaiveDateTime, delta_months: i32) -> NaiveDateTime {
     NaiveDate::from_ymd_opt(new_year, new_month, 1)
         .and_then(|d| d.and_hms_opt(dt.hour(), dt.minute(), dt.second()))
         .unwrap_or(dt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_db_path(tag: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "wprs-sqlite-test-{tag}-{}-{nonce}.sqlite",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn file_pool_applies_perf_pragmas_and_caches_translations() {
+        let path = temp_db_path("pragmas");
+        let path_str = path.to_string_lossy().into_owned();
+        let pool = SqlitePool::new(&path_str, 4, Duration::from_secs(5)).unwrap();
+
+        {
+            let mut conn = pool.get().unwrap();
+            let read_pragma = |c: &mut SqlitePooledConn, sql: &str| -> String {
+                let out = c.execute_translated(sql, &[], 0, 0).unwrap();
+                String::from_utf8(out.rows[0][0].clone().unwrap()).unwrap()
+            };
+            assert_eq!(
+                read_pragma(&mut conn, "PRAGMA journal_mode").to_ascii_lowercase(),
+                "wal"
+            );
+            assert_eq!(read_pragma(&mut conn, "PRAGMA synchronous"), "1");
+            assert_eq!(read_pragma(&mut conn, "PRAGMA temp_store"), "2");
+            assert_eq!(read_pragma(&mut conn, "PRAGMA cache_size"), "-32000");
+            assert_eq!(read_pragma(&mut conn, "PRAGMA busy_timeout"), "10000");
+            let mmap: i64 = read_pragma(&mut conn, "PRAGMA mmap_size").parse().unwrap();
+            assert!(mmap >= 0);
+
+            conn.exec_raw_ddl("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, raw BLOB)")
+                .unwrap();
+            let ins = conn
+                .execute_translated(
+                    "INSERT INTO items (name, raw) VALUES (?, ?)",
+                    &[
+                        DbParam::Text("Widget".into()),
+                        DbParam::Bytes(vec![0xff, 0x00, 0xab]),
+                    ],
+                    0,
+                    0,
+                )
+                .unwrap();
+            assert_eq!(ins.affected, 1);
+            assert_eq!(ins.insert_id, 1);
+
+            // Second execution hits both translation cache and prepare_cached.
+            let q = "SELECT name, raw FROM items WHERE id = ? AND name REGEXP ?";
+            for _ in 0..3 {
+                let res = conn
+                    .execute_translated(q, &[DbParam::Int(1), DbParam::Text("^widg".into())], 0, 0)
+                    .unwrap();
+                assert_eq!(res.rows.len(), 1);
+                assert_eq!(res.rows[0][0].as_deref(), Some(b"Widget".as_slice()));
+                assert_eq!(
+                    res.rows[0][1].as_deref(),
+                    Some([0xffu8, 0x00, 0xab].as_slice())
+                );
+            }
+            assert!(conn.conn.as_ref().unwrap().translate_cache.contains_key(q));
+        }
+
+        // Pool reuses the warm connection LIFO (translation cache still warm).
+        {
+            let conn = pool.get().unwrap();
+            assert!(!conn.conn.as_ref().unwrap().translate_cache.is_empty());
+        }
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{path_str}-wal"));
+        let _ = std::fs::remove_file(format!("{path_str}-shm"));
+    }
 }

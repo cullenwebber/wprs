@@ -1,0 +1,24 @@
+{"id": "core/local-fields", "steps": [
+  {"call": "acf_add_local_field_group", "args": [{"title": "Local Group!", "location": [[{"param": "post_type", "operator": "==", "value": "page"}]], "fields": [
+    {"key": "field_lt", "label": "Local Text", "name": "local_text", "type": "text"},
+    {"key": "field_ln", "label": "Local Num", "name": "local_num", "type": "number", "default_value": 7},
+    {"label": "No Key", "name": "nokey", "type": "true_false"}
+  ]}]},
+  {"call": "acf_add_local_field_group", "args": [{"key": "group_local_group", "title": "Duplicate"}]},
+  {"call": "acf_get_local_field_group", "args": ["group_local_group"]},
+  {"call": "acf_is_local_field_group", "args": ["group_local_group"]},
+  {"call": "acf_get_local_fields", "args": ["group_local_group"]},
+  {"call": "acf_get_field_group", "args": ["group_local_group"]},
+  {"call": "acf_get_fields", "args": ["group_local_group"]},
+  {"call": "acf_get_field", "args": ["field_lt"]},
+  {"call": "acf_get_field", "args": ["local_num"]},
+  {"call": "acf_is_field_key", "args": ["field_nokey"]},
+  {"call": "acf_get_field_groups", "args": [{"post_type": "page"}]},
+  {"call": "acf_count_local_field_groups", "args": []},
+  {"call": "update_field", "args": ["local_text", "Hello", 2]},
+  {"call": "get_field", "args": ["local_text", 2]},
+  {"call": "get_field", "args": ["field_ln", 2]},
+  {"call": "acf_slugify", "args": ["Héllo Wörld/Foo_bar-baz!", "_"]},
+  {"call": "acf_remove_local_field_group", "args": ["group_local_group"], "record": false},
+  {"call": "acf_is_local_field_group", "args": ["group_local_group"]}
+]}

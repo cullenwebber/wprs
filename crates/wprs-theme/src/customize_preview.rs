@@ -146,9 +146,10 @@ pub fn custom_css_tag<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeErro
             }
             _ => {
                 let p = ctx.table_prefix();
+                let slug = String::from_utf8_lossy(&wprs_db::esc_sql(theme.stylesheet.as_bytes()))
+                    .into_owned();
                 ctx.query_column(&format!(
-                    "SELECT post_content FROM {p}posts WHERE post_type = 'custom_css' AND post_name = '{}' ORDER BY ID DESC LIMIT 1",
-                    theme.stylesheet
+                    "SELECT post_content FROM {p}posts WHERE post_type = 'custom_css' AND post_name = '{slug}' ORDER BY ID DESC LIMIT 1"
                 ))?
                 .first()
                 .map(|b| String::from_utf8_lossy(b).into_owned())
@@ -159,8 +160,25 @@ pub fn custom_css_tag<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeErro
     if css.is_empty() && !previewing {
         return Ok(Vec::new());
     }
-    let stripped = css.replace("</style>", "");
-    Ok(format!("\t\t<style id=\"wp-custom-css\">\n{stripped}\t\t</style>\n\t\t").into_bytes())
+    // Neutralize any case-insensitive `</style` RAWTEXT breakout sequence using CSS escape
+    // (`\3c\2fstyle`) matching WP's HTML Tag Processor / custom CSS handling.
+    let mut safe_css = String::with_capacity(css.len());
+    let bytes = css.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes
+            .get(i..i + 7)
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"</style"))
+        {
+            safe_css.push_str("\\3c\\2fstyle");
+            i += 7;
+        } else {
+            let ch = css[i..].chars().next().unwrap_or('\0');
+            safe_css.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    Ok(format!("\t\t<style id=\"wp-custom-css\">\n{safe_css}\t\t</style>\n\t\t").into_bytes())
 }
 
 /// `customize-preview` stylesheet link tag when enqueued by `customize_preview_init()`.
@@ -168,7 +186,7 @@ pub fn preview_style_tag<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeE
     if !is_active(ctx) {
         return Ok(Vec::new());
     }
-    let href = crate::page::site_url(ctx, "wp-includes/css/customize-preview.min.css?ver=7.1.4")?;
+    let href = crate::page::site_url(ctx, "wp-includes/css/customize-preview.min.css?ver=7.2")?;
     let href = String::from_utf8_lossy(&href);
     Ok(
         format!("<link rel='stylesheet' id='customize-preview-css' href='{href}' media='all' />\n")
@@ -181,8 +199,8 @@ pub fn preview_footer_scripts<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, T
     if !is_active(ctx) {
         return Ok(Vec::new());
     }
-    let base_src = crate::page::site_url(ctx, "wp-includes/js/customize-base.min.js?ver=7.1.4")?;
-    let prev_src = crate::page::site_url(ctx, "wp-includes/js/customize-preview.min.js?ver=7.1.4")?;
+    let base_src = crate::page::site_url(ctx, "wp-includes/js/customize-base.min.js?ver=7.2")?;
+    let prev_src = crate::page::site_url(ctx, "wp-includes/js/customize-preview.min.js?ver=7.2")?;
     let base_src = String::from_utf8_lossy(&base_src);
     let prev_src = String::from_utf8_lossy(&prev_src);
     Ok(format!(
@@ -336,11 +354,18 @@ pub fn preview_settings_script<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, 
     );
     if can_customize {
         for (id, val) in settings_values {
-            let id_js = serde_json::to_string(&id).unwrap_or_else(|_| "\"\"".to_string());
+            let id_js = serde_json::to_string(&id)
+                .unwrap_or_else(|_| "\"\"".to_string())
+                .replace('<', "\\u003C")
+                .replace('>', "\\u003E")
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
             let val_js = serde_json::to_string(&val)
                 .unwrap_or_else(|_| "null".to_string())
                 .replace('<', "\\u003C")
-                .replace('>', "\\u003E");
+                .replace('>', "\\u003E")
+                .replace('\u{2028}', "\\u2028")
+                .replace('\u{2029}', "\\u2029");
             out.push_str(&format!("\t\t\t\tv[{id_js}] = {val_js};\n"));
         }
     }

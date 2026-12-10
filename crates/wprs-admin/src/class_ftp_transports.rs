@@ -236,6 +236,8 @@ impl FtpPure {
             );
             return false;
         };
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
         self.control = Some(BufReader::new(stream));
         self.state.connected = true;
         true
@@ -288,6 +290,11 @@ impl FtpPure {
             self.state.push_error(action, "Connect first", None);
             return false;
         }
+        // Prevent FTP command injection via CR/LF/NUL in credentials or paths.
+        if cmd.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+            self.state.push_error(action, "Invalid FTP command", None);
+            return false;
+        }
         if self.state.local_echo {
             self.state.output.push_str(&format!("PUT > {cmd}{CRLF}"));
         }
@@ -338,15 +345,28 @@ impl FtpPure {
             self.data_close();
             return false;
         }
-        let Some((host, port)) = parse_pasv_addr(&self.state.message) else {
+        let Some((_advertised_host, port)) = parse_pasv_addr(&self.state.message) else {
             self.data_close();
             return false;
         };
-        self.state.datahost = host.clone();
+        // Always pin PASV data sockets to the control connection's peer IP
+        // (ignoring the server-advertised IPv4 address to prevent PASV SSRF/bounce).
+        let Some(peer_ip) = self
+            .control
+            .as_ref()
+            .and_then(|r| r.get_ref().peer_addr().ok())
+            .map(|a| a.ip())
+        else {
+            self.data_close();
+            return false;
+        };
+        let dur = Duration::from_secs(self.state.timeout.max(1) as u64);
+        let sa = SocketAddr::new(peer_ip, port);
+        self.state.datahost = peer_ip.to_string();
         self.state.dataport = port;
         self.state
-            .send_msg(&format!("Connecting to {host}:{port}"), true);
-        let Ok(stream) = TcpStream::connect(format!("{host}:{port}")) else {
+            .send_msg(&format!("Connecting to {peer_ip}:{port}"), true);
+        let Ok(stream) = TcpStream::connect_timeout(&sa, dur) else {
             self.state.push_error(
                 "_data_prepare",
                 "fsockopen fails",
@@ -355,6 +375,8 @@ impl FtpPure {
             self.data_close();
             return false;
         };
+        let _ = stream.set_read_timeout(Some(dur));
+        let _ = stream.set_write_timeout(Some(dur));
         self.data = Some(stream);
         true
     }
@@ -563,6 +585,11 @@ impl FtpSockets {
             self.state.push_error(action, "Connect first", None);
             return false;
         }
+        // Prevent FTP command injection via CR/LF/NUL in credentials or paths.
+        if cmd.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+            self.state.push_error(action, "Invalid FTP command", None);
+            return false;
+        }
         if self.state.local_echo {
             self.state.output.push_str(&format!("PUT > {cmd}{CRLF}"));
         }
@@ -606,15 +633,28 @@ impl FtpSockets {
                 self.data_close();
                 return false;
             }
-            let Some((host, port)) = parse_pasv_addr(&self.state.message) else {
+            let Some((_advertised_host, port)) = parse_pasv_addr(&self.state.message) else {
                 self.data_close();
                 return false;
             };
-            self.state.datahost = host.clone();
+            // Always pin PASV data sockets to the control connection's peer IP
+            // (ignoring the server-advertised IPv4 address to prevent PASV SSRF/bounce).
+            let Some(peer_ip) = self
+                .control
+                .as_ref()
+                .and_then(|s| s.peer_addr().ok())
+                .map(|a| a.ip())
+            else {
+                self.data_close();
+                return false;
+            };
+            let dur = Duration::from_secs(self.state.timeout.max(1) as u64);
+            let sa = SocketAddr::new(peer_ip, port);
+            self.state.datahost = peer_ip.to_string();
             self.state.dataport = port;
             self.state
-                .send_msg(&format!("Connecting to {host}:{port}"), true);
-            let Ok(stream) = TcpStream::connect(format!("{host}:{port}")) else {
+                .send_msg(&format!("Connecting to {peer_ip}:{port}"), true);
+            let Ok(stream) = TcpStream::connect_timeout(&sa, dur) else {
                 self.state.push_error(
                     "_data_prepare",
                     "socket_connect",
@@ -623,6 +663,8 @@ impl FtpSockets {
                 self.data_close();
                 return false;
             };
+            let _ = stream.set_read_timeout(Some(dur));
+            let _ = stream.set_write_timeout(Some(dur));
             self.data_stream = Some(stream);
         } else {
             let local_ip = self
@@ -766,3 +808,141 @@ impl FtpSockets {
 
 /// `class ftp` alias (extends `ftp_sockets` when sockets are available, matching PHP).
 pub type Ftp = FtpSockets;
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn spawn_mock_ftp(
+        data_port: u16,
+    ) -> (u16, Arc<Mutex<Vec<String>>>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock ftp");
+        let port = listener.local_addr().expect("local addr").port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen);
+
+        let handle = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut writer = stream;
+                let _ = writer.write_all(b"220 mock ftp\r\n");
+                let hi = data_port >> 8;
+                let lo = data_port & 0xff;
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
+                            seen_bg.lock().unwrap().push(trimmed.clone());
+                            if trimmed.starts_with("TYPE ") {
+                                let _ = writer.write_all(b"200 Type set\r\n");
+                            } else if trimmed == "PASV" {
+                                // Advertise a DIFFERENT IP (10.255.255.1) to test peer-IP pinning.
+                                let resp = format!(
+                                    "227 Entering Passive Mode (10,255,255,1,{hi},{lo})\r\n"
+                                );
+                                let _ = writer.write_all(resp.as_bytes());
+                            } else {
+                                let _ = writer.write_all(b"200 OK\r\n");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        (port, seen, handle)
+    }
+
+    #[test]
+    fn ftp_pure_rejects_crlf_nul_and_pins_pasv_peer_ip() {
+        let data_listener = TcpListener::bind("127.0.0.1:0").expect("bind data");
+        let data_port = data_listener.local_addr().expect("data addr").port();
+        let data_handle = std::thread::spawn(move || data_listener.accept().is_ok());
+
+        let (ctrl_port, seen, ctrl_handle) = spawn_mock_ftp(data_port);
+        let mut ftp = FtpPure::new(false, false, 0);
+        ftp.state.timeout = 2;
+        assert!(ftp.connect_transport("127.0.0.1", ctrl_port));
+        assert!(ftp.readmsg("connect"));
+        ftp.state.ready = true;
+
+        assert!(!ftp.exec("CWD /ok\r\nDELE /victim", "chdir"));
+        assert!(!ftp.exec("CWD /ok\nDELE /victim", "chdir"));
+        assert!(!ftp.exec("CWD /ok\0evil", "chdir"));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "injected commands must never be transmitted"
+        );
+
+        assert!(
+            ftp.data_prepare(BINARY),
+            "PASV must connect to pinned control peer IP 127.0.0.1 instead of advertised 10.255.255.1"
+        );
+        assert_eq!(ftp.state.datahost, "127.0.0.1");
+        assert!(ftp.data.as_ref().unwrap().read_timeout().unwrap().is_some());
+        assert!(
+            ftp.data
+                .as_ref()
+                .unwrap()
+                .write_timeout()
+                .unwrap()
+                .is_some()
+        );
+        ftp.data_close();
+        ftp.quit_transport(true);
+        assert!(data_handle.join().unwrap());
+        let _ = ctrl_handle.join();
+    }
+
+    #[test]
+    fn ftp_sockets_rejects_crlf_nul_and_pins_pasv_peer_ip() {
+        let data_listener = TcpListener::bind("127.0.0.1:0").expect("bind data");
+        let data_port = data_listener.local_addr().expect("data addr").port();
+        let data_handle = std::thread::spawn(move || data_listener.accept().is_ok());
+
+        let (ctrl_port, seen, ctrl_handle) = spawn_mock_ftp(data_port);
+        let mut ftp = FtpSockets::new(false, false, 0);
+        ftp.state.timeout = 2;
+        ftp.state.passive = true;
+        assert!(ftp.connect_transport("127.0.0.1", ctrl_port));
+        assert!(ftp.readmsg("connect"));
+        ftp.state.ready = true;
+
+        assert!(!ftp.exec("CWD /ok\r\nDELE /victim", "chdir"));
+        assert!(!ftp.exec("CWD /ok\nDELE /victim", "chdir"));
+        assert!(!ftp.exec("CWD /ok\0evil", "chdir"));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "injected commands must never be transmitted"
+        );
+
+        assert!(
+            ftp.data_prepare(BINARY),
+            "PASV must connect to pinned control peer IP 127.0.0.1 instead of advertised 10.255.255.1"
+        );
+        assert_eq!(ftp.state.datahost, "127.0.0.1");
+        assert!(
+            ftp.data_stream
+                .as_ref()
+                .unwrap()
+                .read_timeout()
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            ftp.data_stream
+                .as_ref()
+                .unwrap()
+                .write_timeout()
+                .unwrap()
+                .is_some()
+        );
+        ftp.data_close();
+        ftp.quit_transport();
+        assert!(data_handle.join().unwrap());
+        let _ = ctrl_handle.join();
+    }
+}

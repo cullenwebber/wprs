@@ -404,6 +404,35 @@ fn is_active(cli: &mut Cli, args: &[String], _assoc: &Assoc) -> Result<(), Halt>
 /// Theme_Command::activate. The compiled-in themes have no parent and no
 /// WP_Theme::errors().
 fn activate(cli: &mut Cli, args: &[String], _assoc: &Assoc) -> Result<(), Halt> {
+    if let Some(dropin) = wprs_runtime::dropin::discovered_themes()
+        .into_iter()
+        .find(|t| t.slug == args[0])
+    {
+        let name = if dropin.manifest.name.is_empty() {
+            dropin.slug.clone()
+        } else {
+            dropin.manifest.name.clone()
+        };
+        if is_active_theme(cli, &dropin.slug)? {
+            cli.warning(&format!("The '{name}' theme is already active."));
+            return Ok(());
+        }
+        for (opt_key, opt_val) in [
+            ("stylesheet", dropin.slug.as_str()),
+            ("template", dropin.slug.as_str()),
+            ("current_theme", name.as_str()),
+        ] {
+            wprs_options::update(
+                &mut cli.ctx,
+                opt_key,
+                Value::String(opt_val.as_bytes().to_vec()),
+                &Value::Null,
+            )
+            .map_err(|e| cli.error(&e.to_string()))?;
+        }
+        cli.success(&format!("Switched to '{name}' theme."));
+        return Ok(());
+    }
     let theme = fetch_check(cli, &args[0])?;
     let name = wprs_runtime::admin::themes::file_header(&theme, "Name");
     if is_active_theme(cli, theme.stylesheet)? {

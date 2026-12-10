@@ -752,9 +752,18 @@ fn execute_request<C: HttpContext>(
             resolved.method = "GET".to_string();
             resolved.body = None;
         }
-        for c in &response.cookies {
-            if c.test(&redirect_location) {
-                resolved.cookies.push(c.clone());
+        if !is_same_origin(&url, &redirect_location) {
+            resolved.headers.retain(|(k, _)| {
+                !k.eq_ignore_ascii_case("authorization")
+                    && !k.eq_ignore_ascii_case("proxy-authorization")
+                    && !k.eq_ignore_ascii_case("cookie")
+            });
+            resolved.cookies.clear();
+        } else {
+            for c in &response.cookies {
+                if c.test(&redirect_location) {
+                    resolved.cookies.push(c.clone());
+                }
             }
         }
         let mut final_resp = execute_request(ctx, &redirect_location, resolved)?;
@@ -797,6 +806,35 @@ fn execute_request<C: HttpContext>(
     }
 
     Ok(response)
+}
+
+fn is_same_origin(from_url: &str, to_url: &str) -> bool {
+    let (Some(from), Some(to)) = (
+        validate::parse_url_parts(from_url),
+        validate::parse_url_parts(to_url),
+    ) else {
+        return false;
+    };
+    let (Some(from_scheme), Some(to_scheme)) = (
+        from.scheme.as_deref().map(str::to_ascii_lowercase),
+        to.scheme.as_deref().map(str::to_ascii_lowercase),
+    ) else {
+        return false;
+    };
+    let (Some(from_host), Some(to_host)) = (
+        from.host.as_deref().map(str::to_ascii_lowercase),
+        to.host.as_deref().map(str::to_ascii_lowercase),
+    ) else {
+        return false;
+    };
+    let default_port = |scheme: &str| match scheme {
+        "https" | "ssl" => 443,
+        "http" => 80,
+        _ => 0,
+    };
+    let from_port = from.port.unwrap_or_else(|| default_port(&from_scheme));
+    let to_port = to.port.unwrap_or_else(|| default_port(&to_scheme));
+    from_scheme == to_scheme && from_host == to_host && from_port == to_port
 }
 
 pub fn wp_remote_get<C: HttpContext>(
@@ -1095,5 +1133,325 @@ mod tests {
         assert_eq!(safe_err.code, "http_request_failed");
 
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_ipv6_transition_and_special_ranges() {
+        use std::net::Ipv6Addr;
+
+        for restricted in [
+            "::",
+            "::1",
+            "::127.0.0.1",
+            "::8.8.8.8",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:10.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::169.254.169.254",
+            "64:ff9b:1::1",
+            "2002:7f00:0001::1",
+            "2002:a9fe:a9fe::1",
+            "2002:0a00:0001::1",
+            "2001::4136:e378:8000:63bf:3fff:fdd2",
+            "fec0::1",
+            "2001:db8::1",
+            "100::1",
+            "2001:2::1",
+        ] {
+            let ip: Ipv6Addr = restricted.parse().expect("valid IPv6 literal");
+            assert!(
+                validate::is_restricted_ipv6(ip),
+                "expected {restricted} to be restricted"
+            );
+        }
+
+        let mut ctx = TestCtx::new("http://example.com");
+        for bad_url in [
+            "http://[64:ff9b::127.0.0.1]/",
+            "http://[64:ff9b:1::1]/",
+            "http://[2002:7f00:0001::1]/",
+            "http://[2001::4136:e378:8000:63bf:3fff:fdd2]/",
+            "http://[::ffff:0:127.0.0.1]/",
+            "http://[fec0::1]/",
+            "http://[2001:db8::1]/",
+            "http://[100::1]/",
+            "http://[2001:2::1]/",
+        ] {
+            assert!(
+                wp_http_validate_url(&mut ctx, bad_url).is_none(),
+                "expected {bad_url} to be rejected"
+            );
+        }
+
+        let public_v6: Ipv6Addr = "2606:4700:4700::1111".parse().unwrap();
+        assert!(!validate::is_restricted_ipv6(public_v6));
+    }
+
+    #[test]
+    fn proxy_mode_still_enforces_reject_unsafe_urls() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+
+        let mut ctx = TestCtx::new("http://mysite.test");
+        ctx.cfg = HttpConfig {
+            proxy_host: Some("127.0.0.1".into()),
+            proxy_port: Some(proxy_port),
+            ..Default::default()
+        };
+
+        let args = RequestArgs {
+            reject_unsafe_urls: Some(true),
+            ..Default::default()
+        };
+        let err = transport::send_single_request(
+            &mut ctx,
+            "http://169.254.169.254/latest/meta-data/",
+            &args,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "http_request_failed");
+        drop(listener);
+    }
+
+    #[test]
+    fn gzip_bomb_respects_limit_response_size() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+
+        let mut enc = GzEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&vec![0u8; 256 * 1024]).unwrap();
+        let compressed = enc.finish().unwrap();
+        assert!(compressed.len() < 4096);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                compressed.len()
+            );
+            sock.write_all(head.as_bytes()).unwrap();
+            sock.write_all(&compressed).unwrap();
+        });
+
+        let mut ctx = TestCtx::new(&format!("http://{addr}"));
+        let err = wp_remote_get(
+            &mut ctx,
+            &format!("http://{addr}/bomb"),
+            RequestArgs {
+                limit_response_size: Some(4096),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "http_request_failed");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn huge_content_length_and_chunk_size_do_not_oom() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            for i in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf);
+                if i == 0 {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 999999999999\r\nConnection: close\r\n\r\nhi";
+                    sock.write_all(resp.as_bytes()).unwrap();
+                } else {
+                    let resp = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n7fffffffffffffff\r\nhi";
+                    sock.write_all(resp.as_bytes()).unwrap();
+                }
+            }
+        });
+
+        let mut ctx = TestCtx::new(&format!("http://{addr}"));
+        assert!(
+            wp_remote_get(
+                &mut ctx,
+                &format!("http://{addr}/cl"),
+                RequestArgs::default()
+            )
+            .is_err()
+        );
+        assert!(
+            wp_remote_get(
+                &mut ctx,
+                &format!("http://{addr}/chunked"),
+                RequestArgs::default()
+            )
+            .is_err()
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_crlf_and_nul_injection_in_http_wire_fields() {
+        let mut ctx = TestCtx::new("http://127.0.0.1:1");
+
+        // Header value CRLF
+        let err = transport::send_single_request(
+            &mut ctx,
+            "http://127.0.0.1:1/ok",
+            &RequestArgs {
+                headers: vec![("X-Test".into(), "val\r\nEvil: 1".into())],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "http_request_failed");
+
+        // Header name CRLF / colon
+        assert!(
+            transport::send_single_request(
+                &mut ctx,
+                "http://127.0.0.1:1/ok",
+                &RequestArgs {
+                    headers: vec![("X-Bad\r\nName".into(), "ok".into())],
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+
+        // Method CRLF
+        assert!(
+            transport::send_single_request(
+                &mut ctx,
+                "http://127.0.0.1:1/ok",
+                &RequestArgs {
+                    method: "GET /evil HTTP/1.1\r\nX:".into(),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+
+        // Path CRLF
+        assert!(
+            transport::send_single_request(
+                &mut ctx,
+                "http://127.0.0.1:1/ok\r\nInjected: 1",
+                &RequestArgs::default(),
+            )
+            .is_err()
+        );
+
+        // Cookie CRLF / NUL
+        assert!(
+            transport::send_single_request(
+                &mut ctx,
+                "http://127.0.0.1:1/ok",
+                &RequestArgs {
+                    cookies: vec![WpHttpCookie {
+                        name: "sid".into(),
+                        value: "abc\r\nX-Evil: 1".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            transport::send_single_request(
+                &mut ctx,
+                "http://127.0.0.1:1/ok",
+                &RequestArgs {
+                    cookies: vec![WpHttpCookie {
+                        name: "bad\0name".into(),
+                        value: "v".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cross_origin_redirect_strips_auth_and_cookies() {
+        assert!(!is_same_origin(
+            "https://example.com/a",
+            "http://example.com/b"
+        ));
+        assert!(!is_same_origin("http://a.example/a", "http://b.example/b"));
+        assert!(!is_same_origin(
+            "http://127.0.0.1:8001/a",
+            "http://127.0.0.1:8002/b"
+        ));
+        assert!(is_same_origin(
+            "http://example.com:80/a",
+            "http://example.com/b"
+        ));
+
+        let dest_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dest_addr = dest_listener.local_addr().unwrap();
+        let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+
+        let origin_handle = thread::spawn(move || {
+            let (mut sock, _) = origin_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{dest_addr}/target\r\nSet-Cookie: hop=secret; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let dest_handle = thread::spawn(move || {
+            let (mut sock, _) = dest_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                req.len(),
+                req
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let mut ctx = TestCtx::new(&format!("http://{origin_addr}"));
+        let res = wp_remote_get(
+            &mut ctx,
+            &format!("http://{origin_addr}/start"),
+            RequestArgs {
+                headers: vec![
+                    ("Authorization".into(), "Bearer super-secret".into()),
+                    ("Proxy-Authorization".into(), "Basic c2VjcmV0".into()),
+                    ("Cookie".into(), "raw_sess=secret".into()),
+                    ("X-Keep".into(), "yes".into()),
+                ],
+                cookies: vec![WpHttpCookie {
+                    name: "jar_sess".into(),
+                    value: "secret2".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        origin_handle.join().unwrap();
+        dest_handle.join().unwrap();
+
+        let echoed = String::from_utf8_lossy(wp_remote_retrieve_body(&res)).to_ascii_lowercase();
+        assert!(!echoed.contains("authorization:"));
+        assert!(!echoed.contains("proxy-authorization:"));
+        assert!(!echoed.contains("cookie:"));
+        assert!(!echoed.contains("super-secret"));
+        assert!(!echoed.contains("raw_sess"));
+        assert!(!echoed.contains("jar_sess"));
+        assert!(echoed.contains("x-keep: yes"));
     }
 }

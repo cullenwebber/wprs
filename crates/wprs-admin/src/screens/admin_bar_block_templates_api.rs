@@ -27,7 +27,15 @@ pub struct AdminBarNode {
     pub parent: String,
     pub href: String,
     pub group: bool,
+    /// Optional namespaced SVG icon name (e.g. `"core-admin/home"`), added in WP 7.2.
+    pub icon: Option<String>,
     pub meta: BTreeMap<String, String>,
+}
+
+/// `_wp_admin_bar_icon( $icon_name )` (`@since 7.2.0`).
+#[allow(dead_code)]
+pub fn _wp_admin_bar_icon(icon_name: &str) -> String {
+    wprs_admin::icons::wp_admin_bar_icon(icon_name)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -152,7 +160,10 @@ pub fn wp_admin_bar_wp_menu(ab_ctx: &AdminBarContext, bar: &mut AdminBar) {
 
     bar.add_node(AdminBarNode {
         id: "wp-logo".to_string(),
-        title: "<span class=\"ab-icon\" aria-hidden=\"true\"></span><span class=\"screen-reader-text\">About WPRS</span>".to_string(),
+        title: format!(
+            "{}<span class=\"screen-reader-text\">About WPRS</span>",
+            _wp_admin_bar_icon("core-admin/wordpress")
+        ),
         href: about_url.clone(),
         meta,
         ..Default::default()
@@ -213,6 +224,7 @@ pub fn wp_admin_bar_sidebar_toggle(ab_ctx: &AdminBarContext, bar: &mut AdminBar)
             id: "menu-toggle".to_string(),
             title: "<span class=\"ab-icon\" aria-hidden=\"true\"></span><span class=\"screen-reader-text\">Menu</span>".to_string(),
             href: "#".to_string(),
+            icon: Some("core-admin/menu".to_string()),
             ..Default::default()
         });
     }
@@ -298,7 +310,8 @@ pub fn wp_admin_bar_site_menu<C: HookContext>(
     } else {
         ab_ctx.site_name.clone()
     };
-    let href = if ab_ctx.is_admin || !ab_ctx.can("read") {
+    let links_to_home = ab_ctx.is_admin || !ab_ctx.can("read");
+    let href = if links_to_home {
         ab_ctx.home_url.clone()
     } else {
         ab_ctx.admin_url.clone()
@@ -307,6 +320,14 @@ pub fn wp_admin_bar_site_menu<C: HookContext>(
         id: "site-name".to_string(),
         title,
         href,
+        icon: Some(
+            if links_to_home {
+                "core-admin/home"
+            } else {
+                "core-admin/dashboard"
+            }
+            .to_string(),
+        ),
         ..Default::default()
     });
     if ab_ctx.is_admin {
@@ -350,6 +371,7 @@ pub fn wp_admin_bar_edit_site_menu(ab_ctx: &AdminBarContext, bar: &mut AdminBar)
             "{}site-editor.php?postType=wp_template&postId={}&canvas=edit",
             ab_ctx.admin_url, ab_ctx.current_template_id
         ),
+        icon: Some("core-admin/brush".to_string()),
         ..Default::default()
     });
 }
@@ -370,6 +392,7 @@ pub fn wp_admin_bar_customize_menu(
         id: "customize".to_string(),
         title: "Customize".to_string(),
         href: format!("{}customize.php", ab_ctx.admin_url),
+        icon: Some("core-admin/brush".to_string()),
         ..Default::default()
     });
 }
@@ -383,6 +406,7 @@ pub fn wp_admin_bar_my_sites_menu(ab_ctx: &AdminBarContext, bar: &mut AdminBar) 
         id: "my-sites".to_string(),
         title: "My Sites".to_string(),
         href: format!("{}my-sites.php", ab_ctx.admin_url),
+        icon: Some("core-admin/sites".to_string()),
         ..Default::default()
     });
 }
@@ -414,6 +438,7 @@ pub fn wp_admin_bar_edit_menu(
             id: "edit".to_string(),
             title: "Edit Post".to_string(),
             href: format!("{}post.php?post={pid}&action=edit", ab_ctx.admin_url),
+            icon: Some("core-admin/pencil".to_string()),
             ..Default::default()
         });
     }
@@ -457,8 +482,12 @@ pub fn wp_admin_bar_new_content_menu(ab_ctx: &AdminBarContext, bar: &mut AdminBa
     let first_link = actions[0].0;
     bar.add_node(AdminBarNode {
         id: "new-content".to_string(),
-        title: "<span class=\"ab-icon\" aria-hidden=\"true\"></span><span class=\"ab-label\">New</span>".to_string(),
+        title: format!(
+            "{}<span class=\"ab-label\">New</span>",
+            _wp_admin_bar_icon("core-admin/plus")
+        ),
         href: format!("{}{}", ab_ctx.admin_url, first_link),
+        icon: Some("core-admin/plus".to_string()),
         ..Default::default()
     });
     for (link, title, id) in actions {
@@ -484,12 +513,14 @@ pub fn wp_admin_bar_comments_menu(ab_ctx: &AdminBarContext, bar: &mut AdminBar) 
         format!("{count} Comments in moderation")
     };
     let title = format!(
-        "<span class=\"ab-icon\" aria-hidden=\"true\"></span><span class=\"ab-label awaiting-mod pending-count count-{count}\" aria-hidden=\"true\">{count}</span><span class=\"screen-reader-text comments-in-moderation-text\">{label}</span>"
+        "{}<span class=\"ab-label awaiting-mod pending-count count-{count}\" aria-hidden=\"true\">{count}</span><span class=\"screen-reader-text comments-in-moderation-text\">{label}</span>",
+        _wp_admin_bar_icon("core-admin/comment")
     );
     bar.add_node(AdminBarNode {
         id: "comments".to_string(),
         title,
         href: format!("{}edit-comments.php", ab_ctx.admin_url),
+        icon: Some("core-admin/comment".to_string()),
         ..Default::default()
     });
 }
@@ -540,8 +571,13 @@ pub fn wp_admin_bar_updates_menu(ab_ctx: &AdminBarContext, bar: &mut AdminBar) {
     }
     bar.add_node(AdminBarNode {
         id: "updates".to_string(),
-        title: format!("{}", ab_ctx.update_count),
+        title: format!(
+            "{}<span class=\"ab-label\" aria-hidden=\"true\">{}</span>",
+            _wp_admin_bar_icon("core-admin/update"),
+            ab_ctx.update_count
+        ),
         href: format!("{}update-core.php", ab_ctx.admin_url),
+        icon: Some("core-admin/update".to_string()),
         ..Default::default()
     });
 }

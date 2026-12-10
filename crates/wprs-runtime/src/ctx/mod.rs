@@ -15,4 +15,5 @@ mod model;
 mod options;
 mod post_api;
 mod query;
+pub(crate) mod sdk;
 mod theme;

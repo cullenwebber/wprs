@@ -185,11 +185,41 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
         let headers = page::response_headers(ctx, &admin)?;
         return login::redirect(ctx, headers, location, 302);
     }
+    // wp_initialize_theme_preview_hooks() (wp-includes/theme-previews.php):
+    // when ?wp_theme_preview=<slug> is present and the user can switch themes,
+    // preview the requested bundled block theme for this request.
+    let previewing_theme = if let Some(preview_raw) = request.string("wp_theme_preview")
+        && !preview_raw.is_empty()
+        && admin.can(ctx, "switch_themes")?
+        && let Ok(preview_slug) = std::str::from_utf8(preview_raw)
+        && let Some(preview_theme) = wprs_theme::bundled::by_stylesheet(preview_slug)
+    {
+        ctx.theme_state().dropin_stylesheet = None;
+        ctx.theme_state().global_data = None;
+        let slug_bytes = preview_theme.stylesheet.as_bytes().to_vec();
+        for hook in ["pre_option_stylesheet", "pre_option_template"] {
+            let bytes = slug_bytes.clone();
+            ctx.hooks().add(
+                hook,
+                "wp_get_theme_preview_path",
+                10,
+                wprs_hooks::Callback {
+                    function: Arc::new(move |_ctx: &mut Ctx, _args: &[Value]| {
+                        Value::String(bytes.clone())
+                    }),
+                    accepted_args: 1,
+                },
+            );
+        }
+        true
+    } else {
+        false
+    };
     admin.title = "Editor".into();
     admin.parent_file = "themes.php".into();
     admin.screen.set_block_editor(true);
     admin.admin_body_class.push_str(" is-fullscreen-mode");
-    let content = prepare(ctx, &mut admin, &request)?;
+    let content = prepare(ctx, &mut admin, &request, previewing_theme)?;
     let content = match content {
         Ok(content) => content,
         Err(message) => return super::screens::die(ctx, &admin, &message, None, 500),
@@ -212,6 +242,7 @@ fn prepare(
     ctx: &mut Ctx,
     admin: &mut Admin,
     request: &Request,
+    previewing_theme: bool,
 ) -> Result<std::result::Result<String, String>> {
     for hook in ["default_template_types", "default_wp_template_part_areas"] {
         require_unhooked(ctx, hook)?;
@@ -256,6 +287,8 @@ fn prepare(
         .with(SharedGroup::UserMeta);
     let can_cache_init = post.is_none()
         && !classic
+        && !previewing_theme
+        && bundled.is_some()
         && ctx.cache.shared_active()
         && !ctx.connection.is_dirty_session()
         && admin.styles.text_direction == "ltr"

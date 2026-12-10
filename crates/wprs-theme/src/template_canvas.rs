@@ -956,7 +956,7 @@ pub fn emoji_detection_script<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, T
         Value::String(b".svg".to_vec()),
         &[],
     ))?;
-    let concat_default = site_url(ctx, "wp-includes/js/wp-emoji-release.min.js?ver=7.1.4")?;
+    let concat_default = site_url(ctx, "wp-includes/js/wp-emoji-release.min.js?ver=7.2")?;
     let concat = string(apply_filters(
         ctx,
         "script_loader_src",
@@ -1038,8 +1038,8 @@ pub fn admin_font_faces<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeEr
 
     let resolved = crate::global_styles::merged_resolved(ctx)?;
     let mut out = font_faces_cached(ctx, &resolved)?;
-    // A classic theme (no theme.json) has no style variations.
-    if crate::classic::loaded(ctx).is_some() {
+    // A classic or drop-in theme (no bundled theme.json) has no style variations.
+    if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
         return Ok(out);
     }
     let theme = crate::bundled::active(ctx)?;
@@ -1686,10 +1686,7 @@ fn resource_route(main: &WpQuery, queried: &Option<QueriedObject>) -> Result<Str
 /// template-canvas.php for the resolved block template.
 pub fn render<C: ThemeContext>(ctx: &mut C, main: &WpQuery) -> Result<Vec<u8>, ThemeError> {
     for hook in [
-        "wp_head",
-        "wp_footer",
         "wp_body_open",
-        "wp_enqueue_scripts",
         "wp_print_styles",
         "wp_print_footer_scripts",
         "styles_inline_size_limit",
@@ -1721,7 +1718,7 @@ pub fn render<C: ThemeContext>(ctx: &mut C, main: &WpQuery) -> Result<Vec<u8>, T
                 (
                     "wp-mediaelement",
                     "wp-mediaelement.min.css",
-                    "7.1.4",
+                    "7.2",
                     vec!["mediaelement".to_string()],
                 ),
             ] {
@@ -1807,7 +1804,7 @@ pub fn render<C: ThemeContext>(ctx: &mut C, main: &WpQuery) -> Result<Vec<u8>, T
                     .concat(),
                 ),
                 file: None,
-                ver: "7.1.4".into(),
+                ver: "7.2".into(),
                 deps,
                 after,
                 inlined_src: None,
@@ -2012,6 +2009,169 @@ pub fn render<C: ThemeContext>(ctx: &mut C, main: &WpQuery) -> Result<Vec<u8>, T
         b"</body>\n</html>\n",
     ]
     .concat())
+}
+
+/// Render the active bundled block theme's header and footer template parts
+/// together with all CSS (`<style>` / `<link>` tags + `@font-face` rules)
+/// needed to display them with full WordPress block-theme fidelity.
+///
+/// Returns `Ok(Some((head_styles_html, header_html, footer_html)))` when a
+/// bundled block theme is active, or `Ok(None)` otherwise.
+pub fn render_header_footer_with_styles<C: ThemeContext>(
+    ctx: &mut C,
+) -> Result<Option<(String, String, String)>, ThemeError> {
+    let (_, bundled) = crate::bundled::current(ctx)?;
+    let Some(theme) = bundled else {
+        return Ok(None);
+    };
+    let header_src = br#"<!-- wp:template-part {"slug":"header","tagName":"header"} /-->"#;
+    let footer_src = br#"<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->"#;
+    let header = wprs_blocks::render::do_blocks(ctx, header_src)
+        .ok()
+        .map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let footer = wprs_blocks::render::do_blocks(ctx, footer_src)
+        .ok()
+        .map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    if header.trim().is_empty() && footer.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let site = site_url(ctx, "")?;
+    let resolved = crate::global_styles::merged_resolved(ctx)?;
+    let rtl = wprs_feeds::i18n::is_rtl(ctx)?;
+    let mut styles = Styles::default();
+    let mut cached_theme_uri: Option<String> = None;
+
+    for handle in ctx.render_state().enqueued_styles.clone() {
+        let Some(mut style) = crate::styles::block_style_for(&handle, &site, rtl) else {
+            continue;
+        };
+        for (block, css) in theme.block_styles {
+            if handle.strip_prefix("wp-block-") == block.strip_prefix("core/") {
+                style.after.push((*css).into());
+            }
+        }
+        styles.register(style);
+        styles.enqueue(&handle);
+        for (block, sheet) in theme.block_stylesheets {
+            let rendered = ctx
+                .render_state()
+                .rendered_blocks
+                .iter()
+                .any(|name| name == block);
+            if rendered && handle.strip_prefix("wp-block-") == block.strip_prefix("core/") {
+                let theme_uri = match &cached_theme_uri {
+                    Some(uri) => uri.as_str(),
+                    None => {
+                        let uri = crate::patterns::template_directory_uri(ctx)?;
+                        cached_theme_uri.insert(uri).as_str()
+                    }
+                };
+                styles.register(Style {
+                    handle: sheet.handle.into(),
+                    src: Some(format!("{theme_uri}/{}", sheet.path).into_bytes()),
+                    file: Some(sheet.css),
+                    ver: sheet.ver.into(),
+                    deps: Vec::new(),
+                    after: Vec::new(),
+                    inlined_src: None,
+                    media: None,
+                });
+                styles.enqueue(sheet.handle);
+            }
+        }
+    }
+    let block_handles: Vec<String> = styles.queue.clone();
+
+    let variations = ctx.theme_state().variation_styles.clone();
+    if !variations.is_empty() {
+        let mut style = Styles::inline_only("block-style-variation-styles");
+        style.deps = vec!["wp-block-library".into(), "global-styles".into()];
+        style.after = variations;
+        styles.register(style);
+        styles.enqueue("block-style-variation-styles");
+    }
+    let custom_css = crate::custom_css::styles(ctx);
+    if !custom_css.is_empty() {
+        let mut style = Styles::inline_only(crate::custom_css::HANDLE);
+        style.deps = vec!["wp-block-library".into(), "global-styles".into()];
+        style.after = custom_css;
+        styles.register(style);
+        styles.enqueue(crate::custom_css::HANDLE);
+    }
+    styles.register(Style {
+        handle: "wp-block-library".into(),
+        src: Some(b"/wp-includes/css/dist/block-library/common.min.css".to_vec()),
+        file: Some(crate::assets::BLOCK_LIBRARY_COMMON),
+        ver: "7.1.4".into(),
+        deps: Vec::new(),
+        after: Vec::new(),
+        inlined_src: None,
+        media: None,
+    });
+    styles.enqueue("wp-block-library");
+
+    styles_for_blocks_cache(ctx, &resolved)?;
+    let mut global = Styles::inline_only("global-styles");
+    let base = resolved.global_base()?;
+    if !base.is_empty() {
+        global.after.push(base.to_owned());
+    }
+    for entry in resolved.block_node_styles()? {
+        if let Some(handle) = &entry.core_handle
+            && !block_handles.contains(handle)
+        {
+            continue;
+        }
+        if !entry.css.is_empty() {
+            global.after.push(entry.css.clone());
+        }
+    }
+    if !global.after.is_empty() {
+        styles.register(global);
+        styles.enqueue("global-styles");
+    }
+    let supports = ctx.theme_state().layout_styles.css();
+    if !supports.is_empty() {
+        let mut style = Styles::inline_only("core-block-supports");
+        style.after.push(supports);
+        styles.register(style);
+        styles.enqueue("core-block-supports");
+    }
+    if let Some(style) = &theme.style {
+        let theme_uri = match &cached_theme_uri {
+            Some(uri) => uri.as_str(),
+            None => {
+                let uri = crate::patterns::template_directory_uri(ctx)?;
+                cached_theme_uri.insert(uri).as_str()
+            }
+        };
+        styles.register(Style {
+            handle: style.handle.into(),
+            src: Some(format!("{theme_uri}/{}", style.path).into_bytes()),
+            file: Some(style.css),
+            ver: style.ver.into(),
+            deps: Vec::new(),
+            after: Vec::new(),
+            inlined_src: None,
+            media: None,
+        });
+        styles.enqueue(style.handle);
+    }
+    styles.maybe_inline(40000);
+
+    let mut head = Vec::new();
+    let queue = styles.queue.clone();
+    head.extend(print_styles(ctx, &mut styles, &queue)?);
+    head.extend(crate::block_settings::printed(ctx));
+    head.extend(font_faces_cached(ctx, &resolved)?);
+    Ok(Some((
+        String::from_utf8_lossy(&head).into_owned(),
+        header,
+        footer,
+    )))
 }
 
 /// `get_oembed_endpoint_url( $permalink = '', $format = 'json' )`.
@@ -2427,6 +2587,34 @@ pub(crate) fn styles_for_blocks_cache<C: ThemeContext>(
             return unsupported("global styles cache keys of non-canonical numbers");
         }
     };
+    let can_fast_verify = !ctx.option_flags().installing
+        && !ctx
+            .hooks()
+            .observes_filter("pre_transient_wp_styles_for_blocks")
+        && !ctx
+            .hooks()
+            .observes_filter("transient_wp_styles_for_blocks")
+        && !ctx.hooks().observes_filter("pre_option")
+        && !ctx
+            .hooks()
+            .observes_filter("pre_option__transient_wp_styles_for_blocks")
+        && !ctx
+            .hooks()
+            .observes_filter("option__transient_wp_styles_for_blocks");
+    let multisite = ctx.option_flags().multisite;
+    if can_fast_verify {
+        if ctx.styles_for_blocks_verified(hash) {
+            return Ok(());
+        }
+        if !multisite
+            && ctx
+                .cache()
+                .get_options_derived_ref::<String>("wp_styles_for_blocks_verified")
+                .is_some_and(|verified| verified.as_str() == hash)
+        {
+            return Ok(());
+        }
+    }
     let cached = wprs_options::transients::get(ctx, "wp_styles_for_blocks")?;
     if let Value::Array(cached_arr) = &cached
         && matches!(cached_arr.get_bytes(b"hash"), Some(Value::String(h)) if h == hash.as_bytes())
@@ -2438,6 +2626,15 @@ pub(crate) fn styles_for_blocks_cache<C: ThemeContext>(
                         .get_bytes(node_key.as_bytes())
                         .is_some_and(|v| !matches!(v, Value::Null))
                 }) {
+                    if can_fast_verify {
+                        ctx.mark_styles_for_blocks_verified(hash);
+                        if !multisite && ctx.cache().shared_active() {
+                            ctx.cache().set_options_derived(
+                                "wp_styles_for_blocks_verified",
+                                std::sync::Arc::new(hash.to_owned()),
+                            );
+                        }
+                    }
                     return Ok(());
                 }
             }

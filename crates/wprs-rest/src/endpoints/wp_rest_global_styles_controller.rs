@@ -509,21 +509,67 @@ pub(crate) fn user_global_styles_post_id<C: RestContext>(
     ctx: &mut C,
     stylesheet: &str,
 ) -> Result<Option<i64>, RestError> {
-    for hook in [
-        "pre_get_posts",
-        "posts_pre_query",
-        "posts_where",
-        "posts_clauses",
-    ] {
-        require_unhooked(ctx, hook)?;
-    }
-    let p = ctx.table_prefix();
-    let escaped = wprs_db::esc_sql(stylesheet.as_bytes());
-    let stylesheet = String::from_utf8_lossy(&escaped);
-    let rows = ctx.query_column(&format!(
-        "SELECT {p}posts.ID FROM {p}posts LEFT JOIN {p}term_relationships ON ({p}posts.ID = {p}term_relationships.object_id) WHERE 1=1 AND ( {p}term_relationships.term_taxonomy_id IN (SELECT tt.term_taxonomy_id FROM {p}term_taxonomy tt INNER JOIN {p}terms t ON tt.term_id = t.term_id WHERE tt.taxonomy = 'wp_theme' AND t.name = '{stylesheet}') ) AND {p}posts.post_type = 'wp_global_styles' AND (({p}posts.post_status = 'publish')) GROUP BY {p}posts.ID ORDER BY {p}posts.post_date DESC LIMIT 0, 1"
-    ))?;
-    Ok(rows.first().map(|id| Value::String(id.clone()).to_int()))
+    let mut tax_clause = wprs_php::PhpArray::new();
+    tax_clause.insert(
+        Key::from_bytes(b"taxonomy".to_vec()),
+        Value::String(b"wp_theme".to_vec()),
+    );
+    tax_clause.insert(
+        Key::from_bytes(b"field".to_vec()),
+        Value::String(b"name".to_vec()),
+    );
+    tax_clause.insert(
+        Key::from_bytes(b"terms".to_vec()),
+        Value::String(stylesheet.as_bytes().to_vec()),
+    );
+    let mut tax_query = wprs_php::PhpArray::new();
+    tax_query.insert(Key::Int(0), Value::Array(tax_clause));
+
+    let mut statuses = wprs_php::PhpArray::new();
+    statuses.insert(Key::Int(0), Value::String(b"publish".to_vec()));
+
+    let mut args = wprs_php::PhpArray::new();
+    args.insert(Key::from_bytes(b"posts_per_page".to_vec()), Value::Int(1));
+    args.insert(
+        Key::from_bytes(b"orderby".to_vec()),
+        Value::String(b"date".to_vec()),
+    );
+    args.insert(
+        Key::from_bytes(b"order".to_vec()),
+        Value::String(b"desc".to_vec()),
+    );
+    args.insert(
+        Key::from_bytes(b"post_type".to_vec()),
+        Value::String(b"wp_global_styles".to_vec()),
+    );
+    args.insert(
+        Key::from_bytes(b"post_status".to_vec()),
+        Value::Array(statuses),
+    );
+    args.insert(
+        Key::from_bytes(b"ignore_sticky_posts".to_vec()),
+        Value::Bool(true),
+    );
+    args.insert(
+        Key::from_bytes(b"no_found_rows".to_vec()),
+        Value::Bool(true),
+    );
+    args.insert(
+        Key::from_bytes(b"update_post_meta_cache".to_vec()),
+        Value::Bool(false),
+    );
+    args.insert(
+        Key::from_bytes(b"update_post_term_cache".to_vec()),
+        Value::Bool(false),
+    );
+    args.insert(
+        Key::from_bytes(b"tax_query".to_vec()),
+        Value::Array(tax_query),
+    );
+
+    let mut query = wprs_query::wp_query::WpQuery::default();
+    query.query(ctx, args)?;
+    Ok(query.posts.first().map(wprs_query::wp_query::post_id))
 }
 
 /// WP_Theme_JSON_Resolver::get_user_global_styles_post_id(): the active

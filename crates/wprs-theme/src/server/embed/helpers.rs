@@ -395,8 +395,17 @@ impl WpEmbed {
         };
         let escaped =
             String::from_utf8_lossy(&esc_url_display(ctx, relative.as_bytes())).into_owned();
+        let user = ctx.current_user;
+        let nonce = wprs_auth::cookie::wp_create_nonce(
+            ctx,
+            &Value::String(format!("oembed-cache_{pid}").into_bytes()),
+            user,
+            b"",
+        )
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
         format!(
-            "<script>\n\tjQuery( function($) {{\n\t\t$.get(\"{escaped}?action=oembed-cache&post={pid}\");\n\t}} );\n</script>\n\t\t"
+            "<script>\n\tjQuery( function($) {{\n\t\t$.get(\"{escaped}?action=oembed-cache&post={pid}&_wpnonce={nonce}\");\n\t}} );\n</script>\n\t\t"
         )
     }
 

@@ -11,3 +11,6 @@ wprs-hooks = { path = "../wprs-hooks" }
 wprs-options = { path = "../wprs-options" }
 wprs-formatting = { path = "../wprs-formatting" }
 wprs-html = { path = "../wprs-html" }
+
+[dev-dependencies]
+wprs-cache = { path = "../wprs-cache" }

@@ -244,11 +244,21 @@ pub fn hmac_sha1_hex(data: &[u8], key: &[u8]) -> String {
 
 fn random_alnum(len: usize) -> String {
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut raw = vec![0u8; len];
-    let _ = getrandom::fill(&mut raw);
-    raw.into_iter()
-        .map(|b| CHARS[(b as usize) % CHARS.len()] as char)
-        .collect()
+    const LIMIT: u8 = 248;
+    let mut out = String::with_capacity(len);
+    let mut buf = [0u8; 32];
+    while out.len() < len {
+        getrandom::fill(&mut buf).expect("OS CSPRNG unavailable");
+        for &b in &buf {
+            if b < LIMIT {
+                out.push(CHARS[(b as usize) % CHARS.len()] as char);
+                if out.len() == len {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -632,7 +642,7 @@ impl WpRecoveryModeKeyService {
             return Err(RecoveryError::new("hash_mismatch", "Invalid recovery key."));
         }
 
-        if AuthContext::now(ctx) > created_at + ttl {
+        if AuthContext::now(ctx) > created_at.saturating_add(ttl) {
             return Err(RecoveryError::new("key_expired", "Recovery key expired."));
         }
         Ok(())
@@ -647,7 +657,7 @@ impl WpRecoveryModeKeyService {
             let valid = match val {
                 Value::Array(a) => a
                     .get(&k("created_at"))
-                    .is_some_and(|c| now <= c.to_int() + ttl),
+                    .is_some_and(|c| now <= c.to_int().saturating_add(ttl)),
                 _ => false,
             };
             if valid {
@@ -758,7 +768,7 @@ impl WpRecoveryModeCookieService {
             &[],
         )
         .to_int();
-        if AuthContext::now(ctx) > created_at + length {
+        if AuthContext::now(ctx) > created_at.saturating_add(length) {
             return Err(RecoveryError::new("expired", "Cookie expired."));
         }
         let to_sign = format!("recovery_mode|{created_str}|{random}");
@@ -1033,7 +1043,7 @@ impl WpRecoveryModeEmailService {
     ) -> PhpArray {
         let (theme_name, theme_ver) = ctx.recovery_active_theme();
         let mut debug = PhpArray::new();
-        debug.insert(k("wp"), sv("WordPress version 7.1.4"));
+        debug.insert(k("wp"), sv("WordPress version 7.2"));
         debug.insert(
             k("theme"),
             sv(&format!("Active theme: {theme_name} (version {theme_ver})")),

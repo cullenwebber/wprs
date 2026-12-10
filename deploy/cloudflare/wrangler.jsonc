@@ -26,6 +26,15 @@
       }
     ]
   },
+  // Edge page cache: the site's content version (see src/index.ts).
+  "kv_namespaces": [
+    { "binding": "WPRS_EDGE", "id": "855f0947fa3344469533e97eca1dd8c9" }
+  ],
+  // Every 5 minutes: run WP-Cron (scheduled posts, cleanups) and keep the
+  // container warm so visitors after a quiet spell never wait for a cold start.
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "migrations": [
     {
       "tag": "v1",

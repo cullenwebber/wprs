@@ -1,9 +1,9 @@
 //! Settings model, validation, and `wp_options` persistence for WPRS Security.
 
 use serde::{Deserialize, Serialize};
-use wprs_options::{OptionsContext, OptionsWriteContext};
+use wprs_options::OptionsContext;
 use wprs_php::Value;
-use wprs_sdk::SecurityPolicy;
+use wprs_sdk::{PluginHost, SecurityPolicy};
 
 /// `wp_options` key storing serialized [`SecuritySettings`] JSON.
 pub const OPTION_SECURITY_SETTINGS: &str = "wprs_security_settings";
@@ -162,11 +162,8 @@ pub fn load_settings<C: OptionsContext>(cx: &mut C) -> SecuritySettings {
         .unwrap_or_default()
 }
 
-/// Persist [`SecuritySettings`] into `wp_options`.
-pub fn save_settings<C: OptionsWriteContext>(
-    cx: &mut C,
-    settings: &SecuritySettings,
-) -> Result<(), String> {
+/// Persist [`SecuritySettings`] into `wp_options` and invalidate the cached policy.
+pub fn save_settings<C: PluginHost>(cx: &mut C, settings: &SecuritySettings) -> Result<(), String> {
     let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
     wprs_options::update(
         cx,
@@ -175,5 +172,6 @@ pub fn save_settings<C: OptionsWriteContext>(
         &Value::Bool(true),
     )
     .map_err(|e| e.to_string())?;
+    crate::invalidate_cached_policy(cx);
     Ok(())
 }

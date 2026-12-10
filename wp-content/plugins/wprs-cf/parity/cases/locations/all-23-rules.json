@@ -1,0 +1,43 @@
+{"id": "locations/all-23-rules", "steps": [
+  {"call": "acf_get_location_rule_types", "args": []},
+  {"call": "acf_get_location_rule_operators", "args": [{"param": "post_type"}]},
+  {"call": "acf_validate_location_rule", "args": [{"param": "post_type", "value": "post"}]},
+
+  {"call": "acf_match_location_rule", "args": [{"param": "post_type", "operator": "==", "value": "post"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_type", "operator": "!=", "value": "page"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_template", "operator": "==", "value": "default"}, {"post_id": 2}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_status", "operator": "==", "value": "publish"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_status", "operator": "==", "value": "draft"}, {"post_status": "auto-draft"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_format", "operator": "==", "value": "standard"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_format", "operator": "==", "value": "aside"}, {"post_format": "aside"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_category", "operator": "==", "value": "category:uncategorized"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_taxonomy", "operator": "==", "value": "category:uncategorized"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post_taxonomy", "operator": "!=", "value": "category:uncategorized"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post", "operator": "==", "value": "1"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "post", "operator": "==", "value": "2"}, {"post_id": 1}, {}]},
+
+  {"call": "acf_match_location_rule", "args": [{"param": "page_template", "operator": "==", "value": "default"}, {"post_id": 2}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "page_template", "operator": "==", "value": "default"}, {"post_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "page_type", "operator": "==", "value": "top_level"}, {"post_id": 2}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "page_type", "operator": "==", "value": "child"}, {"post_id": 2}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "page_parent", "operator": "==", "value": "0"}, {"post_id": 2}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "page", "operator": "==", "value": "2"}, {"post_id": 2}, {}]},
+
+  {"call": "acf_match_location_rule", "args": [{"param": "current_user", "operator": "==", "value": "logged_in"}, {}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "current_user_role", "operator": "==", "value": "administrator"}, {}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "current_user_role", "operator": "==", "value": "subscriber"}, {}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "user_form", "operator": "==", "value": "edit"}, {"user_form": "add"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "user_form", "operator": "==", "value": "register"}, {"user_form": "add"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "user_role", "operator": "==", "value": "administrator"}, {"user_id": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "user_role", "operator": "==", "value": "subscriber"}, {"user_id": "new"}, {}]},
+
+  {"call": "acf_match_location_rule", "args": [{"param": "taxonomy", "operator": "==", "value": "category"}, {"taxonomy": "category"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "taxonomy", "operator": "==", "value": "all"}, {"taxonomy": "post_tag"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "attachment", "operator": "==", "value": "all"}, {"attachment": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "comment", "operator": "==", "value": "post"}, {"comment": "post"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "widget", "operator": "==", "value": "all"}, {"widget": "text"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "nav_menu", "operator": "==", "value": "all"}, {"nav_menu": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "nav_menu_item", "operator": "==", "value": "all"}, {"nav_menu_item": "post_type", "nav_menu": 1}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "block", "operator": "==", "value": "acf/hero"}, {"block": "acf/hero"}, {}]},
+  {"call": "acf_match_location_rule", "args": [{"param": "options_page", "operator": "==", "value": "acf-options"}, {"options_page": "acf-options"}, {}]}
+]}

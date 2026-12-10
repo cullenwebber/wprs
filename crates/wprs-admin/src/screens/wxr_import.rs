@@ -30,107 +30,6 @@ use wprs_php::{Key, PhpArray, Value};
 use wprs_query::QueryContext as _;
 use wprs_rest::media_writes;
 
-fn serve_plugin_admin_page(
-    ctx: &mut Ctx,
-    raw_query: &str,
-    get: PhpArray,
-    reg: wprs_sdk::AdminPageRegistration<Ctx>,
-) -> Result<Response> {
-    let mut admin = match super::screens::bootstrap(ctx, "admin.php", "")? {
-        Ok(admin) => admin,
-        Err(denied) => return Ok(denied),
-    };
-    if !admin.can(ctx, &reg.meta.capability)? {
-        return super::screens::die(
-            ctx,
-            &admin,
-            "Sorry, you are not allowed to access this page.",
-            None,
-            403,
-        );
-    }
-    let page_slug = format!("admin.php?page={}", reg.meta.slug);
-    admin.title = reg.meta.page_title.clone();
-    admin.parent_file = page_slug.clone();
-    admin.submenu_file = Some(page_slug);
-    let screen_id = format!(
-        "toplevel_page_{}",
-        reg.meta
-            .slug
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect::<String>()
-    );
-    admin.screen.id = screen_id.clone();
-    admin.screen.base = screen_id;
-
-    let post = if ctx.method == "POST" {
-        wprs_php::functions::parse_str_arrays(&ctx.rest_body.0)
-    } else {
-        PhpArray::new()
-    };
-    let req = wprs_sdk::AdminPageRequest {
-        method: ctx.method.clone(),
-        query: get,
-        post,
-        raw_query: raw_query.to_owned(),
-    };
-    match (reg.handler)(ctx, &req) {
-        wprs_sdk::AdminPageResponse::Html(content) => {
-            let menu_html = super::menu::output(ctx, &mut admin)?;
-            let mut body = page::header(ctx, &mut admin, &menu_html)?;
-            body.extend(content.into_bytes());
-            body.extend(page::footer(ctx, &mut admin)?);
-            let headers = page::response_headers(ctx, &admin)?;
-            Ok(Response {
-                status: 200,
-                headers,
-                body,
-            })
-        }
-        wprs_sdk::AdminPageResponse::Redirect(location) => {
-            let headers = page::response_headers(ctx, &admin)?;
-            crate::login::redirect(ctx, headers, location.into_bytes(), 302)
-        }
-        wprs_sdk::AdminPageResponse::Download {
-            content_type,
-            filename,
-            body,
-        } => {
-            let safe_name: String = filename
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                .collect();
-            let safe_name = if safe_name.is_empty() {
-                "export.json".to_owned()
-            } else {
-                safe_name
-            };
-            Ok(Response {
-                status: 200,
-                headers: vec![
-                    ("Content-Type".into(), content_type),
-                    (
-                        "Content-Disposition".into(),
-                        format!("attachment; filename=\"{safe_name}\""),
-                    ),
-                    ("X-Content-Type-Options".into(), "nosniff".into()),
-                ],
-                body,
-            })
-        }
-        wprs_sdk::AdminPageResponse::Error { status, message } => {
-            super::screens::die(ctx, &admin, &message, None, status)
-        }
-    }
-}
-
 const EMPTY_UPLOAD_ERROR: &str = "File is empty. Please upload something more substantial. This error could also be caused by uploads being disabled in your php.ini file or by post_max_size being defined as smaller than upload_max_filesize in php.ini.";
 
 /// `wp-admin/admin.php` for `?page=...` (active compiled-in plugins) and `?import=...` requests.
@@ -142,7 +41,7 @@ pub(crate) fn serve_admin(ctx: &mut Ctx, query: &str) -> Result<Response> {
         {
             let slug = lossy(slug_bytes);
             if let Some(reg) = ctx.plugin_extensions.find_admin_page(&slug) {
-                return serve_plugin_admin_page(ctx, query, get, reg);
+                return super::screens::serve_plugin_admin_page(ctx, query, get, reg);
             }
         }
         return unsupported("admin.php plugin pages");

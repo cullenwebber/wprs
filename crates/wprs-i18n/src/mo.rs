@@ -70,14 +70,23 @@ impl MoCatalog {
             return None;
         }
 
+        const MAX_MO_DECODED_BYTES: usize = 64 * 1024 * 1024;
+        let mut decoded_bytes = 0usize;
         let mut headers = HashMap::new();
-        let mut entries = HashMap::with_capacity(count);
+        let mut entries = HashMap::with_capacity(count.min(65_536));
 
         for i in 0..count {
             let orig_len = read_u32(orig_table + i * 8)? as usize;
             let orig_off = read_u32(orig_table + i * 8 + 4)? as usize;
             let trans_len = read_u32(trans_table + i * 8)? as usize;
             let trans_off = read_u32(trans_table + i * 8 + 4)? as usize;
+
+            decoded_bytes = decoded_bytes
+                .saturating_add(orig_len)
+                .saturating_add(trans_len);
+            if decoded_bytes > MAX_MO_DECODED_BYTES {
+                return None;
+            }
 
             let orig_bytes = data.get(orig_off..orig_off.checked_add(orig_len)?)?;
             let trans_bytes = data.get(trans_off..trans_off.checked_add(trans_len)?)?;
@@ -237,6 +246,7 @@ struct PluralParser<'a> {
     bytes: &'a [u8],
     pos: usize,
     n: u64,
+    depth: usize,
 }
 
 impl<'a> PluralParser<'a> {
@@ -245,6 +255,7 @@ impl<'a> PluralParser<'a> {
             bytes: expr.as_bytes(),
             pos: 0,
             n,
+            depth: 0,
         }
     }
 
@@ -269,17 +280,25 @@ impl<'a> PluralParser<'a> {
     }
 
     fn parse_ternary(&mut self) -> Option<u64> {
-        let cond = self.parse_or()?;
-        if self.eat(b"?") {
-            let then_val = self.parse_ternary()?;
-            if !self.eat(b":") {
-                return None;
-            }
-            let else_val = self.parse_ternary()?;
-            Some(if cond != 0 { then_val } else { else_val })
-        } else {
-            Some(cond)
+        if self.depth >= 64 {
+            return None;
         }
+        self.depth += 1;
+        let res = (|| {
+            let cond = self.parse_or()?;
+            if self.eat(b"?") {
+                let then_val = self.parse_ternary()?;
+                if !self.eat(b":") {
+                    return None;
+                }
+                let else_val = self.parse_ternary()?;
+                Some(if cond != 0 { then_val } else { else_val })
+            } else {
+                Some(cond)
+            }
+        })();
+        self.depth -= 1;
+        res
     }
 
     fn parse_or(&mut self) -> Option<u64> {
@@ -374,9 +393,14 @@ impl<'a> PluralParser<'a> {
     }
 
     fn parse_unary(&mut self) -> Option<u64> {
+        if self.depth >= 64 {
+            return None;
+        }
         if self.eat(b"!") {
-            let val = self.parse_unary()?;
-            Some(u64::from(val == 0))
+            self.depth += 1;
+            let val = self.parse_unary();
+            self.depth -= 1;
+            Some(u64::from(val? == 0))
         } else {
             self.parse_primary()
         }

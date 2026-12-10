@@ -1,0 +1,206 @@
+{
+    "id": "core/validation",
+    "results": [
+        {
+            "step": 0,
+            "call": "acf_add_local_field_group",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 1,
+            "call": "acf_get_validation_errors",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "acf_validate_save_post",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "acf_validate_values",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "acf_get_validation_errors",
+            "ret": "a:3:{i:0;a:2:{s:5:\"input\";s:18:\"acf[field_val_req]\";s:7:\"message\";s:31:\"Required Text value is required\";}i:1;a:2:{s:5:\"input\";s:20:\"acf[field_val_email]\";s:7:\"message\";s:43:\"'not-an-email' is not a valid email address\";}i:2;a:2:{s:5:\"input\";s:18:\"acf[field_val_num]\";s:7:\"message\";s:40:\"Value must be equal to or higher than 10\";}}",
+            "json": [
+                {
+                    "input": "acf[field_val_req]",
+                    "message": "Required Text value is required"
+                },
+                {
+                    "input": "acf[field_val_email]",
+                    "message": "'not-an-email' is not a valid email address"
+                },
+                {
+                    "input": "acf[field_val_num]",
+                    "message": "Value must be equal to or higher than 10"
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "acf_get_validation_error",
+            "ret": "a:2:{s:5:\"input\";s:18:\"acf[field_val_req]\";s:7:\"message\";s:31:\"Required Text value is required\";}",
+            "json": {
+                "input": "acf[field_val_req]",
+                "message": "Required Text value is required"
+            },
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "acf_get_validation_error",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "acf_validate_save_post",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "acf_reset_validation_errors",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "acf_get_validation_errors",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "acf_validate_values",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 11,
+            "call": "acf_get_validation_errors",
+            "ret": "a:1:{i:0;a:2:{s:5:\"input\";s:18:\"acf[field_val_req]\";s:7:\"message\";s:34:\"Value must not exceed 5 characters\";}}",
+            "json": [
+                {
+                    "input": "acf[field_val_req]",
+                    "message": "Value must not exceed 5 characters"
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 12,
+            "call": "acf_reset_validation_errors",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 13,
+            "call": "acf_validate_values",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 14,
+            "call": "acf_validate_save_post",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 15,
+            "call": "acf_add_validation_error",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 16,
+            "call": "acf_get_validation_error",
+            "ret": "a:2:{s:5:\"input\";s:11:\"acf[custom]\";s:7:\"message\";s:20:\"Custom error message\";}",
+            "json": {
+                "input": "acf[custom]",
+                "message": "Custom error message"
+            },
+            "out": ""
+        },
+        {
+            "step": 17,
+            "call": "acf_reset_validation_errors",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [],
+        "termmeta": [],
+        "usermeta": [],
+        "commentmeta": [],
+        "terms": [],
+        "options": []
+    }
+}

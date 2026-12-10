@@ -8,6 +8,7 @@
 
 pub mod class_pop3;
 pub mod class_wp_phpmailer;
+pub mod delivery;
 pub mod dsn;
 mod mailer_mime;
 pub mod mailer_obj;
@@ -25,6 +26,7 @@ use phpmailer::{AddError, BuildError, Exception, Mailer, Mode};
 use wprs_hooks::{HookContext, apply_filters, do_action};
 use wprs_php::{Key, PhpArray, Value};
 
+pub use delivery::{DeliveryOutcome, DeliveryResult, MailAddress, OutgoingMail};
 pub use transport::{MailConfig, Tls, TransportKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +58,12 @@ pub trait MailContext: HookContext {
     fn mail_time(&mut self) -> i64;
     /// `$_SERVER['SERVER_NAME']`, for the Message-ID host.
     fn server_name(&self) -> Vec<u8>;
+    /// A compiled-in mailer plugin's delivery handler. `None` (the default)
+    /// delivers through the `[mail]` transport; `Some` replaces the
+    /// transport step with the handler's outcome.
+    fn mail_delivery_override(&mut self, _mail: &OutgoingMail) -> Option<DeliveryResult> {
+        None
+    }
 }
 
 fn key(name: &str) -> Key {
@@ -213,11 +221,16 @@ fn parse_headers(headers: &Value) -> Result<Parsed, MailError> {
                     let mut content_type = trim(&parts[0]);
                     let charset_content = &parts[1];
                     if stripos(charset_content, b"charset=").is_some() {
-                        parsed.charset = Some(trim(&str_replace_all(
+                        let raw_cs = trim(&str_replace_all(
                             charset_content,
                             &[b"charset=", b"\""],
                             b"",
-                        )));
+                        ));
+                        let clean_cs: Vec<u8> = raw_cs
+                            .into_iter()
+                            .take_while(|&b| !matches!(b, b'\r' | b'\n' | b';' | b' ' | b'\t'))
+                            .collect();
+                        parsed.charset = Some(clean_cs);
                     } else if stripos(charset_content, b"boundary=").is_some() {
                         let boundary = trim(&str_replace_all(
                             charset_content,
@@ -477,10 +490,28 @@ pub fn wp_mail<C: MailContext>(
         host
     };
     let result = match mailer.build(mode, &date, &unique_id, &host) {
-        Ok(built) => transport::deliver(&config, mode, &built).map_err(|message| Exception {
-            message: message.into_bytes(),
-            code: 2,
-        }),
+        Ok(built) => {
+            let outgoing = OutgoingMail::from_parts(
+                &mailer,
+                &parsed.custom,
+                &attachments,
+                &built,
+                mode,
+                std::sync::Arc::clone(&config),
+            );
+            match ctx.mail_delivery_override(&outgoing) {
+                Some(Ok(DeliveryOutcome::Sent)) => Ok(()),
+                Some(Ok(DeliveryOutcome::Suppressed)) => return Ok(Value::Bool(false)),
+                Some(Err(message)) => Err(Exception {
+                    message: message.into_bytes(),
+                    code: 2,
+                }),
+                None => transport::deliver(&config, mode, &built).map_err(|message| Exception {
+                    message: message.into_bytes(),
+                    code: 2,
+                }),
+            }
+        }
         Err(BuildError::Mail(error)) => return Err(error),
         Err(BuildError::Exception(exception)) => Err(exception),
     };

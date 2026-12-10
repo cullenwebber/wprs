@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Render docs/scf-parity.md from the SCF surface and the per-lane status files.
+
+    python3 parity/tools/ledger.py                     # render the ledger
+    python3 parity/tools/ledger.py --extract <scf>     # refresh parity/surface.json
+    python3 parity/tools/ledger.py --check             # fail if the ledger is stale
+
+parity/surface.json lists every SCF 6.9.10 function, class, method, hook,
+AJAX action, REST registration, field type, location rule, admin screen,
+ability and WP-CLI command (from tools/ledger_extract.php, vendor/ excluded).
+parity/status/<lane>.json maps "<kind>:<id>" to
+{"status": "ported"|"verified"|"excluded", "rust": "<path>", "note": "..."}.
+"verified" means a recorded parity case covers it; "ported" means the Rust
+port exists but no case checks it yet. Each lane edits only its own status
+file, so lanes never conflict here.
+"""
+import json
+import subprocess
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+REPO = HERE.parents[2].parent
+OUT = REPO / 'docs/scf-parity.md'
+KIND_TITLES = [
+    ('field_type', 'Field types'),
+    ('location_rule', 'Location rules'),
+    ('admin_screen', 'Admin screens'),
+    ('ajax', 'AJAX actions'),
+    ('rest', 'REST registrations'),
+    ('cli', 'WP-CLI commands'),
+    ('ability', 'Abilities'),
+    ('block', 'Blocks'),
+    ('store', 'Stores (acf_register_store)'),
+    ('hook', 'Hooks (do_action / apply_filters)'),
+    ('function', 'Functions'),
+    ('class', 'Classes'),
+    ('method', 'Methods'),
+]
+# Screens SCF reaches through register_post_type rather than add_*_page.
+EXTRA = [
+    ('admin_screen', 'edit.php?post_type=acf-field-group', 'includes/admin/post-types/admin-field-groups.php'),
+    ('admin_screen', 'post.php (acf-field-group editor)', 'includes/admin/post-types/admin-field-group.php'),
+    ('admin_screen', 'edit.php?post_type=acf-post-type', 'includes/admin/post-types/admin-post-types.php'),
+    ('admin_screen', 'post.php (acf-post-type editor)', 'includes/admin/post-types/admin-post-type.php'),
+    ('admin_screen', 'edit.php?post_type=acf-taxonomy', 'includes/admin/post-types/admin-taxonomies.php'),
+    ('admin_screen', 'post.php (acf-taxonomy editor)', 'includes/admin/post-types/admin-taxonomy.php'),
+    ('admin_screen', 'edit.php?post_type=acf-ui-options-page', 'pro/admin/post-types/admin-ui-options-pages.php'),
+    ('admin_screen', 'post.php (acf-ui-options-page editor)', 'pro/admin/post-types/admin-ui-options-page.php'),
+    ('admin_screen', 'options pages (acf_add_options_page)', 'pro/admin/admin-options-page.php'),
+    ('admin_screen', 'post edit form (acf meta boxes)', 'includes/forms/form-post.php'),
+    ('admin_screen', 'term edit form', 'includes/forms/form-taxonomy.php'),
+    ('admin_screen', 'user profile form', 'includes/forms/form-user.php'),
+    ('admin_screen', 'comment edit form', 'includes/forms/form-comment.php'),
+    ('admin_screen', 'attachment edit form', 'includes/forms/form-attachment.php'),
+    ('admin_screen', 'nav menu item form', 'includes/forms/form-nav-menu.php'),
+    ('admin_screen', 'widget form', 'includes/forms/form-widget.php'),
+    ('admin_screen', 'front-end acf_form()', 'includes/forms/form-front.php'),
+]
+
+
+def extract(scf):
+    out = subprocess.run(['php', str(HERE / 'tools/ledger_extract.php'), scf],
+                         check=True, capture_output=True, text=True).stdout
+    items = json.loads(out)
+    items = [i for i in items if i['id'] not in ('', "''")]
+    slim = [{'kind': i['kind'], 'id': i['id'], 'file': i['file'], 'line': i['line']} for i in items]
+    body = ',\n'.join(json.dumps(i, ensure_ascii=False) for i in slim)
+    (HERE / 'surface.json').write_text('[\n' + body + '\n]\n')
+    print(f'wrote parity/surface.json ({len(slim)} items)')
+
+
+def load_status():
+    status = {}
+    for path in sorted((HERE / 'status').glob('*.json')):
+        for key, entry in json.loads(path.read_text()).items():
+            if key in status:
+                raise SystemExit(f'{key} claimed by two status files ({path.name})')
+            entry = dict(entry)
+            entry['lane'] = path.stem
+            status[key] = entry
+    return status
+
+
+def render():
+    items = json.loads((HERE / 'surface.json').read_text())
+    items += [{'kind': k, 'id': i, 'file': f, 'line': 0} for k, i, f in EXTRA]
+    status = load_status()
+    known = {f"{i['kind']}:{i['id']}" for i in items}
+    unknown = sorted(set(status) - known)
+    if unknown:
+        raise SystemExit('status entries not in the surface: ' + ', '.join(unknown[:10]))
+    counts = defaultdict(Counter)
+    for i in items:
+        counts[i['kind']][status.get(f"{i['kind']}:{i['id']}", {}).get('status', 'not started')] += 1
+    states = ['not started', 'ported', 'verified', 'excluded']
+    lines = [
+        '# SCF 6.9.10 parity ledger',
+        '',
+        'Generated by `wp-content/plugins/wprs-cf/parity/tools/ledger.py` from',
+        '`parity/surface.json` (the SCF 6.9.10 PHP surface, `vendor/` excluded) and',
+        '`parity/status/*.json` (one file per lane). Do not edit by hand.',
+        '',
+        '`verified`: a recorded PHP golden case covers it and the Rust replay matches.',
+        '`ported`: Rust exists, no case covers it yet. `excluded`: out of scope, with the reason.',
+        '',
+        '| Kind | Total | ' + ' | '.join(states) + ' |',
+        '| --- | ---: | ' + ' | '.join('---:' for _ in states) + ' |',
+    ]
+    total = Counter()
+    for kind, title in KIND_TITLES:
+        c = counts[kind]
+        n = sum(c.values())
+        total.update(c)
+        lines.append(f'| {title} | {n} | ' + ' | '.join(str(c[s]) for s in states) + ' |')
+    lines.append(f'| **All** | {sum(total.values())} | ' + ' | '.join(str(total[s]) for s in states) + ' |')
+    lines.append('')
+    for kind, title in KIND_TITLES:
+        lines += [f'## {title}', '']
+        by_file = defaultdict(list)
+        for i in items:
+            if i['kind'] == kind:
+                by_file[i['file']].append(i)
+        for file in sorted(by_file):
+            lines.append(f'### `{file}`')
+            lines.append('')
+            for i in by_file[file]:
+                st = status.get(f"{kind}:{i['id']}", {})
+                mark = {'verified': '[x]', 'ported': '[~]', 'excluded': '[-]'}.get(st.get('status'), '[ ]')
+                extra = ''
+                if st.get('rust'):
+                    extra += f" → `{st['rust']}`"
+                if st.get('note'):
+                    extra += f" ({st['note']})"
+                lines.append(f"- {mark} `{i['id']}`{extra}")
+            lines.append('')
+    return '\n'.join(lines).rstrip() + '\n'
+
+
+def main(argv):
+    if argv and argv[0] == '--extract':
+        extract(argv[1])
+        return
+    text = render()
+    if argv and argv[0] == '--check':
+        if not OUT.exists() or OUT.read_text() != text:
+            raise SystemExit('docs/scf-parity.md is stale: run python3 wp-content/plugins/wprs-cf/parity/tools/ledger.py')
+        return
+    OUT.write_text(text)
+    print(f'wrote {OUT.relative_to(REPO)}')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

@@ -254,4 +254,10 @@ pub(super) const HTML_ENTITIES: &[(&[u8], &str)] = &[
     (b"frac12", "\u{bd}"),
     (b"frac34", "\u{be}"),
     (b"there4", "\u{2234}"),
+    // WP 7.2 RC6 (Trac #66673): preserve intentionally escaped bracket entities
+    // in text nodes so shortcodes stay neutralized after wp_kses().
+    (b"lbrack", "["),
+    (b"rbrack", "]"),
+    (b"lsqb", "["),
+    (b"rsqb", "]"),
 ];

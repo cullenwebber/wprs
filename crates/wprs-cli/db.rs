@@ -679,9 +679,10 @@ fn get_posts_table_charset_cfg(
     quiet: bool,
     no_defaults: bool,
 ) -> Result<String, Halt> {
+    let db_name_esc =
+        String::from_utf8_lossy(&wprs_db::esc_sql(db_config.name.as_bytes())).into_owned();
     let query = format!(
-        "SELECT CCSA.character_set_name FROM information_schema.`TABLES` T, information_schema.`COLLATION_CHARACTER_SET_APPLICABILITY` CCSA WHERE CCSA.collation_name = T.table_collation AND T.table_schema = '{}' AND T.table_name LIKE '%\\_posts';",
-        db_config.name
+        "SELECT CCSA.character_set_name FROM information_schema.`TABLES` T, information_schema.`COLLATION_CHARACTER_SET_APPLICABILITY` CCSA WHERE CCSA.collation_name = T.table_collation AND T.table_schema = '{db_name_esc}' AND T.table_name LIKE '%\\_posts';"
     );
     let mut base_args = Vec::new();
     if no_defaults {
@@ -753,6 +754,9 @@ fn export_cfg(
     if no_defaults {
         base_args.push("--no-defaults".to_string());
     }
+    if db_config.name.starts_with('-') {
+        return Err(super::error("Invalid database name."));
+    }
     base_args.push(db_config.name.clone());
     if support_column_statistics {
         base_args.push("--skip-column-statistics".to_string());
@@ -766,7 +770,11 @@ fn export_cfg(
         let raw = arg_string(&tables_arg);
         base_args.push("--tables".to_string());
         for table in raw.trim_matches(',').split(',') {
-            base_args.push(table.trim().to_string());
+            let trimmed = table.trim();
+            if trimmed.starts_with('-') {
+                return Err(super::error(&format!("Invalid table name: {trimmed}")));
+            }
+            base_args.push(trimmed.to_string());
         }
     }
 
@@ -811,26 +819,7 @@ fn import_cfg(
         None => format!("{}.sql", db_config.name),
     };
 
-    let mut mysql_args = filtered_mysql_args(&assoc, true, &db_config.name);
-
-    if result_file != "-" {
-        if std::fs::File::open(&result_file).is_err() {
-            return Err(super::error(&format!(
-                "Import file missing or not readable: {result_file}"
-            )));
-        }
-        let mode_query = get_sql_mode_query_cfg(db_config, no_defaults)?;
-        let import_query = if skip_optimization {
-            format!("SOURCE {result_file};")
-        } else {
-            format!(
-                "SET autocommit = 0; SET unique_checks = 0; SET foreign_key_checks = 0; SOURCE {result_file}; COMMIT;"
-            )
-        };
-        mysql_args.set("execute", Arg::Str(format!("{mode_query}{import_query}")));
-    } else {
-        result_file = "STDIN".to_string();
-    }
+    let mysql_args = filtered_mysql_args(&assoc, true, &db_config.name);
 
     let mut base_args = Vec::new();
     if no_defaults {
@@ -838,7 +827,52 @@ fn import_cfg(
     }
     base_args.push("--no-auto-rehash".to_string());
 
-    run_mysql_command_cfg(db_config, "mysql", &base_args, &mysql_args, true)?;
+    if result_file != "-" {
+        if result_file.contains('\0') {
+            return Err(super::error(&format!(
+                "Import file missing or not readable: {result_file}"
+            )));
+        }
+        let mut file = std::fs::File::open(&result_file).map_err(|_| {
+            super::error(&format!(
+                "Import file missing or not readable: {result_file}"
+            ))
+        })?;
+        let mode_query = get_sql_mode_query_cfg(db_config, no_defaults)?;
+        // Stream the SQL file over stdin instead of interpolating the path into
+        // `SOURCE <path>;`, which allows mysql client meta-command injection (`;\! ...`).
+        let mut cmd = build_mysql_command_cfg(db_config, "mysql", &base_args, &mysql_args);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        let mut child = cmd.spawn().map_err(|_| Halt(1))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if !mode_query.is_empty() {
+                let _ = stdin.write_all(mode_query.as_bytes());
+                let _ = stdin.write_all(b"\n");
+            }
+            if !skip_optimization {
+                let _ = stdin.write_all(
+                    b"SET autocommit = 0; SET unique_checks = 0; SET foreign_key_checks = 0;\n",
+                );
+            }
+            let _ = std::io::copy(&mut file, &mut stdin);
+            if !skip_optimization {
+                let _ = stdin.write_all(b"\nCOMMIT;\n");
+            }
+        }
+        let status = child.wait().map_err(|_| Halt(1))?;
+        let code = status.code().unwrap_or(1);
+        if code != 0 {
+            return Err(Halt(code));
+        }
+    } else {
+        result_file = "STDIN".to_string();
+        run_mysql_command_cfg(db_config, "mysql", &base_args, &mysql_args, true)?;
+    }
+
     log_success(quiet, &format!("Imported from '{result_file}'."));
     Ok(())
 }
@@ -927,14 +961,13 @@ fn mysql_host_to_cli_args(raw_host: &str) -> Vec<(String, Arg)> {
     out
 }
 
-/// DB_Command::run + Utils\run_mysql_command.
-fn run_mysql_command_cfg(
+/// Build the mysql/mysqldump/mysqlcheck child command without exposing passwords on argv.
+fn build_mysql_command_cfg(
     db_config: &wprs_db::DatabaseConfig,
     binary: &str,
     base_args: &[String],
     assoc: &Assoc,
-    send_to_shell: bool,
-) -> Result<(String, String, i32), Halt> {
+) -> ProcessCommand {
     let db_host = match &db_config.socket {
         Some(sock) if !sock.is_empty() => format!("{}:{sock}", db_config.host),
         _ => format!("{}:{}", db_config.host, db_config.port),
@@ -977,8 +1010,11 @@ fn run_mysql_command_cfg(
         final_args.set("force", force_val);
     }
 
-    // Extract `pass` into MYSQL_PWD environment variable.
-    let mysql_pwd = final_args.remove("pass").map(|a| arg_string(&a));
+    // Extract both `password` and `pass` into MYSQL_PWD so credentials never appear
+    // in process argv (readable via `ps`). An explicit `--password=...` overrides `pass`.
+    let pass_val = final_args.remove("pass").map(|a| arg_string(&a));
+    let password_val = final_args.remove("password").map(|a| arg_string(&a));
+    let mysql_pwd = password_val.or(pass_val);
 
     let mut cmd = ProcessCommand::new("/usr/bin/env");
     cmd.arg(binary);
@@ -999,6 +1035,18 @@ fn run_mysql_command_cfg(
     if let Some(pwd) = mysql_pwd {
         cmd.env("MYSQL_PWD", pwd);
     }
+    cmd
+}
+
+/// DB_Command::run + Utils\run_mysql_command.
+fn run_mysql_command_cfg(
+    db_config: &wprs_db::DatabaseConfig,
+    binary: &str,
+    base_args: &[String],
+    assoc: &Assoc,
+    send_to_shell: bool,
+) -> Result<(String, String, i32), Halt> {
+    let mut cmd = build_mysql_command_cfg(db_config, binary, base_args, assoc);
 
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
@@ -1863,5 +1911,57 @@ mod tests {
         assert!(validate_and_compile_pcre(b"\x01[unclosed\x01").is_err());
         assert!(validate_and_compile_pcre(b"/a/b/").is_err());
         assert!(validate_and_compile_pcre(b"/a\\/b/i").is_ok());
+    }
+
+    #[test]
+    fn mysql_command_never_exposes_password_on_argv_and_rejects_flag_injection() {
+        let cfg = wprs_db::DatabaseConfig {
+            driver: None,
+            url: None,
+            path: None,
+            ssl_mode: None,
+            host: "127.0.0.1".into(),
+            port: 3306,
+            socket: None,
+            name: "wpdb".into(),
+            user: "root".into(),
+            password: "initial-secret".into(),
+            charset: "utf8mb4".into(),
+            collate: String::new(),
+            prefix: "wp_".into(),
+            pool_max: 4,
+            timeout_seconds: 5,
+        };
+        let mut assoc = Assoc::default();
+        assoc.set("password", Arg::Str("override-secret".into()));
+        let cmd = build_mysql_command_cfg(&cfg, "mysql", &[], &assoc);
+        let argv: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.contains("override-secret") || a.contains("initial-secret")),
+            "passwords must not appear in mysql argv: {argv:?}"
+        );
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|vv| vv.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&("MYSQL_PWD".into(), Some("override-secret".into()))));
+
+        // Reject `-`-prefixed database names in export.
+        let mut bad_cfg = cfg.clone();
+        bad_cfg.name = "--result-file=/tmp/pwn".into();
+        assert!(export_cfg(&bad_cfg, true, &["-".into()], &Assoc::default()).is_err());
+
+        // Reject NUL bytes in import path.
+        assert!(import_cfg(&cfg, true, &["dump.sql\0;\\!id".into()], &Assoc::default()).is_err());
     }
 }

@@ -251,7 +251,8 @@ pub struct Admin {
 impl Admin {
     pub fn new(ctx: &mut Ctx, pagenow: &'static str) -> Result<Self> {
         let site = lossy(&option_bytes(ctx, "siteurl")?);
-        let is_classic = wprs_theme::classic::loaded(ctx).is_some();
+        let is_classic = wprs_theme::classic::loaded(ctx).is_some()
+            || ctx.theme_state().dropin_stylesheet.is_some();
         let (scripts, styles) = admin_registries(&site, is_classic);
         Ok(Self {
             pagenow,
@@ -919,7 +920,7 @@ pub fn user_meta(ctx: &mut Ctx, user_id: u64, meta_key: &str) -> Result<Option<V
 /// wp_count_comments()->moderated.
 pub fn count_moderated(ctx: &mut Ctx, prefix: &str) -> Result<i64> {
     let sql = format!(
-        "SELECT COUNT(*) FROM {prefix}comments WHERE comment_approved = '0' AND comment_type != 'note'"
+        "SELECT COUNT(*) FROM {prefix}comments WHERE comment_approved = '0' AND comment_type NOT IN ('note', 'reaction')"
     );
     wprs_query::cache::cached_comment_count(ctx, "pending_comments_non_note", &sql)
         .map_err(|e| e.to_string())
@@ -1091,6 +1092,10 @@ pub fn update_counts(ctx: &mut Ctx, admin: &mut Admin) -> Result<UpdateCounts> {
                 }
             }
             counts.translations += translations_count(&t);
+        }
+        // wprs's own release offer (ADR 0020).
+        if counts.wordpress == 0 {
+            counts.wordpress = super::wprs_update::count(ctx);
         }
     }
     counts.total = counts.plugins + counts.themes + counts.wordpress + counts.translations;
@@ -1283,7 +1288,10 @@ pub fn admin_font_faces_cached(ctx: &mut Ctx) -> Result<Vec<u8>> {
         .with(SharedGroup::ObjectTerms);
     let cache_key = if cacheable {
         let prefix = ctx.table_prefix();
-        let classic = usize::from(wprs_theme::classic::loaded(ctx).is_some());
+        let classic = usize::from(
+            wprs_theme::classic::loaded(ctx).is_some()
+                || ctx.theme_state().dropin_stylesheet.is_some(),
+        );
         let host = String::from_utf8_lossy(&ctx.request_host);
         let key = format!("admin_font_faces:{prefix}:{host}:{classic}");
         if let Some(hit) = ctx.cache.get_dep_derived::<Vec<u8>>(&key, mask) {
@@ -1414,15 +1422,18 @@ fn theme_body_classes(ctx: &mut Ctx) -> Result<String> {
 /// no admin bar, menu or notices, and `iframe` on the body.
 pub fn iframe_header(ctx: &mut Ctx, admin: &mut Admin, title: &str) -> Result<Vec<u8>> {
     wp_user_settings(ctx, admin)?;
-    let charset = lossy(&option_bytes(ctx, "blog_charset")?);
-    let blogname = lossy(&option_bytes(ctx, "blogname")?);
+    let raw_charset = option_bytes(ctx, "blog_charset")?;
+    let raw_blogname = option_bytes(ctx, "blogname")?;
+    let charset = esc_attr(ctx, &raw_charset)?;
+    let blogname = esc_html(ctx, &raw_blogname)?;
+    let safe_title = esc_html(ctx, title.as_bytes())?;
     let mut out = String::new();
     out.push_str("<!DOCTYPE html>\n<html class=\"\"\n\tlang=\"en-US\">\n<head>\n");
     out.push_str(&format!(
         "<meta http-equiv=\"Content-Type\" content=\"text/html; charset={charset}\" />\n"
     ));
     out.push_str(&format!(
-        "\t<title>{blogname} &rsaquo; {title} &#8212; WPRS</title>\n\t"
+        "\t<title>{blogname} &rsaquo; {safe_title} &#8212; WPRS</title>\n\t"
     ));
     admin.enqueue_style("colors")?;
     let body_hook = body_hook_class(&admin.hook_suffix);
@@ -1681,7 +1692,7 @@ fn admin_enqueue_scripts(ctx: &mut Ctx, admin: &mut Admin) -> Result<()> {
     let colors = match scheme.url {
         Some(dir) => {
             let url = login::admin_url(ctx, &format!("css/colors/{dir}/colors.min.css"), "admin")?;
-            let url = login::add_query_arg(ctx, &[("ver", text(b"7.1.4"))], &url)?;
+            let url = login::add_query_arg(ctx, &[("ver", text(b"7.2"))], &url)?;
             lossy(&url)
         }
         None => String::new(),
@@ -1697,7 +1708,7 @@ pub fn set_colors_style(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
     let colors = match scheme.url {
         Some(dir) => {
             let url = login::admin_url(ctx, &format!("css/colors/{dir}/colors.min.css"), "admin")?;
-            let url = login::add_query_arg(ctx, &[("ver", text(b"7.1.4"))], &url)?;
+            let url = login::add_query_arg(ctx, &[("ver", text(b"7.2"))], &url)?;
             lossy(&url)
         }
         None => String::new(),
@@ -1919,6 +1930,13 @@ fn options_head(ctx: &mut Ctx, admin: &Admin) -> Result<String> {
 /// admin_notices default callbacks.
 fn admin_notices(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
     let mut out = String::new();
+    // update_nag() (admin_notices, priority 3) for wprs's own releases and
+    // the outcome of the last update (ADR 0020); empty unless the updater
+    // is active.
+    if super::wprs_update::active() {
+        let can = admin.can(ctx, "update_core")?;
+        out.push_str(&super::wprs_update::admin_notices(ctx, admin.pagenow, can)?);
+    }
     // default_password_nag_handler + default_password_nag.
     let dismiss_nag = ctx
         .request_uri

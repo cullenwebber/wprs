@@ -282,14 +282,17 @@ impl WpUserSearch {
         self.query_where = if self.search_term.is_empty() {
             " WHERE 1=1 ".to_string()
         } else {
-            format!(" WHERE 1=1 AND (user_login LIKE '%{}%')", self.search_term)
+            let liked = wprs_db::helpers::esc_like(self.search_term.as_bytes());
+            let escaped = String::from_utf8_lossy(&wprs_db::esc_sql(&liked)).into_owned();
+            format!(" WHERE 1=1 AND (user_login LIKE '%{escaped}%')")
         };
         if !self.role.is_empty() {
+            let liked_role = wprs_db::helpers::esc_like(self.role.as_bytes());
+            let escaped_role = String::from_utf8_lossy(&wprs_db::esc_sql(&liked_role)).into_owned();
             self.query_from
                 .push_str(" INNER JOIN wp_usermeta ON wp_users.ID = wp_usermeta.user_id");
             self.query_where.push_str(&format!(
-                " AND wp_usermeta.meta_value LIKE '%{}%'",
-                self.role
+                " AND wp_usermeta.meta_value LIKE '%{escaped_role}%'"
             ));
         }
         do_action(ctx, "pre_user_search", &[]);

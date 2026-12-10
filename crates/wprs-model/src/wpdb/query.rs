@@ -1312,16 +1312,17 @@ impl Wpdb {
             return QueryResult::Bool(false);
         };
 
+        let table_esc = escape_sql_ident(table);
         let mut field_names = Vec::with_capacity(processed.len());
         let mut formats = Vec::with_capacity(processed.len());
         let mut values = PhpArray::new();
         let mut vi = 0i64;
         for (field, pf) in &processed {
-            field_names.push(field.as_str());
+            field_names.push(escape_sql_ident(field));
             if matches!(pf.value, Value::Null) {
                 formats.push(b"NULL".to_vec());
             } else {
-                formats.push(pf.format.clone());
+                formats.push(sanitize_wpdb_format(&pf.format).to_vec());
                 values.insert(Key::Int(vi), pf.value.clone());
                 vi += 1;
             }
@@ -1336,7 +1337,7 @@ impl Wpdb {
             fmts_sql.extend_from_slice(f);
         }
 
-        let mut sql = format!("{kind} INTO `{table}` ({fields_sql}) VALUES (").into_bytes();
+        let mut sql = format!("{kind} INTO `{table_esc}` ({fields_sql}) VALUES (").into_bytes();
         sql.extend_from_slice(&fmts_sql);
         sql.push(b')');
 
@@ -1372,35 +1373,38 @@ impl Wpdb {
             return QueryResult::Bool(false);
         };
 
+        let table_esc = escape_sql_ident(table);
         let mut fields_parts: Vec<Vec<u8>> = Vec::with_capacity(data_proc.len());
         let mut cond_parts: Vec<Vec<u8>> = Vec::with_capacity(where_proc.len());
         let mut values = PhpArray::new();
         let mut vi = 0i64;
 
         for (field, pf) in &data_proc {
+            let field_esc = escape_sql_ident(field);
             if matches!(pf.value, Value::Null) {
-                fields_parts.push(format!("`{field}` = NULL").into_bytes());
+                fields_parts.push(format!("`{field_esc}` = NULL").into_bytes());
             } else {
-                let mut part = format!("`{field}` = ").into_bytes();
-                part.extend_from_slice(&pf.format);
+                let mut part = format!("`{field_esc}` = ").into_bytes();
+                part.extend_from_slice(sanitize_wpdb_format(&pf.format));
                 fields_parts.push(part);
                 values.insert(Key::Int(vi), pf.value.clone());
                 vi += 1;
             }
         }
         for (field, pf) in &where_proc {
+            let field_esc = escape_sql_ident(field);
             if matches!(pf.value, Value::Null) {
-                cond_parts.push(format!("`{field}` IS NULL").into_bytes());
+                cond_parts.push(format!("`{field_esc}` IS NULL").into_bytes());
             } else {
-                let mut part = format!("`{field}` = ").into_bytes();
-                part.extend_from_slice(&pf.format);
+                let mut part = format!("`{field_esc}` = ").into_bytes();
+                part.extend_from_slice(sanitize_wpdb_format(&pf.format));
                 cond_parts.push(part);
                 values.insert(Key::Int(vi), pf.value.clone());
                 vi += 1;
             }
         }
 
-        let mut sql = format!("UPDATE `{table}` SET ").into_bytes();
+        let mut sql = format!("UPDATE `{table_esc}` SET ").into_bytes();
         for (i, p) in fields_parts.iter().enumerate() {
             if i > 0 {
                 sql.extend_from_slice(b", ");
@@ -1441,22 +1445,24 @@ impl Wpdb {
             return QueryResult::Bool(false);
         };
 
+        let table_esc = escape_sql_ident(table);
         let mut cond_parts: Vec<Vec<u8>> = Vec::with_capacity(where_proc.len());
         let mut values = PhpArray::new();
         let mut vi = 0i64;
         for (field, pf) in &where_proc {
+            let field_esc = escape_sql_ident(field);
             if matches!(pf.value, Value::Null) {
-                cond_parts.push(format!("`{field}` IS NULL").into_bytes());
+                cond_parts.push(format!("`{field_esc}` IS NULL").into_bytes());
             } else {
-                let mut part = format!("`{field}` = ").into_bytes();
-                part.extend_from_slice(&pf.format);
+                let mut part = format!("`{field_esc}` = ").into_bytes();
+                part.extend_from_slice(sanitize_wpdb_format(&pf.format));
                 cond_parts.push(part);
                 values.insert(Key::Int(vi), pf.value.clone());
                 vi += 1;
             }
         }
 
-        let mut sql = format!("DELETE FROM `{table}` WHERE ").into_bytes();
+        let mut sql = format!("DELETE FROM `{table_esc}` WHERE ").into_bytes();
         for (i, p) in cond_parts.iter().enumerate() {
             if i > 0 {
                 sql.extend_from_slice(b" AND ");
@@ -1500,5 +1506,17 @@ impl Wpdb {
         } else {
             ColInfoValue::Null
         }
+    }
+}
+
+fn escape_sql_ident(ident: &str) -> String {
+    ident.replace('`', "``")
+}
+
+fn sanitize_wpdb_format(fmt: &[u8]) -> &'static [u8] {
+    match fmt {
+        b"%d" => b"%d",
+        b"%f" => b"%f",
+        _ => b"%s",
     }
 }

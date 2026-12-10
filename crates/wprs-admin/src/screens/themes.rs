@@ -271,12 +271,49 @@ fn version_at_least(current: &str, required: &str) -> bool {
     true
 }
 
+fn intern_theme_str(s: String) -> &'static str {
+    static POOL: std::sync::OnceLock<std::sync::RwLock<std::collections::HashSet<&'static str>>> =
+        std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| std::sync::RwLock::new(std::collections::HashSet::new()));
+    if let Ok(guard) = pool.read()
+        && let Some(&existing) = guard.get(s.as_str())
+    {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(s.into_boxed_str());
+    if let Ok(mut guard) = pool.write() {
+        guard.insert(leaked);
+    }
+    leaked
+}
+
+fn dropin_installed() -> Vec<Installed> {
+    crate::dropin::discovered_themes()
+        .into_iter()
+        .map(|t| {
+            let css = crate::dropin::dropin_theme_style_css(&t);
+            let shot = crate::dropin::dropin_theme_screenshot(&t.root);
+            Installed {
+                stylesheet: intern_theme_str(t.slug),
+                style_css: intern_theme_str(css),
+                screenshot: intern_theme_str(shot),
+                bundled: None,
+            }
+        })
+        .collect()
+}
+
 /// The installed themes (search_theme_directories() order), without updating
 /// the `theme_roots` site transient.
 pub fn installed_uncached(ctx: &mut Ctx) -> Result<Vec<Installed>> {
     // asort( $found_themes ): by "dir/style.css".
     let mut themes: Vec<Installed> = bundled::ALL.iter().map(|t| Installed::of(t)).collect();
     themes.extend(classic_installed(ctx)?);
+    for dropin in dropin_installed() {
+        if !themes.iter().any(|t| t.stylesheet == dropin.stylesheet) {
+            themes.push(dropin);
+        }
+    }
     themes.sort_by_key(|t| format!("{}/style.css", t.stylesheet));
     Ok(themes)
 }
@@ -296,6 +333,7 @@ pub fn installed(ctx: &mut Ctx) -> Result<Vec<Installed>> {
         {
             let mut from_cache: Vec<Installed> = Vec::new();
             let all_classic = classic_installed(ctx)?;
+            let all_dropin = dropin_installed();
             for (k, v) in cached.iter() {
                 if v != &Value::String(b"/themes".to_vec()) {
                     continue;
@@ -307,13 +345,12 @@ pub fn installed(ctx: &mut Ctx) -> Result<Vec<Installed>> {
                 let slug_str = String::from_utf8_lossy(&slug);
                 if let Some(t) = bundled::by_stylesheet(&slug_str) {
                     from_cache.push(Installed::of(t));
-                } else if let Some(t) = all_classic.iter().find(|t| t.stylesheet == slug_str) {
-                    from_cache.push(Installed {
-                        stylesheet: t.stylesheet,
-                        style_css: t.style_css,
-                        screenshot: t.screenshot,
-                        bundled: t.bundled,
-                    });
+                } else if let Some(t) = all_classic
+                    .iter()
+                    .chain(all_dropin.iter())
+                    .find(|t| t.stylesheet == slug_str)
+                {
+                    from_cache.push(*t);
                 }
             }
             return Ok(from_cache);
@@ -565,7 +602,7 @@ fn prepare_themes(
     let encoded = lossy(&wprs_formatting::query_arg::urlencode(
         current_uri.as_bytes(),
     ));
-    let wp_version = "7.1.4";
+    let wp_version = "7.2";
     let mut prepared = Vec::new();
     let mut json = Vec::new();
     for d in data {
@@ -871,6 +908,7 @@ pub fn named_theme(ctx: &mut Ctx, stylesheet: &[u8]) -> Result<Option<Installed>
     }
     Ok(classic_installed(ctx)?
         .into_iter()
+        .chain(dropin_installed())
         .find(|t| t.stylesheet == name))
 }
 

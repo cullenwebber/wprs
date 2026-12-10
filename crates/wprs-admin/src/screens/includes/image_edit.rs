@@ -527,6 +527,81 @@ fn image_edit_apply_changes(editor: &mut Editor, changes: &[Json]) -> Result<()>
 }
 
 /// `get_attached_file( $attachment_id )` using the post-meta object cache.
+fn is_safe_upload_basename(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.contains("..")
+    {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+/// Resolve an attachment path strictly inside `basedir`, rejecting `..`
+/// traversal, NUL/backslash escapes, absolute paths outside `basedir`, and
+/// symlinks whose canonical target escapes `basedir`.
+fn resolve_contained_upload_path(basedir: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') {
+        return None;
+    }
+    let raw_path = Path::new(raw);
+    if raw_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let candidate = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        basedir.join(raw_path)
+    };
+    if let Ok(canon_base) = std::fs::canonicalize(basedir) {
+        if std::fs::symlink_metadata(&candidate).is_ok() {
+            let canon_candidate = std::fs::canonicalize(&candidate).ok()?;
+            if !canon_candidate.starts_with(&canon_base) || canon_candidate == canon_base {
+                return None;
+            }
+            return Some(canon_candidate);
+        }
+        // Target does not exist yet: canonicalize nearest existing ancestor to
+        // catch symlinked parent directories escaping `basedir`.
+        let mut ancestor = candidate.parent();
+        let mut tail = vec![candidate.file_name()?.to_os_string()];
+        while let Some(dir) = ancestor {
+            if dir.exists() {
+                let canon_anc = std::fs::canonicalize(dir).ok()?;
+                if !canon_anc.starts_with(&canon_base) {
+                    return None;
+                }
+                let mut resolved = canon_anc;
+                for seg in tail.into_iter().rev() {
+                    resolved.push(seg);
+                }
+                if !resolved.starts_with(&canon_base) || resolved == canon_base {
+                    return None;
+                }
+                return Some(resolved);
+            }
+            if let Some(name) = dir.file_name() {
+                tail.push(name.to_os_string());
+            }
+            ancestor = dir.parent();
+        }
+        return None;
+    }
+    // `basedir` does not exist on disk yet: still enforce lexical containment.
+    if !candidate.starts_with(basedir) || candidate == basedir {
+        return None;
+    }
+    Some(candidate)
+}
+
 fn cached_attached_file_path(ctx: &mut Ctx, attachment_id: i64) -> Result<Option<PathBuf>> {
     if attachment_id <= 0 {
         return Ok(None);
@@ -546,15 +621,10 @@ fn cached_attached_file_path(ctx: &mut Ctx, attachment_id: i64) -> Result<Option
     }
     let file_str = String::from_utf8(raw)
         .map_err(|_| "Unsupported: non-UTF-8 _wp_attached_file path".to_string())?;
-    let path = PathBuf::from(&file_str);
-    if path.is_absolute() {
-        Ok(Some(path))
-    } else {
-        let Some(basedir) = ctx.uploads_basedir() else {
-            return Ok(None);
-        };
-        Ok(Some(basedir.join(path)))
-    }
+    let Some(basedir) = ctx.uploads_basedir() else {
+        return Ok(None);
+    };
+    Ok(resolve_contained_upload_path(&basedir, &file_str))
 }
 
 fn path_join(base: &Path, child: &str) -> String {
@@ -781,10 +851,10 @@ fn stream_preview_image(
     let Some(dir) = ctx.uploads_basedir() else {
         return Ok(None);
     };
-    if file.is_empty() || file.starts_with('/') || file.contains("..") {
+    let Some(safe_path) = resolve_contained_upload_path(&dir, &file) else {
         return Ok(None);
-    }
-    let Some((_, mut editor)) = open_editor(dir.join(file))? else {
+    };
+    let Some((_, mut editor)) = open_editor(safe_path)? else {
         return Ok(None);
     };
     if let Some(raw_history) = history
@@ -1407,12 +1477,20 @@ fn wp_restore_image(ctx: &mut Ctx, post_id: i64) -> Result<ImageEditMessage> {
             backup_sizes.insert(key(&format!("full-{suffix}")), Value::Array(backup));
         }
 
-        let restored_file = dirname.join(&orig_file);
-        restored = update_attached_file(ctx, post_id, &restored_file)?;
-
         let Some(basedir) = ctx.uploads_basedir() else {
             return unsupported("image restore without a configured content directory");
         };
+        if !is_safe_upload_basename(&orig_file) {
+            return Ok(ImageEditMessage::err("Image metadata is inconsistent."));
+        }
+        let candidate = dirname.join(&orig_file);
+        let Some(restored_file) =
+            resolve_contained_upload_path(&basedir, &candidate.to_string_lossy())
+        else {
+            return Ok(ImageEditMessage::err("Image metadata is inconsistent."));
+        };
+        restored = update_attached_file(ctx, post_id, &restored_file)?;
+
         let rel = wprs_rest::media_writes::relative_upload_path(&restored_file, &basedir);
         meta_arr.insert(key("file"), Value::String(rel));
         if let Some(w) = data.get(&key("width")).cloned() {
@@ -1429,6 +1507,13 @@ fn wp_restore_image(ctx: &mut Ctx, post_id: i64) -> Result<ImageEditMessage> {
     for default_size in &default_sizes {
         let orig_key = format!("{}-orig", default_size.name);
         if let Some(Value::Array(data)) = backup_sizes.get(&key(&orig_key)).cloned() {
+            let subsize_file_ok = match data.get(&key("file")) {
+                Some(Value::String(s)) => is_safe_upload_basename(&lossy(s)),
+                _ => false,
+            };
+            if !subsize_file_ok {
+                continue;
+            }
             if let Some(Value::Array(meta_sizes)) = meta_arr.get(&key("sizes"))
                 && let Some(Value::Array(cur)) = meta_sizes.get(&key(&default_size.name))
                 && cur.get(&key("file")) != data.get(&key("file"))
@@ -1494,13 +1579,10 @@ fn attached_file_path(ctx: &mut Ctx, post_id: i64) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
     let rel_str = String::from_utf8_lossy(&rel);
-    if rel_str.starts_with('/') {
-        return Ok(Some(PathBuf::from(rel_str.as_ref())));
-    }
     let Some(basedir) = ctx.uploads_basedir() else {
         return unsupported("image cropping without a configured content directory");
     };
-    Ok(Some(basedir.join(rel_str.as_ref())))
+    Ok(resolve_contained_upload_path(&basedir, &rel_str))
 }
 
 /// `WP_Site_Icon::additional_sizes()`: the 5 site icon sub-sizes (< 512px) in
@@ -1846,4 +1928,54 @@ fn ajax_crop_image(
         charset,
         &json!({"success": true, "data": prepared}),
     )
+}
+
+#[cfg(test)]
+mod path_containment_tests {
+    use super::*;
+
+    #[test]
+    fn upload_containment_rejects_traversal_absolute_and_symlinks() {
+        let root =
+            std::env::temp_dir().join(format!("wprs-image-edit-test-{}", std::process::id()));
+        let uploads = root.join("uploads");
+        let sub = uploads.join("2026/04");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&sub).expect("create uploads");
+
+        let valid_img = sub.join("photo.png");
+        std::fs::write(&valid_img, b"png").expect("write valid");
+        let outside = root.join("secret.txt");
+        std::fs::write(&outside, b"secret").expect("write outside");
+
+        assert!(is_safe_upload_basename("photo.png"));
+        assert!(!is_safe_upload_basename("../secret.txt"));
+        assert!(!is_safe_upload_basename("/etc/passwd"));
+        assert!(!is_safe_upload_basename("sub/photo.png"));
+        assert!(!is_safe_upload_basename("a\\b.png"));
+        assert!(!is_safe_upload_basename("bad\0.png"));
+
+        assert!(resolve_contained_upload_path(&uploads, "2026/04/photo.png").is_some());
+        assert!(
+            resolve_contained_upload_path(&uploads, &valid_img.to_string_lossy()).is_some(),
+            "absolute path strictly inside uploads should be allowed"
+        );
+        assert!(resolve_contained_upload_path(&uploads, "../../secret.txt").is_none());
+        assert!(resolve_contained_upload_path(&uploads, "2026/04/../../../secret.txt").is_none());
+        assert!(resolve_contained_upload_path(&uploads, "/etc/passwd").is_none());
+        assert!(resolve_contained_upload_path(&uploads, &outside.to_string_lossy()).is_none());
+        assert!(resolve_contained_upload_path(&uploads, "2026/04/bad\0.png").is_none());
+
+        #[cfg(unix)]
+        {
+            let link = sub.join("escape.png");
+            std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+            assert!(
+                resolve_contained_upload_path(&uploads, "2026/04/escape.png").is_none(),
+                "symlink pointing outside uploads must be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

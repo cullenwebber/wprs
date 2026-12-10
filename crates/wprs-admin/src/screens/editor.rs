@@ -408,7 +408,10 @@ pub(crate) fn post_action(
                 ctx.table_prefix()
             ))
             .map_err(|e| e.to_string())?;
-        let display_name = rows.first().map_or_else(String::new, |name| lossy(name));
+        let display_name = match rows.first() {
+            Some(name) => super::page::esc_html(ctx, name)?,
+            None => String::new(),
+        };
         let message =
             format!("You cannot move this item to the Trash. {display_name} is currently editing.");
         return die(ctx, admin, &message, None, 409);

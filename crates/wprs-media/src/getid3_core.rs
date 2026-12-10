@@ -3594,10 +3594,15 @@ impl GetId3Id3v2 {
                 )
                 .unwrap_or(Value::Int(0));
                 frame.insert(k("decompressed_size"), dsz);
+                const MAX_ID3_FRAME_DECOMPRESSED: u64 = 4 * 1024 * 1024;
                 let comp = slice_bytes(&d, 4, None);
-                let mut dec = ZlibDecoder::new(comp.as_slice());
+                let mut dec =
+                    ZlibDecoder::new(comp.as_slice()).take(MAX_ID3_FRAME_DECOMPRESSED + 1);
                 let mut out = Vec::new();
-                if dec.read_to_end(&mut out).is_ok() && !out.is_empty() {
+                if dec.read_to_end(&mut out).is_ok()
+                    && !out.is_empty()
+                    && (out.len() as u64) <= MAX_ID3_FRAME_DECOMPRESSED
+                {
                     frame.insert(k("data"), vb(&out));
                 } else {
                     g.warning(

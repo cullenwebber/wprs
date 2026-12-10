@@ -226,6 +226,58 @@ const SAVE_SPACES: &[&str] = &[
     "%e2%80%af",
 ];
 
+/// PHP `urldecode()` on a byte slice (`+` -> space, `%XX` -> raw byte).
+fn urldecode(input: &[u8]) -> Vec<u8> {
+    let hex = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if input[i] == b'%'
+            && i + 2 < input.len()
+            && let (Some(hi), Some(lo)) = (hex(input[i + 1]), hex(input[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(input[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `formatting.php::wp_truncate_slug( $slug, $length = 200 )` (WordPress 7.2).
+///
+/// Truncates a slug to `length` bytes on a UTF-8 character boundary so
+/// percent-encoded non-ASCII sequences are never cut in half, then trims
+/// trailing hyphens.
+pub fn wp_truncate_slug(slug: &[u8], length: usize) -> Vec<u8> {
+    let mut out = if slug.len() > length {
+        let decoded = urldecode(slug);
+        if decoded.as_slice() == slug {
+            slug[..length].to_vec()
+        } else {
+            crate::accents::utf8_uri_encode(&decoded, length as i64, true)
+        }
+    } else {
+        slug.to_vec()
+    };
+    while out.last() == Some(&b'-') {
+        out.pop();
+    }
+    out
+}
+
 /// formatting.php::sanitize_title_with_dashes.
 pub fn sanitize_title_with_dashes<E>(title: &[u8], save: bool) -> Result<Vec<u8>, EscapeError<E>> {
     let title = strip_tags(title);
@@ -392,5 +444,16 @@ mod tests {
     fn helpers() {
         assert_eq!(entities(b"a&x;b&;;c&\n;d"), b"abc&\n;d");
         assert_eq!(strip_octets(b"a%2Fb%zz"), b"ab%zz");
+    }
+
+    #[test]
+    fn wp72_truncate_slug_preserves_utf8_boundaries_and_trims_dashes() {
+        assert_eq!(wp_truncate_slug(b"hello-world", 200), b"hello-world");
+        assert_eq!(wp_truncate_slug(b"hello-world", 6), b"hello");
+        assert_eq!(wp_truncate_slug(b"abc---", 10), b"abc");
+        // Percent-encoded UTF-8 (`é` is `%c3%a9`, 6 bytes): truncating at 8
+        // bytes must not split the second `%c3%a9`, so only one `é` fits.
+        assert_eq!(wp_truncate_slug(b"a%c3%a9%c3%a9", 8), b"a%c3%a9");
+        assert_eq!(wp_truncate_slug(b"a%c3%a9%c3%a9", 13), b"a%c3%a9%c3%a9");
     }
 }

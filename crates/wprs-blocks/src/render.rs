@@ -166,29 +166,32 @@ pub trait RenderContext: HookContext {
         Ok(None)
     }
     /// WP_Duotone::render_duotone_support for a block with a duotone
-    /// attribute or a global-styles duotone preset. None keeps the branch
-    /// explicit.
+    /// attribute or a global-styles duotone preset. Returns `Ok(None)` when
+    /// `content` is unchanged (zero-copy no-op).
     fn render_duotone_support(
         &mut self,
         _block: &Value,
         _content: &[u8],
     ) -> Result<Option<Vec<u8>>, RenderError> {
-        Ok(None)
+        unsupported("duotone block support")
     }
-    /// Theme-aware layout support. None keeps unported branches explicit.
+    /// Theme-aware layout support. Returns `Ok(None)` when `content` is
+    /// unchanged (zero-copy no-op).
     fn render_layout_support(
         &mut self,
         _block: &Value,
         _content: &[u8],
     ) -> Result<Option<Vec<u8>>, RenderError> {
-        Ok(None)
+        unsupported("layout block support")
     }
+    /// wp_render_block_states_support. Returns `Ok(None)` when `content` is
+    /// unchanged (zero-copy no-op).
     fn render_states_support(
         &mut self,
         _block: &Value,
         _content: &[u8],
     ) -> Result<Option<Vec<u8>>, RenderError> {
-        Ok(None)
+        unsupported("block pseudo-state and responsive styles")
     }
     /// wp_render_block_visibility_support for a non-empty
     /// `metadata.blockVisibility.viewport` array. None keeps it explicit.
@@ -200,13 +203,14 @@ pub trait RenderContext: HookContext {
         Ok(None)
     }
     /// navigation.php::block_core_navigation_add_support_classes_to_container
-    /// for a non-empty core/navigation block. None keeps it explicit.
+    /// for a non-empty core/navigation block. Returns `Ok(None)` when `content`
+    /// is unchanged (zero-copy no-op).
     fn navigation_container_classes(
         &mut self,
         _block: &Value,
         _content: &[u8],
     ) -> Result<Option<Vec<u8>>, RenderError> {
-        Ok(None)
+        unsupported("navigation container support classes")
     }
     /// wp_render_block_style_variation_support_styles for a parsed block whose
     /// className names a style variation.
@@ -273,6 +277,21 @@ pub trait RenderContext: HookContext {
         _content: &[u8],
     ) -> Result<Option<Vec<u8>>, RenderError> {
         Ok(None)
+    }
+
+    /// Whether an active compiled-in plugin registered a dynamic block for `name`.
+    fn has_plugin_dynamic_block(&self, _name: &[u8]) -> bool {
+        false
+    }
+
+    /// Render a plugin-registered dynamic Gutenberg block.
+    fn render_plugin_dynamic_block(
+        &mut self,
+        _name: &[u8],
+        _attrs: &PhpArray,
+        _inner_html: &[u8],
+    ) -> Option<Vec<u8>> {
+        None
     }
 }
 
@@ -713,99 +732,84 @@ struct FastHooks {
 
 #[derive(Debug, Default)]
 struct ActiveFastHooks {
-    cached: Option<FastHooks>,
-    depth: u32,
+    cached: Option<(u64, FastHooks)>,
 }
 
 impl FastHooks {
     fn detect<C: RenderContext>(ctx: &mut C) -> Self {
-        if let Some(cached) = ctx
+        let hook_gen = ctx.hooks().mutation_gen();
+        if let Some((cached_gen, cached)) = ctx
             .render_state()
             .features
             .get_mut::<ActiveFastHooks>()
             .cached
-            && cached.all_default
+            && cached_gen == hook_gen
         {
-            // Fast 5-count check while nested inside an already-verified render pass.
-            if !ctx.hooks().observes_filter("all")
-                && ctx.hooks().callback_count("pre_render_block") == PRE_RENDER_BLOCK_DEFAULTS.len()
-                && ctx.hooks().callback_count("render_block_data")
-                    == RENDER_BLOCK_DATA_DEFAULTS.len()
-                && ctx.hooks().callback_count("render_block_context")
-                    == RENDER_BLOCK_CONTEXT_DEFAULTS.len()
-                && ctx.hooks().callback_count("render_block") == RENDER_BLOCK_DEFAULTS.len()
-            {
-                return cached;
+            return cached;
+        }
+        let detected = if ctx.hooks().observes_filter("all") {
+            Self {
+                all_default: false,
+                group_default: false,
+                image_default: false,
+                paragraph_default: false,
+                details_default: false,
             }
-        }
-        if ctx.hooks().observes_filter("all") {
-            return Self {
-                all_default: false,
-                group_default: false,
-                image_default: false,
-                paragraph_default: false,
-                details_default: false,
-            };
-        }
-        let all_default = hook_matches_exact(ctx, "pre_render_block", PRE_RENDER_BLOCK_DEFAULTS)
-            && hook_matches_exact(ctx, "render_block_data", RENDER_BLOCK_DATA_DEFAULTS)
-            && hook_matches_exact(ctx, "render_block_context", RENDER_BLOCK_CONTEXT_DEFAULTS)
-            && hook_matches_exact(ctx, "render_block", RENDER_BLOCK_DEFAULTS);
-        if !all_default {
-            return Self {
-                all_default: false,
-                group_default: false,
-                image_default: false,
-                paragraph_default: false,
-                details_default: false,
-            };
-        }
-        Self {
-            all_default: true,
-            group_default: hook_matches_exact(
-                ctx,
-                "render_block_core/group",
-                RENDER_BLOCK_GROUP_DEFAULTS,
-            ),
-            image_default: hook_matches_exact(
-                ctx,
-                "render_block_core/image",
-                RENDER_BLOCK_IMAGE_DEFAULTS,
-            ),
-            paragraph_default: hook_matches_exact(
-                ctx,
-                "render_block_core/paragraph",
-                RENDER_BLOCK_PARAGRAPH_DEFAULTS,
-            ),
-            details_default: hook_matches_exact(
-                ctx,
-                "render_block_core/details",
-                RENDER_BLOCK_DETAILS_DEFAULTS,
-            ),
-        }
+        } else {
+            let all_default =
+                hook_matches_exact(ctx, "pre_render_block", PRE_RENDER_BLOCK_DEFAULTS)
+                    && hook_matches_exact(ctx, "render_block_data", RENDER_BLOCK_DATA_DEFAULTS)
+                    && hook_matches_exact(
+                        ctx,
+                        "render_block_context",
+                        RENDER_BLOCK_CONTEXT_DEFAULTS,
+                    )
+                    && hook_matches_exact(ctx, "render_block", RENDER_BLOCK_DEFAULTS);
+            if !all_default {
+                Self {
+                    all_default: false,
+                    group_default: false,
+                    image_default: false,
+                    paragraph_default: false,
+                    details_default: false,
+                }
+            } else {
+                Self {
+                    all_default: true,
+                    group_default: hook_matches_exact(
+                        ctx,
+                        "render_block_core/group",
+                        RENDER_BLOCK_GROUP_DEFAULTS,
+                    ),
+                    image_default: hook_matches_exact(
+                        ctx,
+                        "render_block_core/image",
+                        RENDER_BLOCK_IMAGE_DEFAULTS,
+                    ),
+                    paragraph_default: hook_matches_exact(
+                        ctx,
+                        "render_block_core/paragraph",
+                        RENDER_BLOCK_PARAGRAPH_DEFAULTS,
+                    ),
+                    details_default: hook_matches_exact(
+                        ctx,
+                        "render_block_core/details",
+                        RENDER_BLOCK_DETAILS_DEFAULTS,
+                    ),
+                }
+            }
+        };
+        ctx.render_state()
+            .features
+            .get_mut::<ActiveFastHooks>()
+            .cached = Some((hook_gen, detected));
+        detected
     }
 }
 
 fn with_fast_hooks<C: RenderContext, T>(ctx: &mut C, f: impl FnOnce(&mut C, FastHooks) -> T) -> T {
     let fast = FastHooks::detect(ctx);
-    {
-        let active = ctx.render_state().features.get_mut::<ActiveFastHooks>();
-        active.depth += 1;
-        if active.depth == 1 && fast.all_default {
-            active.cached = Some(fast);
-        } else if !fast.all_default {
-            active.cached = None;
-        }
-    }
-    let out = f(ctx, fast);
-    {
-        let active = ctx.render_state().features.get_mut::<ActiveFastHooks>();
-        active.depth = active.depth.saturating_sub(1);
-        if active.depth == 0 {
-            active.cached = None;
-        }
-    }
-    out
+    f(ctx, fast)
 }
 
 fn next_gallery_uniqid() -> Vec<u8> {
@@ -833,6 +837,23 @@ fn next_gallery_uniqid() -> Vec<u8> {
         }
     }
     format!("{:08x}{:05x}", micros / 1_000_000, micros % 1_000_000).into_bytes()
+}
+
+/// Checks whether a block `style` value (or any nested `:`/`@` state) contains
+/// a non-blank `css` string (WordPress 7.2 `custom-css.php`).
+fn style_has_custom_css(style: &Value) -> bool {
+    let Value::Array(arr) = style else {
+        return false;
+    };
+    if let Some(Value::String(css)) = arr.get_bytes(b"css")
+        && css.iter().any(|c| !b" \t\n\r\0\x0b".contains(c))
+    {
+        return true;
+    }
+    arr.iter().any(|(k, v)| {
+        matches!(k, Key::String(bytes) if bytes.starts_with(b":") || bytes.starts_with(b"@"))
+            && style_has_custom_css(v)
+    })
 }
 
 fn apply_default_render_block_data<'a, C: RenderContext>(
@@ -960,9 +981,8 @@ fn apply_default_render_block_data<'a, C: RenderContext>(
         }
     }
     // 8. wp_render_custom_css_support_styles
-    if let Some(Value::String(css)) = block_attr(&block, &["style", "css"])
-        && css.iter().any(|c| !b" \t\n\r\0\x0b".contains(c))
-        && block_has_support(block_type, &["customCSS"], true)
+    if block_type.is_none_or(|t| t.flags.custom_css)
+        && block_attr(&block, &["style"]).is_some_and(style_has_custom_css)
     {
         let mut v = block_value(&block);
         if let Some(layout) = parent_layout
@@ -1029,6 +1049,13 @@ fn apply_default_render_block_context<C: RenderContext>(
     Ok(provided)
 }
 
+fn style_has_state_or_viewport(style: &PhpArray) -> bool {
+    style.iter().any(|(k, v)| {
+        matches!(k, Key::String(bytes) if bytes.starts_with(b":") || bytes.starts_with(b"@"))
+            && matches!(v, Value::Array(arr) if !arr.is_empty())
+    })
+}
+
 fn apply_default_render_block_filters<C: RenderContext>(
     ctx: &mut C,
     block: &Block,
@@ -1036,16 +1063,27 @@ fn apply_default_render_block_filters<C: RenderContext>(
     parent_layout: Option<&Value>,
     mut content: Vec<u8>,
 ) -> Result<Vec<u8>, RenderError> {
+    let supports_layout = block_type.is_some_and(|t| t.flags.layout);
     let mut shallow_cache: Option<Value> = None;
     let shallow_for = |cache: &mut Option<Value>| {
         if cache.is_none() {
-            *cache = Some(shallow_block_value(block, parent_layout, true));
+            *cache = Some(shallow_block_value(block, parent_layout, supports_layout));
         }
     };
 
+    let attrs_arr = match &block.attrs {
+        Value::Array(a) if !a.is_empty() => Some(a),
+        _ => None,
+    };
+    let style_arr = attrs_arr.and_then(|a| match a.get_bytes(b"style") {
+        Some(Value::Array(s)) if !s.is_empty() => Some(s),
+        _ => None,
+    });
+
     // 1. wp_render_typography_support
-    if !empty(block_attr(block, &["fitText"]))
-        || block_attr(block, &["style", "typography", "fontSize"])
+    if attrs_arr.is_some_and(|a| !empty(a.get_bytes(b"fitText")))
+        || style_arr
+            .and_then(|s| registry::array_get(s, &["typography", "fontSize"]))
             .is_some_and(|v| !matches!(v, Value::Null))
     {
         shallow_for(&mut shallow_cache);
@@ -1063,8 +1101,8 @@ fn apply_default_render_block_filters<C: RenderContext>(
     // 3. _wp_add_block_level_presets_class
     if !content.is_empty()
         && content != b"0"
-        && block_has_support(block_type, &["__experimentalSettings"], false)
-        && !empty(block_attr(block, &["settings"]))
+        && block_type.is_some_and(|t| t.flags.experimental_settings)
+        && !empty(attrs_arr.and_then(|a| a.get_bytes(b"settings")))
     {
         let mut full = block_value(block);
         if let Some(layout) = parent_layout
@@ -1076,30 +1114,37 @@ fn apply_default_render_block_filters<C: RenderContext>(
         content = add_first_class_owned(content, &class_name);
     }
     // 4. wp_render_elements_class_name
-    if let Some(class) = attrs_class_with_prefix(block, b"wp-elements-") {
+    if attrs_arr.is_some()
+        && let Some(class) = attrs_class_with_prefix(block, b"wp-elements-")
+    {
         content = add_first_class_owned(content, class);
     }
     // 5. wp_render_layout_support_flag
-    let supports_layout = block_has_support(block_type, &["layout"], false)
-        || block_has_support(block_type, &["__experimentalLayout"], false);
     let has_child_or_viewport_layout = !supports_layout
-        && matches!(block_attr(block, &["style"]), Some(Value::Array(s))
-            if s.get_bytes(b"layout").is_some_and(|v| !matches!(v, Value::Null))
-                || s.get_bytes(b"@mobile").is_some_and(|v| !matches!(v, Value::Null))
-                || s.get_bytes(b"@tablet").is_some_and(|v| !matches!(v, Value::Null)));
+        && style_arr.is_some_and(|s| {
+            s.get_bytes(b"layout")
+                .is_some_and(|v| !matches!(v, Value::Null))
+                || s.get_bytes(b"@mobile")
+                    .is_some_and(|v| !matches!(v, Value::Null))
+                || s.get_bytes(b"@tablet")
+                    .is_some_and(|v| !matches!(v, Value::Null))
+        });
     if supports_layout || has_child_or_viewport_layout {
         shallow_for(&mut shallow_cache);
         let v = shallow_cache.as_ref().expect("just set");
         if let Some(updated) = ctx.render_layout_support(v, &content)? {
             content = updated;
-        } else {
-            return unsupported("layout block support");
         }
     }
     // 6. wp_render_position_support
-    if block_has_support(block_type, &["position"], false)
-        && !empty(block_attr(block, &["style", "position"]))
-    {
+    let has_position_style = style_arr.is_some_and(|s| {
+        !empty(s.get_bytes(b"position"))
+            || s.iter().any(|(k, v)| {
+                matches!(k, Key::String(bytes) if bytes.starts_with(b"@"))
+                    && matches!(v, Value::Array(inner) if !empty(inner.get_bytes(b"position")))
+            })
+    });
+    if block_type.is_some_and(|t| t.flags.position) && has_position_style {
         shallow_for(&mut shallow_cache);
         let v = shallow_cache.as_ref().expect("just set");
         if let Some(updated) = ctx.render_position_support(v, &content)? {
@@ -1109,60 +1154,73 @@ fn apply_default_render_block_filters<C: RenderContext>(
         }
     }
     // 7. wp_render_dimensions_support
-    if block_has_support(block_type, &["dimensions", "aspectRatio"], false)
-        && !should_skip_serialization(block_type, "dimensions", Some("aspectRatio"))
-    {
-        shallow_for(&mut shallow_cache);
-        let v = shallow_cache.as_ref().expect("just set");
-        if let Value::String(updated) = dimensions_support(v, content)? {
-            content = updated;
-        } else {
-            content = Vec::new();
+    if block_type.is_some_and(|t| t.flags.dimensions_aspect_ratio) {
+        let has_dim = style_arr
+            .and_then(|s| match s.get_bytes(b"dimensions") {
+                Some(Value::Array(d)) => Some(d),
+                _ => None,
+            })
+            .is_some_and(|d| {
+                d.get_bytes(b"aspectRatio")
+                    .is_some_and(|v| !matches!(v, Value::Null))
+                    || d.get_bytes(b"minHeight")
+                        .is_some_and(|v| !matches!(v, Value::Null))
+            })
+            || attrs_arr
+                .and_then(|a| a.get_bytes(b"minHeight"))
+                .is_some_and(|v| !matches!(v, Value::Null));
+        if has_dim {
+            shallow_for(&mut shallow_cache);
+            let v = shallow_cache.as_ref().expect("just set");
+            if let Value::String(updated) = dimensions_support(v, content)? {
+                content = updated;
+            } else {
+                content = Vec::new();
+            }
         }
     }
     // 8. WP_Duotone::render_duotone_support
     if let Some(name) = block.name.as_deref()
-        && block_has_support(block_type, &["filter", "duotone"], false)
+        && block_type.is_some_and(|t| t.flags.duotone)
     {
-        let has_attribute = block_attr(block, &["style", "color", "duotone"])
+        let has_attribute = style_arr
+            .and_then(|s| registry::array_get(s, &["color", "duotone"]))
             .is_some_and(|v| !matches!(v, Value::Null));
         if has_attribute || ctx.global_duotone_enabled(name)? != Some(false) {
             shallow_for(&mut shallow_cache);
             let v = shallow_cache.as_ref().expect("just set");
             if let Some(updated) = ctx.render_duotone_support(v, &content)? {
                 content = updated;
-            } else {
-                return unsupported("duotone block support");
             }
         }
     }
     // 9. wp_render_background_support
+    if let Some(t) = block_type
+        && (t.flags.background_image || t.flags.background_gradient || t.flags.background_clip)
+        && style_arr
+            .and_then(|s| s.get_bytes(b"background"))
+            .is_some_and(|v| !matches!(v, Value::Null))
     {
-        let image = block_has_support(block_type, &["background", "backgroundImage"], false);
-        let gradient = block_has_support(block_type, &["background", "gradient"], false);
-        if (image || gradient)
-            && block_attr(block, &["style", "background"])
-                .is_some_and(|v| !matches!(v, Value::Null))
-        {
-            let skip_image = !image
-                || should_skip_serialization(block_type, "background", Some("backgroundImage"));
-            let skip_gradient =
-                !gradient || should_skip_serialization(block_type, "background", Some("gradient"));
-            if !(skip_image && skip_gradient) {
-                shallow_for(&mut shallow_cache);
-                let v = shallow_cache.as_ref().expect("just set");
-                if let Some(updated) = ctx.render_background_support(v, &content)? {
-                    content = updated;
-                } else {
-                    return unsupported("background block support");
-                }
+        let skip_image = !t.flags.background_image
+            || should_skip_serialization(Some(t), "background", Some("backgroundImage"));
+        let skip_gradient = !t.flags.background_gradient
+            || should_skip_serialization(Some(t), "background", Some("gradient"));
+        let skip_clip = !t.flags.background_clip
+            || should_skip_serialization(Some(t), "background", Some("backgroundClip"));
+        if !(skip_image && skip_gradient && skip_clip) {
+            shallow_for(&mut shallow_cache);
+            let v = shallow_cache.as_ref().expect("just set");
+            if let Some(updated) = ctx.render_background_support(v, &content)? {
+                content = updated;
+            } else {
+                return unsupported("background block support");
             }
         }
     }
     // 10. wp_render_block_style_variation_class_name
     if !content.is_empty()
         && content != b"0"
-        && let Some(Value::String(class)) = block_attr(block, &["className"])
+        && let Some(Value::String(class)) = attrs_arr.and_then(|a| a.get_bytes(b"className"))
         && !class.is_empty()
         && class != b"0"
         && wprs_php::contains_bytes(class, b"is-style-")
@@ -1174,11 +1232,13 @@ fn apply_default_render_block_filters<C: RenderContext>(
         }
     }
     // 11. wp_render_block_visibility_support
-    if let Some(t) = block_type {
-        let visibility = block_attr(block, &["metadata", "blockVisibility"]);
+    if let Some(t) = block_type
+        && let Some(attrs) = attrs_arr
+    {
+        let visibility = registry::array_get(attrs, &["metadata", "blockVisibility"]);
         if matches!(visibility, Some(Value::Bool(false))) {
             content.clear();
-        } else if block_has_support(Some(t), &["visibility"], true)
+        } else if t.flags.visibility
             && let Some(Value::Array(config)) = visibility
             && !config.is_empty()
             && let Some(viewport @ Value::Array(v)) = registry::array_get(config, &["viewport"])
@@ -1192,7 +1252,9 @@ fn apply_default_render_block_filters<C: RenderContext>(
         }
     }
     // 12. wp_render_custom_css_class_name
-    if let Some(class) = attrs_class_with_prefix(block, b"wp-custom-css-") {
+    if attrs_arr.is_some()
+        && let Some(class) = attrs_class_with_prefix(block, b"wp-custom-css-")
+    {
         let mut tags = TagProcessor::new(content);
         if tags.next_tag(None) {
             tags.add_class(b"has-custom-css");
@@ -1204,30 +1266,25 @@ fn apply_default_render_block_filters<C: RenderContext>(
     if block_type.is_some()
         && !content.is_empty()
         && content != b"0"
-        && matches!(
-            block_attr(block, &["style"]),
-            Some(Value::Array(s)) if !s.is_empty()
-        )
+        && style_arr.is_some_and(style_has_state_or_viewport)
     {
         shallow_for(&mut shallow_cache);
         let v = shallow_cache.as_ref().expect("just set");
         if let Some(updated) = ctx.render_states_support(v, &content)? {
             content = updated;
-        } else {
-            return unsupported("block pseudo-state and responsive styles");
         }
     }
     // 14. block_core_navigation_add_support_classes_to_container (priority 11)
     if block.name.as_deref() == Some(b"core/navigation") && !content.is_empty() && content != b"0" {
-        shallow_for(&mut shallow_cache);
-        let v = shallow_cache.as_ref().expect("just set");
-        if let Some(updated) = ctx.navigation_container_classes(v, &content)? {
-            content = updated;
-        } else if wprs_php::contains_bytes(&content, b"wp-states-")
-            || !empty(block_attr(block, &["style", "@mobile", "layout"]))
-            || !empty(block_attr(block, &["style", "@tablet", "layout"]))
-        {
-            return unsupported("navigation container support classes");
+        let needs_nav_container = wprs_php::contains_bytes(&content, b"wp-states-")
+            || !empty(style_arr.and_then(|s| registry::array_get(s, &["@mobile", "layout"])))
+            || !empty(style_arr.and_then(|s| registry::array_get(s, &["@tablet", "layout"])));
+        if needs_nav_container {
+            shallow_for(&mut shallow_cache);
+            let v = shallow_cache.as_ref().expect("just set");
+            if let Some(updated) = ctx.navigation_container_classes(v, &content)? {
+                content = updated;
+            }
         }
     }
     Ok(content)
@@ -1241,7 +1298,7 @@ fn render_block_fast<C: RenderContext>(
 ) -> Result<(Vec<u8>, Option<Block>, ProvidedContext), RenderError> {
     let block_type = parsed.name.as_deref().and_then(registry::get_registered);
     // 1. pre_render_block (_wp_add_block_level_preset_styles)
-    if block_has_support(block_type, &["__experimentalSettings"], false)
+    if block_type.is_some_and(|t| t.flags.experimental_settings)
         && !empty(block_attr(parsed, &["settings"]))
     {
         let val = block_value(parsed);
@@ -1306,13 +1363,7 @@ fn render_inner_fast<C: RenderContext>(
     fast: FastHooks,
 ) -> Result<Vec<u8>, RenderError> {
     let block_type = block.name.as_deref().and_then(registry::get_registered);
-    let mut interactive = false;
-    if let Some(t) = block_type {
-        let interactivity = registry::array_get(&t.supports, &["interactivity"]);
-        interactive = matches!(interactivity, Some(Value::Bool(true)))
-            || registry::array_get(&t.supports, &["interactivity", "interactive"])
-                .is_some_and(|v| !empty(Some(v)));
-    }
+    let interactive = block_type.is_some_and(|t| t.flags.interactive);
     let mut computed = None;
     if let Value::Array(attrs) = &block.attrs
         && registry::array_get(attrs, &["metadata", "bindings"]).is_some()
@@ -1493,6 +1544,20 @@ fn render_rest_fast<C: RenderContext>(
         content = rendered?.ok_or_else(|| {
             RenderError::Unsupported(format!("dynamic render callback for {}", t.name))
         })?;
+    } else if dynamic
+        && block_type.is_none()
+        && let Some(name) = block.name.as_deref()
+        && ctx.has_plugin_dynamic_block(name)
+    {
+        ran_dynamic = true;
+        let callback_block = callback_block.as_ref().unwrap_or(block);
+        let attrs = match &callback_block.attrs {
+            Value::Array(arr) => arr.clone(),
+            _ => PhpArray::new(),
+        };
+        if let Some(rendered) = ctx.render_plugin_dynamic_block(name, &attrs, &content) {
+            content = rendered;
+        }
     }
     if let Some(t) = block_type {
         for handle in &t.style_handles {
@@ -1980,13 +2045,7 @@ fn render_inner<C: RenderContext>(
     dynamic: bool,
 ) -> Result<Vec<u8>, RenderError> {
     let block_type = block.name.as_deref().and_then(registry::get_registered);
-    let mut interactive = false;
-    if let Some(t) = block_type {
-        let interactivity = registry::array_get(&t.supports, &["interactivity"]);
-        interactive = matches!(interactivity, Some(Value::Bool(true)))
-            || registry::array_get(&t.supports, &["interactivity", "interactive"])
-                .is_some_and(|v| !empty(Some(v)));
-    }
+    let interactive = block_type.is_some_and(|t| t.flags.interactive);
     let mut computed = None;
     if let Some(Value::Array(attrs)) = match &value {
         Value::Array(fields) => fields.get_bytes(b"attrs"),
@@ -2164,6 +2223,19 @@ fn render_rest<C: RenderContext>(
         content = rendered?.ok_or_else(|| {
             RenderError::Unsupported(format!("dynamic render callback for {}", t.name))
         })?;
+    } else if dynamic
+        && block_type.is_none()
+        && let Some(name) = block.name.as_deref()
+        && ctx.has_plugin_dynamic_block(name)
+    {
+        let callback_block = callback_block.as_ref().unwrap_or(block);
+        let attrs = match &callback_block.attrs {
+            Value::Array(arr) => arr.clone(),
+            _ => PhpArray::new(),
+        };
+        if let Some(rendered) = ctx.render_plugin_dynamic_block(name, &attrs, &content) {
+            content = rendered;
+        }
     }
     if let Some(t) = block_type {
         for handle in &t.style_handles {
@@ -2675,13 +2747,18 @@ pub fn register_defaults<C: RenderContext + 'static>(registry: &mut Registry<C>)
             let t = block_type_of(block);
             let supports = block_has_support(t, &["layout"], false)
                 || block_has_support(t, &["__experimentalLayout"], false);
-            if !supports && empty(attr(block, &["style"])) {
+            let has_child_or_viewport_layout = !supports
+                && matches!(attr(block, &["style"]), Some(Value::Array(s)) if !s.is_empty()
+                    && (s.get_bytes(b"layout").is_some_and(|v| !matches!(v, Value::Null))
+                        || s.get_bytes(b"@mobile").is_some_and(|v| !matches!(v, Value::Null))
+                        || s.get_bytes(b"@tablet").is_some_and(|v| !matches!(v, Value::Null))));
+            if !supports && !has_child_or_viewport_layout {
                 return Ok(Value::String(content_of(a)));
             }
             if let Some(content) = ctx.render_layout_support(block, content_slice(a))? {
                 return Ok(Value::String(content));
             }
-            unsupported("layout block support")
+            Ok(Value::String(content_of(a)))
         },
     );
     add(
@@ -2746,7 +2823,7 @@ pub fn register_defaults<C: RenderContext + 'static>(registry: &mut Registry<C>)
             if let Some(output) = ctx.render_duotone_support(block, content_slice(a))? {
                 return Ok(Value::String(output));
             }
-            unsupported("duotone block support")
+            Ok(Value::String(content_of(a)))
         },
     );
     add(
@@ -2875,8 +2952,11 @@ pub fn register_defaults<C: RenderContext + 'static>(registry: &mut Registry<C>)
             if block_name_ref(block).is_none() || slice.is_empty() || slice == b"0" {
                 return Ok(Value::String(slice.to_vec()));
             }
-            let style = attr(block, &["style"]);
-            if !matches!(style, Some(Value::Array(s)) if !s.is_empty())
+            let Some(Value::Array(style)) = attr(block, &["style"]) else {
+                return Ok(Value::String(slice.to_vec()));
+            };
+            if style.is_empty()
+                || !style_has_state_or_viewport(style)
                 || block_type_of(block).is_none()
             {
                 return Ok(Value::String(slice.to_vec()));
@@ -2884,7 +2964,7 @@ pub fn register_defaults<C: RenderContext + 'static>(registry: &mut Registry<C>)
             if let Some(content) = ctx.render_states_support(block, slice)? {
                 return Ok(Value::String(content));
             }
-            unsupported("block pseudo-state and responsive styles")
+            Ok(Value::String(slice.to_vec()))
         },
     );
     add(
@@ -2899,16 +2979,16 @@ pub fn register_defaults<C: RenderContext + 'static>(registry: &mut Registry<C>)
                 return Ok(Value::String(content_of(a)));
             }
             let slice = content_slice(a);
-            if let Some(content) = ctx.navigation_container_classes(block, slice)? {
-                return Ok(Value::String(content));
-            }
             if !wprs_php::contains_bytes(slice, b"wp-states-")
                 && empty(attr(block, &["style", "@mobile", "layout"]))
                 && empty(attr(block, &["style", "@tablet", "layout"]))
             {
                 return Ok(Value::String(slice.to_vec()));
             }
-            unsupported("navigation container support classes")
+            if let Some(content) = ctx.navigation_container_classes(block, slice)? {
+                return Ok(Value::String(content));
+            }
+            Ok(Value::String(slice.to_vec()))
         },
     );
     add(
@@ -3496,5 +3576,88 @@ mod fast_hooks_tests {
                 .remove("render_block_data", "wp_render_elements_support_styles", 10)
         );
         assert!(!FastHooks::detect(&mut ctx).all_default);
+    }
+
+    #[test]
+    fn states_support_skips_plain_styles_and_allows_zero_copy_noop() {
+        struct TrackingCtx {
+            hooks: Hooks<Self>,
+            render: RenderState,
+            states_calls: usize,
+            layout_calls: usize,
+        }
+        impl HookContext for TrackingCtx {
+            fn hooks(&mut self) -> &mut Hooks<Self> {
+                &mut self.hooks
+            }
+        }
+        impl RenderContext for TrackingCtx {
+            fn render_state(&mut self) -> &mut RenderState {
+                &mut self.render
+            }
+            fn render_layout_support(
+                &mut self,
+                _block: &Value,
+                _content: &[u8],
+            ) -> Result<Option<Vec<u8>>, RenderError> {
+                self.layout_calls += 1;
+                Ok(None)
+            }
+            fn render_states_support(
+                &mut self,
+                _block: &Value,
+                _content: &[u8],
+            ) -> Result<Option<Vec<u8>>, RenderError> {
+                self.states_calls += 1;
+                Ok(None)
+            }
+        }
+
+        let mut reg = Registry::<TrackingCtx>::default();
+        register_defaults(&mut reg);
+        let mut ctx = TrackingCtx {
+            hooks: Hooks::new(Arc::new(reg)),
+            render: RenderState::default(),
+            states_calls: 0,
+            layout_calls: 0,
+        };
+
+        // Plain style (color/spacing only) must NOT invoke render_states_support or render_layout_support.
+        let mut color = PhpArray::new();
+        color.insert(key("text"), Value::String(b"#111".to_vec()));
+        let mut plain_style = PhpArray::new();
+        plain_style.insert(key("color"), Value::Array(color));
+        let mut attrs = PhpArray::new();
+        attrs.insert(key("style"), Value::Array(plain_style));
+        let block = Block::from_parts(
+            Some(b"core/paragraph".to_vec()),
+            Value::Array(attrs),
+            Vec::new(),
+            b"<p>Hello</p>".to_vec(),
+            vec![Some(b"<p>Hello</p>".to_vec())],
+        );
+        let out = render_block(&mut ctx, &block).unwrap();
+        assert_eq!(out, b"<p class=\"wp-block-paragraph\">Hello</p>");
+        assert_eq!(ctx.states_calls, 0);
+        assert_eq!(ctx.layout_calls, 0);
+
+        // Style with a `@mobile` key invokes both supports, and Ok(None) keeps content intact.
+        let mut mobile = PhpArray::new();
+        mobile.insert(key("text"), Value::String(b"#222".to_vec()));
+        let mut state_style = PhpArray::new();
+        state_style.insert(key("@mobile"), Value::Array(mobile));
+        let mut attrs2 = PhpArray::new();
+        attrs2.insert(key("style"), Value::Array(state_style));
+        let block2 = Block::from_parts(
+            Some(b"core/paragraph".to_vec()),
+            Value::Array(attrs2),
+            Vec::new(),
+            b"<p>Go</p>".to_vec(),
+            vec![Some(b"<p>Go</p>".to_vec())],
+        );
+        let out2 = render_block(&mut ctx, &block2).unwrap();
+        assert_eq!(out2, b"<p class=\"wp-block-paragraph\">Go</p>");
+        assert_eq!(ctx.states_calls, 1);
+        assert_eq!(ctx.layout_calls, 1);
     }
 }

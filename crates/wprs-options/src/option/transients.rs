@@ -1,8 +1,8 @@
 //! Transient API port from pinned wp-includes/option.php. The default cache is
 //! request-owned; a process-wide backend and expiry policy remain separate work.
 use super::{
-    OptionError, OptionsWriteContext, add, delete as delete_option, get as get_option, load_all,
-    lookup, prime, string, update,
+    OptionError, OptionsWriteContext, add, delete as delete_option, get as get_option, has_key,
+    load_all_projected, prime, string, update,
 };
 use wprs_hooks::{apply_filters, do_action};
 use wprs_php::Value;
@@ -77,9 +77,9 @@ pub fn get<C: TransientContext>(ctx: &mut C, name: &str) -> Result<Value, Option
             .value
     } else {
         let option = format!("_transient_{name}");
-        let all = load_all(ctx, false)?;
+        let in_all = load_all_projected(ctx, false, |all| has_key(&all, option.as_bytes()))?;
         let mut value = None;
-        if lookup(&all, option.as_bytes()).is_none() {
+        if !in_all {
             let timeout_name = format!("_transient_timeout_{name}");
             prime(ctx, &[&option, &timeout_name])?;
             let expires = get_option(ctx, &timeout_name, None)?;

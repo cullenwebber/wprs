@@ -95,21 +95,33 @@ fn get_item<C: RestContext>(ctx: &mut C, call: &Call<'_>) -> Outcome {
         state.post = Some(post);
     }
     let name = name(call.matched, call.args);
-    if !crate::block_types::registered(name)
-        .is_some_and(|block| block.get_bytes(b"is_dynamic") == Some(&Value::Bool(true)))
-    {
+    let is_core_dynamic = crate::block_types::registered(name)
+        .is_some_and(|block| block.get_bytes(b"is_dynamic") == Some(&Value::Bool(true)));
+    let is_plugin_dynamic = !is_core_dynamic
+        && ctx
+            .plugin_dynamic_blocks()
+            .iter()
+            .any(|(n, _)| n.as_bytes() == name);
+    if !is_core_dynamic && !is_plugin_dynamic {
         return Ok(Err(RestErrorResponse {
             code: "block_invalid",
             message: "Invalid block.",
             status: 404,
         }));
     }
-    let attrs = match attributes(
-        name,
-        call.args.get_bytes(b"attributes").unwrap_or(&Value::Null),
-    ) {
-        Ok(attrs) => attrs,
-        Err(error) => return Ok(Ok(params::invalid_response(vec![error]))),
+    let attrs = if is_plugin_dynamic {
+        match call.args.get_bytes(b"attributes") {
+            Some(Value::Array(params)) => params.clone(),
+            _ => PhpArray::new(),
+        }
+    } else {
+        match attributes(
+            name,
+            call.args.get_bytes(b"attributes").unwrap_or(&Value::Null),
+        ) {
+            Ok(attrs) => attrs,
+            Err(error) => return Ok(Ok(params::invalid_response(vec![error]))),
+        }
     };
     let block = Block {
         name: Some(name.to_vec()),

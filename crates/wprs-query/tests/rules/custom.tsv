@@ -28,6 +28,11 @@ sitemap\.xml	index.php?sitemap=index
 .*wp-(atom|rdf|rss|rss2|feed|commentsrss2)\.php$	index.php?feed=old
 .*wp-app\.php(/.*)?$	index.php?error=403
 .*wp-register.php$	index.php?register=true
+random/?$	index.php?random=1
+random/author/([^/]+)/?$	index.php?author_name=$matches[1]&random=1
+random/topics/(.+?)/?$	index.php?category_name=$matches[1]&random=1
+random/labels/([^/]+)/?$	index.php?tag=$matches[1]&random=1
+random/type/([^/]+)/?$	index.php?post_format=$matches[1]&random=1
 feed/(feed|rdf|rss|rss2|atom)/?$	index.php?&feed=$matches[1]
 (feed|rdf|rss|rss2|atom)/?$	index.php?&feed=$matches[1]
 embed/?$	index.php?&embed=true

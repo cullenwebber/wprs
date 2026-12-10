@@ -21,6 +21,10 @@ struct Smilies {
     search: Vec<u8>,
     /// 256-bit bitmap of the first byte of every non-empty smiley in `trans`.
     first_bytes: [u64; 4],
+    /// 256-bit bitmap of 1-byte smileys (from custom `smilies` filters).
+    single_bytes: [u64; 4],
+    /// For each first byte, 256-bit bitmap of valid second bytes across `trans`.
+    second_bytes: Box<[[u64; 4]; 256]>,
     /// Contiguous range `(start, end)` in `trans` for each first byte.
     buckets: [(u32, u32); 256],
     /// True if any smiley key in `trans` is empty (custom `smilies` filter).
@@ -34,14 +38,29 @@ impl Smilies {
         if self.has_empty {
             return true;
         }
-        for (i, &b) in chunk.iter().enumerate() {
-            if (self.first_bytes[(b >> 6) as usize] & (1u64 << (b & 63))) != 0 {
-                let (start, end) = self.buckets[b as usize];
-                let rest = &chunk[i..];
-                for (key, _) in &self.trans[start as usize..end as usize] {
-                    if rest.starts_with(key) {
-                        return true;
-                    }
+        let len = chunk.len();
+        for i in 0..len {
+            let b = chunk[i];
+            let word_idx = (b >> 6) as usize;
+            let bit = 1u64 << (b & 63);
+            if (self.first_bytes[word_idx] & bit) == 0 {
+                continue;
+            }
+            if (self.single_bytes[word_idx] & bit) != 0 {
+                return true;
+            }
+            if i + 1 >= len {
+                continue;
+            }
+            let b2 = chunk[i + 1];
+            if (self.second_bytes[b as usize][(b2 >> 6) as usize] & (1u64 << (b2 & 63))) == 0 {
+                continue;
+            }
+            let (start, end) = self.buckets[b as usize];
+            let rest = &chunk[i..];
+            for (key, _) in &self.trans[start as usize..end as usize] {
+                if rest.starts_with(key) {
+                    return true;
                 }
             }
         }
@@ -143,6 +162,8 @@ fn build(mut trans: Vec<(Vec<u8>, Vec<u8>)>, sp: &[u8]) -> Smilies {
     }
     search.extend_from_slice(&[b")(?=".as_slice(), sp, b"|$)/m"].concat());
     let mut first_bytes = [0u64; 4];
+    let mut single_bytes = [0u64; 4];
+    let mut second_bytes = Box::new([[0u64; 4]; 256]);
     let mut buckets = [(0u32, 0u32); 256];
     let mut has_empty = false;
     for (idx, (smiley, _)) in trans.iter().enumerate() {
@@ -159,11 +180,18 @@ fn build(mut trans: Vec<(Vec<u8>, Vec<u8>)>, sp: &[u8]) -> Smilies {
         } else {
             entry.1 = pos + 1;
         }
+        if let Some(&second) = smiley.get(1) {
+            second_bytes[first as usize][(second >> 6) as usize] |= 1u64 << (second & 63);
+        } else {
+            single_bytes[(first >> 6) as usize] |= mask;
+        }
     }
     Smilies {
         trans,
         search,
         first_bytes,
+        single_bytes,
+        second_bytes,
         buckets,
         has_empty,
     }
@@ -180,17 +208,17 @@ pub fn convert_smilies<C: SmiliesContext>(ctx: &mut C, text: &[u8]) -> Result<Ve
     let Some(data) = ctx.smilies_state().data.clone() else {
         return Ok(text.to_vec());
     };
-    if text.is_empty() || !data.may_match(text) {
-        return Ok(text.to_vec());
+    if text.is_empty() {
+        return Ok(Vec::new());
     }
     let mut ignore: Option<&'static [u8]> = None;
     let mut output: Option<Vec<u8>> = None;
     let mut pos = 0usize;
     while pos < text.len() {
-        let (text_end, tag_end) = match text[pos..].iter().position(|&b| b == b'<') {
+        let (text_end, tag_end) = match wprs_php::find_byte(&text[pos..], b'<') {
             Some(lt_rel) => {
                 let lt = pos + lt_rel;
-                match text[lt + 1..].iter().position(|&b| b == b'>') {
+                match wprs_php::find_byte(&text[lt + 1..], b'>') {
                     Some(gt_rel) => (lt, Some(lt + 1 + gt_rel + 1)),
                     None => (text.len(), None),
                 }

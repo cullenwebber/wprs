@@ -15,8 +15,8 @@ use crate::{
     auth_required_code, can, list, text,
 };
 use wprs_auth::class_wp_application_passwords::{
-    AppPasswordError, AppPasswordStore, OPTION_KEY_IN_USE, USERMETA_KEY_APPLICATION_PASSWORDS,
-    WpApplicationPasswords,
+    AppPasswordCreatedEmail, AppPasswordError, AppPasswordStore, AppPasswordUserInfo,
+    OPTION_KEY_IN_USE, USERMETA_KEY_APPLICATION_PASSWORDS, WpApplicationPasswords,
 };
 use wprs_hooks::{HookContext, Hooks, apply_filters, do_action};
 use wprs_model::meta::{self, MetaType};
@@ -163,6 +163,69 @@ impl<C: RestContext> AppPasswordStore for StoreAdapter<'_, C> {
 
     fn lookup_app_password_user(&mut self, username: &str) -> Result<Option<i64>, String> {
         rest_lookup_user(self.ctx, username)
+    }
+
+    fn get_app_password_user_info(
+        &mut self,
+        user_id: i64,
+    ) -> Result<Option<AppPasswordUserInfo>, String> {
+        let prefix = self.ctx.table_prefix();
+        let rows = self
+            .ctx
+            .query_rows(&format!(
+                "SELECT ID, user_login, user_email, display_name FROM {prefix}users WHERE ID = {user_id} LIMIT 1"
+            ))
+            .map_err(|e| e.to_string())?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let get_col = |name: &str| {
+            row.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .and_then(|(_, v)| v.as_deref())
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default()
+        };
+        Ok(Some(AppPasswordUserInfo {
+            id: user_id,
+            display_name: get_col("display_name"),
+            user_login: get_col("user_login"),
+            user_email: get_col("user_email"),
+        }))
+    }
+
+    fn app_passwords_site_name(&mut self) -> String {
+        match wprs_options::get(self.ctx, "blogname", None) {
+            Ok(Value::String(b)) => String::from_utf8_lossy(&b).into_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn app_passwords_admin_email(&mut self) -> String {
+        match wprs_options::get(self.ctx, "admin_email", None) {
+            Ok(Value::String(b)) => String::from_utf8_lossy(&b).into_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn app_passwords_home_url(&mut self) -> String {
+        match wprs_options::get(self.ctx, "home", None) {
+            Ok(Value::String(b)) => String::from_utf8_lossy(&b).into_owned(),
+            _ => String::new(),
+        }
+    }
+
+    fn send_app_password_email(&mut self, email: &AppPasswordCreatedEmail) -> Result<bool, String> {
+        wprs_mail::wp_mail(
+            self.ctx,
+            Value::String(email.to.as_bytes().to_vec()),
+            Value::String(email.subject.as_bytes().to_vec()),
+            Value::String(email.message.as_bytes().to_vec()),
+            Value::String(email.headers.as_bytes().to_vec()),
+            Value::String(Vec::new()),
+        )
+        .map(|v| v.to_bool())
+        .map_err(|e| e.to_string())
     }
 }
 

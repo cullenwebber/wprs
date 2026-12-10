@@ -21,11 +21,13 @@ pub fn register_security_admin_page<C: WprsSecurityContext + 'static>(cx: &mut C
         AdminPageRegistration {
             meta: AdminPageMeta {
                 slug: ADMIN_PAGE_SLUG.to_owned(),
+                parent_slug: None,
                 page_title: "Security".to_owned(),
                 menu_title: "Security".to_owned(),
                 capability: "manage_options".to_owned(),
                 icon: "dashicons-shield".to_owned(),
                 position: 81,
+                ..Default::default()
             },
             handler: Arc::new(handle_admin_page),
         },
@@ -556,6 +558,19 @@ const STYLE_BLOCK: &str = r#"<style>
 .wprs-sec-num-grid { display: flex; flex-wrap: wrap; gap: 18px; }
 .wprs-sec-num-grid label { font-size: 13px; color: #1d2327; }
 .wprs-sec-num-grid input { margin-top: 4px; }
+@media screen and (max-width: 782px) {
+  .wprs-sec-wrap { max-width: 100%; }
+  .wprs-sec-title-row { flex-wrap: wrap; }
+  .wprs-sec-card { padding: 14px; overflow-x: auto; }
+  .wprs-sec-card-head { flex-wrap: wrap; gap: 8px; }
+  .wprs-sec-slug-row input,
+  .wprs-sec-wrap .form-table input.regular-text,
+  .wprs-sec-wrap .form-table select,
+  .wprs-sec-wrap .form-table textarea { max-width: 100%; width: 100%; box-sizing: border-box; }
+}
+@media screen and (max-width: 480px) {
+  .wprs-sec-stats { grid-template-columns: 1fr; }
+}
 </style>"#;
 
 const PREVIEW_SCRIPT: &str = r#"<script>

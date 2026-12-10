@@ -21,7 +21,7 @@ fn str_val(v: Option<&Value>) -> String {
 }
 
 fn absint(v: Option<&Value>) -> i64 {
-    v.map(|x| x.to_int().abs()).unwrap_or(0)
+    v.map(|x| x.to_int().saturating_abs()).unwrap_or(0)
 }
 
 fn is_numeric_val(v: Option<&Value>) -> bool {
@@ -38,7 +38,7 @@ fn parse_id_list(v: &Value) -> Vec<i64> {
     match v {
         Value::Array(arr) => {
             for (_, item) in arr.iter() {
-                let n = item.to_int().abs();
+                let n = item.to_int().saturating_abs();
                 if !out.contains(&n) {
                     out.push(n);
                 }
@@ -50,7 +50,9 @@ fn parse_id_list(v: &Value) -> Vec<i64> {
                 if part.is_empty() {
                     continue;
                 }
-                let n = Value::String(part.as_bytes().to_vec()).to_int().abs();
+                let n = Value::String(part.as_bytes().to_vec())
+                    .to_int()
+                    .saturating_abs();
                 if !out.contains(&n) {
                     out.push(n);
                 }

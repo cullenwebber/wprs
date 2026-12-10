@@ -9,7 +9,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
-use std::time::{SystemTime, UNIX_EPOCH};
 use wprs_php::{Key, PhpArray, Value};
 
 const DEFAULT_SALT_CONSTANTS: &[&str] = &[
@@ -621,32 +620,35 @@ fn unescape_separator(sep: &str) -> String {
     out
 }
 
-fn generate_salt_key(seed_extra: u64) -> String {
-    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_ []{}<>~`+=,.;:/?|";
-    let mut state: u64 = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9e37_79b9_7f4a_7c15)
-        ^ seed_extra.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    // Mix in OS randomness from /dev/urandom when available.
-    let mut buf = [0u8; 64];
-    if let Ok(mut f) = fs::File::open("/dev/urandom")
-        && f.read_exact(&mut buf).is_ok()
-    {
-        return buf
-            .iter()
-            .map(|&b| CHARS[(b as usize) % CHARS.len()] as char)
-            .collect();
-    }
+const SALT_CHARS: &[u8] =
+    b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_ []{}<>~`+=,.;:/?|";
+
+fn generate_salt_key() -> Result<String, String> {
+    generate_salt_key_from(|buf| {
+        getrandom::fill(buf).map_err(|e| format!("OS CSPRNG failure: {e}"))
+    })
+}
+
+fn generate_salt_key_from<F>(mut fill_random: F) -> Result<String, String>
+where
+    F: FnMut(&mut [u8]) -> Result<(), String>,
+{
+    // Unbiased rejection sampling over the 91-byte salt alphabet (91 * 2 = 182 <= 256).
+    let limit = (256usize / SALT_CHARS.len()) * SALT_CHARS.len();
     let mut out = String::with_capacity(64);
-    for _ in 0..64 {
-        state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        let idx = ((state >> 33) as usize) % CHARS.len();
-        out.push(CHARS[idx] as char);
+    let mut buf = [0u8; 128];
+    while out.len() < 64 {
+        fill_random(&mut buf)?;
+        for &b in &buf {
+            if (b as usize) < limit {
+                out.push(SALT_CHARS[(b as usize) % SALT_CHARS.len()] as char);
+                if out.len() == 64 {
+                    break;
+                }
+            }
+        }
     }
-    out
+    Ok(out)
 }
 
 /// Finds the byte span of a `define( 'NAME', ... );` or `$name = ...;` statement in `src`.
@@ -896,8 +898,8 @@ fn cmd_create(root: &Path, quiet: bool, assoc: &Assoc) -> Result<(), Halt> {
     ));
 
     if !skip_salts {
-        for (idx, key) in DEFAULT_SALT_CONSTANTS.iter().enumerate() {
-            let salt = generate_salt_key(idx as u64 + 1);
+        for key in DEFAULT_SALT_CONSTANTS {
+            let salt = generate_salt_key().map_err(|e| error(&e))?;
             content.push_str(&format!(
                 "define( '{key}', {} );\n",
                 php_quote_single(&salt)
@@ -1271,8 +1273,8 @@ fn cmd_shuffle_salts(root: &Path, quiet: bool, args: &[String], assoc: &Assoc) -
 
     let mut secret_keys: Vec<(String, String)> = Vec::new();
     let mut skipped = 0usize;
-    for (idx, key) in keys.iter().enumerate() {
-        let salt = generate_salt_key(idx as u64 + 100);
+    for key in &keys {
+        let salt = generate_salt_key().map_err(|e| error(&e))?;
         if !force && !DEFAULT_SALT_CONSTANTS.contains(&key.as_str()) {
             emit_warning(
                 quiet,
@@ -1340,6 +1342,137 @@ fn cmd_shuffle_salts(root: &Path, quiet: bool, args: &[String], assoc: &Assoc) -
     Ok(())
 }
 
+/// Split an `$EDITOR` command line into `(program, args)` without invoking a shell.
+/// Supports simple single- and double-quoted segments and backslash escapes outside
+/// single quotes, preventing shell metacharacter injection via `$EDITOR`.
+pub(super) fn split_editor_command(editor: &str) -> Option<(String, Vec<String>)> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut has_token = false;
+
+    for ch in editor.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            has_token = true;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+            has_token = true;
+            continue;
+        }
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => escaped = true,
+                _ => cur.push(ch),
+            }
+            has_token = true;
+            continue;
+        }
+        match ch {
+            '\'' => {
+                in_single = true;
+                has_token = true;
+            }
+            '"' => {
+                in_double = true;
+                has_token = true;
+            }
+            '\\' => {
+                escaped = true;
+                has_token = true;
+            }
+            c if c.is_whitespace() => {
+                if has_token {
+                    parts.push(std::mem::take(&mut cur));
+                    has_token = false;
+                }
+            }
+            _ => {
+                cur.push(ch);
+                has_token = true;
+            }
+        }
+    }
+    if in_single || in_double || escaped {
+        return None;
+    }
+    if has_token {
+        parts.push(cur);
+    }
+    let mut iter = parts.into_iter();
+    let prog = iter.next()?;
+    Some((prog, iter.collect()))
+}
+
+/// Create a private (`0o600` on Unix) temporary file with an unpredictable CSPRNG
+/// name using `O_CREAT | O_EXCL` (`create_new(true)`), avoiding symlink attacks
+/// and world-readable temp files for sensitive data like `wp-config.php`.
+pub(super) fn create_private_temp_file(
+    stem: &str,
+    ext: &str,
+    content: &[u8],
+) -> Result<std::path::PathBuf, std::io::Error> {
+    use std::io::Write;
+    let tmpdir = std::env::temp_dir();
+    let safe_stem: String = stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(48)
+        .collect();
+    let safe_stem = if safe_stem.is_empty() {
+        "wprs-tmp".to_string()
+    } else {
+        safe_stem
+    };
+    let safe_ext: String = ext
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    for _ in 0..32 {
+        let rand = wprs_auth::pluggable::generate_password(16)
+            .map_err(|_| std::io::Error::other("CSPRNG failure generating temporary filename"))?;
+        let name = if safe_ext.is_empty() {
+            format!("{safe_stem}-{rand}")
+        } else {
+            format!("{safe_stem}-{rand}.{safe_ext}")
+        };
+        let candidate = tmpdir.join(name);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(content) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(e);
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate unique temporary file",
+    ))
+}
+
 fn cmd_edit(root: &Path, quiet: bool, assoc: &Assoc) -> Result<(), Halt> {
     let path = resolve_config_path(root, assoc)?;
     let base = config_basename(&path);
@@ -1349,22 +1482,15 @@ fn cmd_edit(root: &Path, quiet: bool, assoc: &Assoc) -> Result<(), Halt> {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "vi".to_owned());
+    let Some((prog, editor_args)) = split_editor_command(&editor) else {
+        return Err(error("Invalid EDITOR command."));
+    };
 
-    let tmp_name = format!(
-        "wprs-config-edit-{}-{}.php",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let tmp_path = std::env::temp_dir().join(tmp_name);
-    fs::write(&tmp_path, &original).map_err(|e| error(&e.to_string()))?;
+    let tmp_path = create_private_temp_file("wprs-config-edit", "php", original.as_bytes())
+        .map_err(|e| error(&e.to_string()))?;
 
-    let status = ProcessCommand::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
+    let status = ProcessCommand::new(&prog)
+        .args(&editor_args)
         .arg(&tmp_path)
         .status();
 
@@ -1438,5 +1564,37 @@ mod tests {
         assert!(updated.contains("define( 'B', true );"));
         let deleted = transform_delete(&updated, &EntryKind::Constant, "B").unwrap();
         assert!(!deleted.contains("'B'"));
+    }
+
+    #[test]
+    fn editor_parser_and_private_temp_file() {
+        let (prog, args) =
+            split_editor_command("code --wait \"--user-data-dir=/tmp/a b\"").unwrap();
+        assert_eq!(prog, "code");
+        assert_eq!(args, vec!["--wait", "--user-data-dir=/tmp/a b"]);
+        assert!(split_editor_command("vi 'unclosed").is_none());
+
+        let tmp = create_private_temp_file("wprs-test", "php", b"secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn generate_salt_key_uses_csprng_and_fails_closed() {
+        let a = generate_salt_key().unwrap();
+        let b = generate_salt_key().unwrap();
+        assert_eq!(a.len(), 64);
+        assert_eq!(b.len(), 64);
+        assert_ne!(a, b);
+        assert!(a.bytes().all(|ch| SALT_CHARS.contains(&ch)));
+
+        let err = generate_salt_key_from(|_| Err("entropy unavailable".into()))
+            .expect_err("CSPRNG failure must fail closed without LCG fallback");
+        assert!(err.contains("entropy unavailable"));
     }
 }

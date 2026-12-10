@@ -130,7 +130,7 @@ fn check_query(query: &str) -> Query {
             "s" => search = lossy(v).trim().to_string(),
             "comment_type" => {
                 let t = lossy(v).trim().to_string();
-                if t == "all" {
+                if matches!(t.as_str(), "all" | "note" | "reaction") {
                     comment_type.clear();
                 } else if t
                     .bytes()
@@ -219,7 +219,7 @@ fn status_where(
             out.push_str(&format!(" AND comment_type = '{escaped}'"));
         }
     }
-    out.push_str(" AND comment_type NOT IN ('note')");
+    out.push_str(" AND comment_type NOT IN ('note', 'reaction')");
     if let Some(user) = user {
         out.push_str(&format!(" AND user_id = {user}"));
     }
@@ -551,7 +551,7 @@ pub fn prepare(
     ] {
         let found = ctx
             .query_column(&format!(
-                "SELECT COUNT(*) FROM {prefix}comments WHERE ( comment_approved = '0' OR comment_approved = '1' ) AND comment_type IN {sql} AND comment_type NOT IN ('note')"
+                "SELECT COUNT(*) FROM {prefix}comments WHERE ( comment_approved = '0' OR comment_approved = '1' ) AND comment_type IN {sql} AND comment_type NOT IN ('note', 'reaction')"
             ))
             .map_err(|e| e.to_string())?
             .first()
@@ -636,7 +636,7 @@ fn pending_counts(ctx: &mut Ctx, ids: &[i64]) -> Result<Vec<(i64, i64)>> {
     let prefix = ctx.table_prefix();
     let list: Vec<String> = ids.iter().map(i64::to_string).collect();
     let rows = ctx
-        .query_rows(&format!("SELECT comment_post_ID, COUNT(comment_ID) as num_comments FROM {prefix}comments WHERE comment_post_ID IN ( '{}' ) AND comment_approved = '0' AND comment_type != 'note' GROUP BY comment_post_ID", list.join("', '")))
+        .query_rows(&format!("SELECT comment_post_ID, COUNT(comment_ID) as num_comments FROM {prefix}comments WHERE comment_post_ID IN ( '{}' ) AND comment_approved = '0' AND comment_type NOT IN ('note', 'reaction') GROUP BY comment_post_ID", list.join("', '")))
         .map_err(|e| e.to_string())?;
     for row in rows {
         let id = int(&field(&row, "comment_post_ID"));

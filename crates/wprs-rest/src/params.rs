@@ -34,6 +34,8 @@ pub(crate) enum Arg {
     ThemeStatuses,
     /// The attachments controller's `status` (inherit, private, trash).
     MediaStatuses,
+    /// The comments controller's `status` (`@since 7.2.0`: array or comma-separated list).
+    CommentStatuses,
     /// A `boolean` schema argument (rest_is_boolean / rest_sanitize_boolean).
     Bool,
     /// The posts controller's `slug` (wp_parse_slug_list).
@@ -281,6 +283,9 @@ fn route_args(route: &str) -> Option<Vec<(&'static str, Arg)>> {
     if route == "/wp/v2/view-config" {
         // The context argument is not registered.
         return Some(vec![("kind", Arg::Str), ("name", Arg::Str)]);
+    }
+    if route == "/wp/v2/entity-actions" || route == "/wp/v2/entity-fields" {
+        return Some(vec![("kind", Arg::TextMin1), ("name", Arg::TextMin1)]);
     }
     if route == "/wp/v2/settings"
         // /batch/v1 registers POST arguments only; nothing validates the
@@ -635,7 +640,7 @@ fn route_args(route: &str) -> Option<Vec<(&'static str, Arg)>> {
             ));
             args.extend([("parent", IntArray), ("parent_exclude", IntArray)]);
             args.push(("post", PostIds));
-            args.extend([("status", Arg::Key), ("type", Arg::Key)]);
+            args.extend([("status", Arg::CommentStatuses), ("type", Arg::Key)]);
             args.push(("password", Arg::Str));
         }
         r"/wp/v2/posts/(?P<id>[\d]+)"
@@ -1681,6 +1686,49 @@ pub(crate) fn validate<C: crate::RestContext>(
                 _ if crate::icons::is_listing(route) => invalid.push(invalid_string(name)),
                 _ => return unsupported("non-string search arguments"),
             },
+            Arg::CommentStatuses => {
+                let items = parse_list_values(value)?;
+                let mut statuses: Vec<Vec<u8>> = Vec::new();
+                let mut failed = false;
+                for (at, item) in items.iter().enumerate() {
+                    match item {
+                        Value::String(s) => {
+                            let clean: Vec<u8> = s
+                                .to_ascii_lowercase()
+                                .into_iter()
+                                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                                .collect();
+                            if !clean.is_empty() && !statuses.contains(&clean) {
+                                statuses.push(clean);
+                            }
+                        }
+                        Value::Int(n) => {
+                            let clean = n.to_string().into_bytes();
+                            if !statuses.contains(&clean) {
+                                statuses.push(clean);
+                            }
+                        }
+                        _ => {
+                            let param = format!("status[{at}]");
+                            invalid.push(Invalid {
+                                name,
+                                code: "rest_invalid_type",
+                                message: format!("{param} is not of type string."),
+                                data: assoc(vec![("param", text(param.as_bytes()))]),
+                            });
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                if !failed {
+                    query.raw.insert(
+                        key(name),
+                        crate::list(statuses.iter().map(|s| text(s)).collect()),
+                    );
+                    query.statuses = Some(statuses);
+                }
+            }
             Arg::Statuses | Arg::MediaStatuses => {
                 let statuses = parse_list_values(value)?;
                 let values: Vec<&str> = if matches!(arg, Arg::MediaStatuses) {

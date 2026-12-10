@@ -9,3 +9,8 @@
 /wp-content/uploads/
 /wp-content/cache/
 /wp-content/languages/
+
+# Private differential parity harness runtime artifacts
+harness/.local/
+harness/__pycache__/
+harness/**/__pycache__/

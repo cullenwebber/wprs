@@ -341,9 +341,7 @@ pub fn pingback_ping(_server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
                     Err(_) => return CallOutcome::Unsupported("non-UTF8 pingback fragment".into()),
                 };
                 let prefix = ctx.table_prefix();
-                let found = match ctx.query_column(&format!(
-                    "SELECT ID FROM {prefix}posts WHERE post_title RLIKE '{escaped}'"
-                )) {
+                let found = match ctx.query_column(&fragment_title_lookup_sql(&prefix, &escaped)) {
                     Ok(cols) => cols.into_iter().next(),
                     Err(e) => return CallOutcome::Unsupported(e.to_string()),
                 };
@@ -377,6 +375,13 @@ pub fn pingback_ping(_server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
         }
         Err(e) => return CallOutcome::Unsupported(e),
     };
+    if !is_pingable_public_post(&post) {
+        return pingback_error(
+            ctx,
+            33,
+            "The specified target URL cannot be used as a target. It either does not exist, or it is not a pingback-enabled resource.",
+        );
+    }
 
     let from_post_id = match url_to_postid(ctx, &pagelinkedfrom) {
         Ok(id) => id,
@@ -606,6 +611,16 @@ pub fn pingback_ping(_server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
     CallOutcome::Value(Value::String(msg))
 }
 
+fn fragment_title_lookup_sql(prefix: &str, escaped_pattern: &str) -> String {
+    format!(
+        "SELECT ID FROM {prefix}posts WHERE post_title RLIKE '{escaped_pattern}' AND post_status = 'publish' AND post_password = ''"
+    )
+}
+
+fn is_pingable_public_post(post: &wprs_query::Row) -> bool {
+    row_field(post, "post_status") == b"publish" && row_field(post, "post_password").is_empty()
+}
+
 fn split_bytes<'a>(input: &'a [u8], delim: &[u8]) -> Vec<&'a [u8]> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -648,15 +663,20 @@ pub fn pingback_extensions_get_pingbacks(
         );
     }
 
-    match get_post_row(ctx, post_id) {
-        Ok(Some(_)) => {}
+    let post_row = match get_post_row(ctx, post_id) {
+        Ok(Some(row)) => row,
         Ok(None) => return pingback_error(ctx, 32, "The specified target URL does not exist."),
         Err(e) => return CallOutcome::Unsupported(e),
+    };
+    if row_field(&post_row, "post_status") != b"publish"
+        || !row_field(&post_row, "post_password").is_empty()
+    {
+        return pingback_error(ctx, 32, "The specified target URL does not exist.");
     }
 
     let prefix = ctx.table_prefix();
     let rows = match ctx.query_rows(&format!(
-        "SELECT comment_author_url, comment_content, comment_author_IP, comment_type FROM {prefix}comments WHERE comment_post_ID = {post_id}"
+        "SELECT comment_author_url, comment_content, comment_author_IP, comment_type FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1'"
     )) {
         Ok(r) => r,
         Err(e) => return CallOutcome::Unsupported(e.to_string()),
@@ -703,5 +723,29 @@ mod tests {
         let masked = xmlrpc_pingback_error(IxrError::new(33, "Target invalid."));
         assert_eq!(masked.code, 0);
         assert_eq!(masked.message, b"");
+    }
+
+    #[test]
+    fn pingback_ping_rejects_private_draft_and_password_protected_posts() {
+        let sql = fragment_title_lookup_sql("wp_", "SecretTitle");
+        assert!(sql.contains("post_status = 'publish'"));
+        assert!(sql.contains("post_password = ''"));
+
+        let make_post = |status: &str, password: &str| {
+            vec![
+                ("post_status".to_string(), Some(status.as_bytes().to_vec())),
+                (
+                    "post_password".to_string(),
+                    Some(password.as_bytes().to_vec()),
+                ),
+            ]
+        };
+
+        assert!(is_pingable_public_post(&make_post("publish", "")));
+        assert!(!is_pingable_public_post(&make_post("private", "")));
+        assert!(!is_pingable_public_post(&make_post("draft", "")));
+        assert!(!is_pingable_public_post(&make_post("trash", "")));
+        assert!(!is_pingable_public_post(&make_post("pending", "")));
+        assert!(!is_pingable_public_post(&make_post("publish", "secret")));
     }
 }

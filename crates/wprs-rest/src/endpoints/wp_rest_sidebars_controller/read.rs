@@ -585,7 +585,15 @@ pub(crate) fn manage_permission<C: RestContext>(
 /// get_items_permissions_check().
 pub(crate) fn get_items_permission<C: RestContext>(
     ctx: &mut C,
+    q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
+    if q.edit && !crate::can(ctx, b"edit_theme_options", &[])? {
+        return Ok(Err(RestErrorResponse {
+            code: "rest_forbidden_context",
+            message: "Sorry, you are not allowed to edit sidebars.",
+            status: crate::auth_required_code(ctx),
+        }));
+    }
     retrieve_widgets(ctx)?;
     for (id, _) in wp_get_sidebars_widgets(ctx)?.iter() {
         if let Some(sidebar) = get_sidebar(ctx, &key_bytes(id))?
@@ -601,7 +609,15 @@ pub(crate) fn get_items_permission<C: RestContext>(
 pub(crate) fn get_item_permission<C: RestContext>(
     ctx: &mut C,
     matched: &Matched,
+    q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
+    if q.edit && !crate::can(ctx, b"edit_theme_options", &[])? {
+        return Ok(Err(RestErrorResponse {
+            code: "rest_forbidden_context",
+            message: "Sorry, you are not allowed to edit sidebars.",
+            status: crate::auth_required_code(ctx),
+        }));
+    }
     retrieve_widgets(ctx)?;
     let id = matched.param("id").unwrap_or_default().to_vec();
     if let Some(sidebar) = get_sidebar(ctx, &id)?
@@ -917,11 +933,11 @@ pub(crate) fn handlers<C: RestContext + 'static>() -> Vec<crate::handlers::Handl
 pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C>> {
     use crate::handlers::{EDITABLE, Permission, READABLE};
     vec![
-        Permission::new("/wp/v2/sidebars", READABLE, |ctx, _| {
-            get_items_permission(ctx)
+        Permission::new("/wp/v2/sidebars", READABLE, |ctx, c| {
+            get_items_permission(ctx, c.query)
         }),
         Permission::new(r#"/wp/v2/sidebars/(?P<id>[\w-]+)"#, READABLE, |ctx, c| {
-            get_item_permission(ctx, c.matched)
+            get_item_permission(ctx, c.matched, c.query)
         }),
         // update_item_permissions_check() (the Allow header's other methods).
         Permission::new(r#"/wp/v2/sidebars/(?P<id>[\w-]+)"#, EDITABLE, |ctx, _| {

@@ -352,6 +352,16 @@ impl Snoopy {
         } else {
             (self.host.clone(), self.port)
         };
+        let host_clean = host.trim_end_matches('.').to_ascii_lowercase();
+        if host_clean == "wordpress.org"
+            || host_clean.ends_with(".wordpress.org")
+            || host_clean == "w.org"
+            || host_clean.ends_with(".w.org")
+        {
+            self.status = -1;
+            self.error = "connection blocked: destination host is forbidden".to_owned();
+            return None;
+        }
         self.status = 0;
         match TcpStream::connect((host.as_str(), port)) {
             Ok(s) => {

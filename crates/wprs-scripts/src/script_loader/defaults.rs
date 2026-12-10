@@ -2,7 +2,7 @@
 //! wp_default_styles (wp-includes/script-loader.php): the login screen's
 //! styles and the utils and user-profile/wp-tooltip script closures.
 //!
-//! Versions are hardcoded from the pinned WordPress 7.1.4 sources: literal
+//! Versions are hardcoded from the pinned WordPress 7.2 sources: literal
 //! `$scripts->add()` versions in script-loader.php and package versions from
 //! wp-includes/assets/script-loader-packages.php (hooks.js, i18n.js,
 //! dom-ready.js, a11y.js). Paths use the non-SCRIPT_DEBUG `.min` suffixes.

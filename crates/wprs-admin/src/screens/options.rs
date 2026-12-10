@@ -800,7 +800,7 @@ fn confirm_admin_email(ctx: &mut Ctx, admin: &Admin, hash: &[u8]) -> Result<Resp
             .get(&Key::from_bytes(b"newemail".to_vec()))
             .cloned()
             .unwrap_or(Value::Null);
-        if stored == hash && newemail.to_bool() {
+        if wprs_auth::cookie::constant_time_eq(stored, hash) && newemail.to_bool() {
             let old = option(ctx, "admin_email")?;
             let changed = wprs_options::update(ctx, "admin_email", newemail, &Value::Null)
                 .map_err(|e| e.to_string())?;

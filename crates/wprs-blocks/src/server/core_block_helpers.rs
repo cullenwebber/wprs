@@ -165,7 +165,7 @@ fn camel_to_kebab_key(key: &str) -> String {
 fn esc_attr_str<C: EscapeContext>(ctx: &mut C, s: &str) -> String {
     match esc_attr(ctx, s.as_bytes()) {
         Ok(v) => val_to_string(&v),
-        Err(_) => s.to_string(),
+        Err(_) => String::new(),
     }
 }
 
@@ -1100,11 +1100,15 @@ pub fn block_core_page_list_render_nested_page_list<C: EscapeContext + UrlContex
         };
 
         let stripped = strip_all_tags::<()>(&Value::String(title_str.as_bytes().to_vec()), false)
-            .unwrap_or_else(|_| title_str.as_bytes().to_vec());
+            .unwrap_or_default();
         let aria_label = format!("{} submenu", String::from_utf8_lossy(&stripped));
 
-        let kses_title_bytes =
-            kses_post(ctx, title_str.as_bytes()).unwrap_or_else(|_| title_str.as_bytes().to_vec());
+        let kses_title_bytes = match kses_post(ctx, title_str.as_bytes()) {
+            Ok(cleaned) => cleaned,
+            Err(_) => wprs_formatting::escaping::esc_html(ctx, title_str.as_bytes())
+                .map(|v| v.to_string_bytes())
+                .unwrap_or_default(),
+        };
         let kses_title = String::from_utf8_lossy(&kses_title_bytes);
 
         markup.push_str("<li class=\"wp-block-pages-list__item");

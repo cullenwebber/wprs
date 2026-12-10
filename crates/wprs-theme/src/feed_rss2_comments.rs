@@ -102,6 +102,39 @@ fn printf_ncr<C: ThemeContext>(
     Ok(out)
 }
 
+fn escape_cdata(bytes: &[u8]) -> Vec<u8> {
+    if !bytes.windows(3).any(|w| w == b"]]>") {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 8);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i..i + 3) == Some(b"]]>") {
+            out.extend_from_slice(b"]]&gt;");
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn escape_xml_angle_brackets(bytes: &[u8]) -> Vec<u8> {
+    if !bytes.iter().any(|&b| b == b'<' || b == b'>') {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 8);
+    for &b in bytes {
+        match b {
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
 fn item<C: ThemeContext>(
     ctx: &mut C,
     comment: &Row,
@@ -115,18 +148,16 @@ fn item<C: ThemeContext>(
     let mut out = b"\t<item>\n\t\t<title>\n\t\t".to_vec();
     let author = if singular {
         let author = author_rss(ctx, comment)?;
-        out.extend(printf_ncr(ctx, b"By: %s", &[&author])?);
+        let formatted = printf_ncr(ctx, b"By: %s", &[&author])?;
+        out.extend(escape_xml_angle_brackets(&formatted));
         author
     } else {
         // get_the_title( $comment_post->ID ), then the_title_rss.
         let title = content::get_the_title(ctx, &post)?;
         let title = filter_string(ctx, "the_title_rss", &title, &[])?;
         let author = author_rss(ctx, comment)?;
-        out.extend(printf_ncr(
-            ctx,
-            b"Comment on %1$s by %2$s",
-            &[&title, &author],
-        )?);
+        let formatted = printf_ncr(ctx, b"Comment on %1$s by %2$s", &[&title, &author])?;
+        out.extend(escape_xml_angle_brackets(&formatted));
         author
     };
     out.extend(b"\t\t</title>\n\t\t<link>");
@@ -134,7 +165,7 @@ fn item<C: ThemeContext>(
     let link = filter_string(ctx, "comment_link", &link, &[])?;
     out.extend(content::esc_url(ctx, &link)?);
     out.extend(b"</link>\n\n\t\t<dc:creator><![CDATA[");
-    out.extend(&author);
+    out.extend(escape_cdata(&author));
     out.extend(b"]]></dc:creator>\n\t\t<pubDate>");
     let gmt_date = field(comment, "comment_date_gmt");
     let time = filter_string(
@@ -176,10 +207,11 @@ fn item<C: ThemeContext>(
         let raw = comment_text_raw(ctx, comment)?;
         let rss = filter_string(ctx, "comment_text_rss", &raw, &[])?;
         out.extend(b"\t\t\t<description><![CDATA[");
-        out.extend(rss);
+        out.extend(escape_cdata(&rss));
         out.extend(b"]]></description>\n\t\t\t<content:encoded><![CDATA[");
         let raw = comment_text_raw(ctx, comment)?;
-        out.extend(content::comment_text(ctx, &raw, comment_value(comment))?);
+        let rendered = content::comment_text(ctx, &raw, comment_value(comment))?;
+        out.extend(escape_cdata(&rendered));
         out.extend(b"]]></content:encoded>\n\t\t\n\t\t");
     }
     do_action(
@@ -563,16 +595,14 @@ fn atom_body<C: ThemeContext>(
         out.extend(b"\t<entry>\n\t\t<title>\n\t\t");
         if f.is_singular {
             let author = author_rss(ctx, comment)?;
-            out.extend(printf_ncr(ctx, b"By: %s", &[&author])?);
+            let formatted = printf_ncr(ctx, b"By: %s", &[&author])?;
+            out.extend(escape_xml_angle_brackets(&formatted));
         } else {
             let title = content::get_the_title(ctx, &comment_post)?;
             let title = filter_string(ctx, "the_title_rss", &title, &[])?;
             let author = author_rss(ctx, comment)?;
-            out.extend(printf_ncr(
-                ctx,
-                b"Comment on %1$s by %2$s",
-                &[&title, &author],
-            )?);
+            let formatted = printf_ncr(ctx, b"Comment on %1$s by %2$s", &[&title, &author])?;
+            out.extend(escape_xml_angle_brackets(&formatted));
         }
         out.extend(b"\t\t</title>\n\t\t<link rel=\"alternate\" href=\"");
         let link = comment_link(ctx, comment)?;
@@ -582,12 +612,13 @@ fn atom_body<C: ThemeContext>(
         out.extend(b"\" type=\"");
         out.extend(&html_type);
         out.extend(b"\" />\n\n\t\t<author>\n\t\t\t<name>");
-        out.extend(author_rss(ctx, comment)?);
+        let atom_author = author_rss(ctx, comment)?;
+        out.extend(escape_xml_angle_brackets(&atom_author));
         out.extend(b"</name>\n\t\t\t");
         if !crate::comments::comment_author_url(ctx, comment)?.is_empty() {
             let url = crate::comments::comment_author_url(ctx, comment)?;
             out.extend(b"<uri>");
-            out.extend(url);
+            out.extend(content::esc_url(ctx, &url)?);
             out.extend(b"</uri>");
         }
         out.extend(b"\n\t\t</author>\n\n\t\t<id>");
@@ -609,10 +640,12 @@ fn atom_body<C: ThemeContext>(
         out.extend(content::esc_url(ctx, &link)?);
         out.extend(b"\"><![CDATA[");
         if content::post_password_required(ctx, &comment_post) {
-            out.extend(content::password_form(ctx, &comment_post)?);
+            let pw = content::password_form(ctx, &comment_post)?;
+            out.extend(escape_cdata(&pw));
         } else {
             let raw = comment_text_raw(ctx, comment)?;
-            out.extend(content::comment_text(ctx, &raw, comment_value(comment))?);
+            let rendered = content::comment_text(ctx, &raw, comment_value(comment))?;
+            out.extend(escape_cdata(&rendered));
         }
         out.extend(b"]]></content>\n\t\t\n\t\t");
         if field(comment, "comment_parent") == b"0" {
@@ -642,8 +675,8 @@ fn atom_body<C: ThemeContext>(
             out.extend(b"\t\t\t<thr:in-reply-to ref=\"");
             out.extend(content::esc_url(ctx, &guid)?);
             out.extend(b"\" href=\"");
-            // echo get_comment_link( $parent_comment ), unescaped.
-            out.extend(comment_link(ctx, &parent)?);
+            let parent_link = comment_link(ctx, &parent)?;
+            out.extend(content::esc_url(ctx, &parent_link)?);
             out.extend(b"\" type=\"");
             out.extend(&html_type);
             out.extend(b"\" />\n\t\t\t");

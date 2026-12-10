@@ -321,7 +321,7 @@ mod tests {
     fn registers_navigation_view() {
         let nav = get("@wordpress/block-library/navigation/view").unwrap();
         assert!(nav.src.ends_with("/block-library/navigation/view.min.js"));
-        assert_eq!(nav.version.as_deref(), Some("1bf28ded04f9f188bdcb"));
+        assert_eq!(nav.version.as_deref(), Some("5381c0a3642be76565c7"));
         assert_eq!(
             nav.dependencies,
             vec![("@wordpress/interactivity".to_string(), "static".to_string())]
@@ -331,7 +331,7 @@ mod tests {
         assert!(interactivity.src.ends_with("/interactivity/index.min.js"));
         assert_eq!(
             interactivity.version.as_deref(),
-            Some("6a43cba92ed701f32cd9")
+            Some("0c838873c424e941c437")
         );
     }
 }

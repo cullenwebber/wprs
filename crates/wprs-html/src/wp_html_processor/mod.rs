@@ -84,6 +84,7 @@ pub struct Processor {
     breadcrumbs: Vec<Vec<u8>>,
     current_element: Option<StackEvent>,
     context_node: Option<Tok>,
+    pending_step: Option<NodeToProcess>,
 }
 
 /// get_next_char() of PHP's ext/standard/html.c for UTF-8: the length of the
@@ -174,6 +175,7 @@ impl Processor {
             breadcrumbs: Vec::new(),
             current_element: None,
             context_node: None,
+            pending_step: None,
         }
     }
 
@@ -537,10 +539,20 @@ impl Processor {
 
     /// WP_HTML_Processor::step. Returns false at the end of input, on
     /// incomplete input, or after an error (see [`Processor::get_last_error`]).
-    pub fn step(&mut self, node_to_process: NodeToProcess) -> bool {
-        // Both halts (an unsupported markup error and an exhausted bookmark
-        // budget) are caught by step() in PHP and read as `false`.
-        self.step_inner(node_to_process).unwrap_or_default()
+    pub fn step(&mut self, mut node_to_process: NodeToProcess) -> bool {
+        // Iterative trampoline avoids unbounded call-stack recursion when many
+        // consecutive tokens are ignored or reprocessed (e.g. `"<tr>".repeat(20_000)`).
+        loop {
+            self.pending_step = None;
+            // Both halts (an unsupported markup error and an exhausted bookmark
+            // budget) are caught by step() in PHP and read as `false`.
+            let res = self.step_inner(node_to_process).unwrap_or_default();
+            if let Some(next) = self.pending_step.take() {
+                node_to_process = next;
+                continue;
+            }
+            return res;
+        }
     }
 
     fn step_inner(&mut self, node_to_process: NodeToProcess) -> Step {
@@ -624,10 +636,12 @@ impl Processor {
         }
     }
 
-    /// `step()` as the insertion-mode methods call it: errors thrown by the
-    /// nested step are caught by that step, so it only yields a boolean.
+    /// `step()` as the insertion-mode methods call it: defers to the iterative
+    /// trampoline in [`Self::step`] so arbitrarily many ignored/reprocessed
+    /// tokens execute in O(1) stack space.
     fn next_step(&mut self, node_to_process: NodeToProcess) -> Step {
-        Ok(self.step(node_to_process))
+        self.pending_step = Some(node_to_process);
+        Ok(false)
     }
 
     pub fn get_breadcrumbs(&self) -> &[Vec<u8>] {
@@ -1823,5 +1837,16 @@ mod tests {
         assert!(!Processor::is_special(b"span"));
         assert!(Processor::is_void(b"BR"));
         assert_eq!(Processor::get_encoding(b" UTF8\n"), Some("UTF-8"));
+    }
+
+    #[test]
+    fn deeply_repeated_table_rows_do_not_overflow_stack() {
+        let html = "<table>".to_string() + &"<tr>".repeat(10_000) + "</table>";
+        let mut p = fragment(&html);
+        let mut count = 0usize;
+        while p.next_token() {
+            count += 1;
+        }
+        assert!(count > 10_000);
     }
 }

@@ -1,0 +1,22 @@
+{"id": "integrations/shortcode", "steps": [
+  {"call": "acf_add_local_field_group", "args": [{
+    "key": "group_sc",
+    "title": "Shortcode Group",
+    "fields": [
+      {"key": "field_sc_allowed", "name": "sc_allowed", "label": "Allowed", "type": "text", "allow_in_bindings": 1},
+      {"key": "field_sc_blocked", "name": "sc_blocked", "label": "Blocked", "type": "text", "allow_in_bindings": 0},
+      {"key": "field_sc_select", "name": "sc_select", "label": "Select", "type": "select", "choices": {"a": "Alpha", "b": "Beta"}, "return_format": "label", "allow_in_bindings": 1},
+      {"key": "field_sc_check", "name": "sc_check", "label": "Check", "type": "checkbox", "choices": {"r": "Red", "g": "Green"}, "allow_in_bindings": 1}
+    ]
+  }]},
+  {"call": "update_field", "args": ["field_sc_allowed", "Hello <b>world</b><script>alert(1)</script>", 1]},
+  {"call": "update_field", "args": ["field_sc_blocked", "Secret", 1]},
+  {"call": "update_field", "args": ["field_sc_select", "a", 1]},
+  {"call": "update_field", "args": ["field_sc_check", ["r", "g"], 1]},
+  {"call": "acf_shortcode", "args": [{"field": "sc_allowed", "post_id": 1}]},
+  {"call": "acf_shortcode", "args": [{"field": "sc_select", "post_id": 1}]},
+  {"call": "acf_shortcode", "args": [{"field": "sc_check", "post_id": 1}]},
+  {"call": "acf_bindings_flatten_value", "args": [["red", "blue"]]},
+  {"call": "acf_bindings_flatten_value", "args": ["plain"]},
+  {"call": "acf_bindings_flatten_value", "args": [[{"nested": 1}]]}
+]}

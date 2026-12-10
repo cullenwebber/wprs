@@ -52,6 +52,7 @@ ENABLE_CADDY=0
 INSTALL_MARIADB=0
 SKIP_DB_INSTALL=0
 SKIP_SYSTEMD=0
+MANAGED_UPDATES=0
 FORCE_CONFIG=0
 NON_INTERACTIVE=0
 DRY_RUN=0
@@ -97,6 +98,7 @@ Runtime & system options:
   --enable-caddy         Configure & reload Caddy for automatic Let's Encrypt HTTPS
   --skip-db-install      Skip running `wprs install` (keep existing DB or use web installer)
   --skip-systemd         Do not install or start the systemd service
+  --managed-updates      Keep binary and wp-admin/wp-includes read-only (disable WP-Admin 1-click core updates)
   --force-config         Overwrite an existing wprs.toml (backs up old file first)
   --non-interactive      Never prompt for missing values
   --dry-run              Print every action without modifying the system
@@ -350,6 +352,10 @@ while [[ $# -gt 0 ]]; do
             SKIP_SYSTEMD=1
             shift
             ;;
+        --managed-updates)
+            MANAGED_UPDATES=1
+            shift
+            ;;
         --force-config)
             FORCE_CONFIG=1
             shift
@@ -574,16 +580,29 @@ install_bundle_files() {
     BUNDLE_ROOT="$(find "${extract_dir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
     [[ -n "${BUNDLE_ROOT}" && -x "${BUNDLE_ROOT}/bin/wprs" ]] || die "Invalid release bundle: missing bin/wprs"
 
-    log "Installing binary to ${BIN_DIR}/wprs ..."
-    mkdir -p "${BIN_DIR}"
-    install -m 0755 "${BUNDLE_ROOT}/bin/wprs" "${BIN_DIR}/wprs.new"
-    mv -f "${BIN_DIR}/wprs.new" "${BIN_DIR}/wprs"
+    if [[ "${MANAGED_UPDATES}" -eq 1 ]]; then
+        log "Installing binary to ${BIN_DIR}/wprs (managed-updates mode) ..."
+        mkdir -p "${BIN_DIR}"
+        install -m 0755 "${BUNDLE_ROOT}/bin/wprs" "${BIN_DIR}/wprs.new"
+        mv -f "${BIN_DIR}/wprs.new" "${BIN_DIR}/wprs"
+        WPRS_EXEC_BIN="${BIN_DIR}/wprs"
+    else
+        log "Installing binary to ${INSTALL_DIR}/bin/wprs (1-click WP-Admin updates enabled) ..."
+        mkdir -p "${INSTALL_DIR}/bin" "${BIN_DIR}"
+        install -m 0755 "${BUNDLE_ROOT}/bin/wprs" "${INSTALL_DIR}/bin/wprs.new"
+        mv -f "${INSTALL_DIR}/bin/wprs.new" "${INSTALL_DIR}/bin/wprs"
+        ln -sfn "${INSTALL_DIR}/bin/wprs" "${BIN_DIR}/wprs"
+        WPRS_EXEC_BIN="${INSTALL_DIR}/bin/wprs"
+    fi
 
     log "Installing static assets to ${INSTALL_DIR}/ ..."
     mkdir -p "${INSTALL_DIR}/wp-content/uploads" \
              "${INSTALL_DIR}/wp-content/database" \
              "${INSTALL_DIR}/wp-content/languages" \
              "${INSTALL_DIR}/wp-content/cache" \
+             "${INSTALL_DIR}/wp-content/upgrade" \
+             "${INSTALL_DIR}/wp-content/plugins" \
+             "${INSTALL_DIR}/wp-content/themes" \
              "${LOG_DIR}"
 
     for subdir in wp-admin wp-includes; do
@@ -607,7 +626,17 @@ install_bundle_files() {
         "${INSTALL_DIR}/wp-content/database" \
         "${INSTALL_DIR}/wp-content/languages" \
         "${INSTALL_DIR}/wp-content/cache" \
+        "${INSTALL_DIR}/wp-content/upgrade" \
+        "${INSTALL_DIR}/wp-content/plugins" \
+        "${INSTALL_DIR}/wp-content/themes" \
         "${LOG_DIR}"
+    if [[ "${MANAGED_UPDATES}" -eq 0 ]]; then
+        chown "${SERVICE_USER}:${SERVICE_GROUP}" "${INSTALL_DIR}"
+        chown -R "${SERVICE_USER}:${SERVICE_GROUP}" \
+            "${INSTALL_DIR}/bin" \
+            "${INSTALL_DIR}/wp-admin" \
+            "${INSTALL_DIR}/wp-includes"
+    fi
     chmod 0750 "${INSTALL_DIR}/wp-content/database" "${LOG_DIR}"
 }
 
@@ -823,6 +852,12 @@ install_systemd_service() {
         return
     fi
 
+    local exec_bin="${WPRS_EXEC_BIN:-${BIN_DIR}/wprs}"
+    local rw_paths="${INSTALL_DIR}/wp-content/uploads ${INSTALL_DIR}/wp-content/database ${INSTALL_DIR}/wp-content/languages ${INSTALL_DIR}/wp-content/cache ${INSTALL_DIR}/wp-content/upgrade ${INSTALL_DIR}/wp-content/plugins ${INSTALL_DIR}/wp-content/themes ${LOG_DIR} /run/wprs"
+    if [[ "${MANAGED_UPDATES}" -eq 0 ]]; then
+        rw_paths="${INSTALL_DIR} ${LOG_DIR} /run/wprs"
+    fi
+
     log "Installing systemd unit to ${unit_path}..."
     cat > "${unit_path}" <<EOF
 [Unit]
@@ -840,13 +875,13 @@ RuntimeDirectory=wprs
 RuntimeDirectoryMode=0750
 Environment=RUST_LOG=wprs=info
 
-ExecStart=${BIN_DIR}/wprs serve \\
+ExecStart=${exec_bin} serve \\
     --config ${CONFIG_PATH} \\
     --listen ${LISTEN_ADDR} \\
     --root ${INSTALL_DIR} \\
     --pid-file /run/wprs/wprs.pid
 
-ExecReload=${BIN_DIR}/wprs restart \\
+ExecReload=${exec_bin} restart \\
     --pid-file /run/wprs/wprs.pid \\
     --config ${CONFIG_PATH} \\
     --root ${INSTALL_DIR} \\
@@ -876,7 +911,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 UMask=0027
 
-ReadWritePaths=${INSTALL_DIR}/wp-content/uploads ${INSTALL_DIR}/wp-content/database ${INSTALL_DIR}/wp-content/languages ${INSTALL_DIR}/wp-content/cache ${LOG_DIR} /run/wprs
+ReadWritePaths=${rw_paths}
 
 LimitNOFILE=65535
 

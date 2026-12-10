@@ -205,6 +205,6 @@ impl PasswordHash {
         if hash.starts_with('*') {
             return false;
         }
-        hash == stored_hash
+        crate::cookie::constant_time_eq(hash.as_bytes(), stored_hash.as_bytes())
     }
 }

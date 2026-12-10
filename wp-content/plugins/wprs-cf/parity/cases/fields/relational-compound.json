@@ -1,0 +1,80 @@
+{"id": "fields/relational-compound", "steps": [
+  {"call": "acf_add_local_field_group", "args": [{
+    "key": "group_compound",
+    "title": "Compound & Relational",
+    "fields": [
+      {"key": "field_c_post", "name": "c_post", "label": "Post Obj", "type": "post_object", "return_format": "id"},
+      {"key": "field_c_rel", "name": "c_rel", "label": "Rel", "type": "relationship", "return_format": "id", "min": 2},
+      {"key": "field_c_tax", "name": "c_tax", "label": "Tax", "type": "taxonomy", "taxonomy": "category", "field_type": "select", "return_format": "id"},
+      {"key": "field_c_user", "name": "c_user", "label": "User", "type": "user", "return_format": "id"},
+      {
+        "key": "field_c_group",
+        "name": "c_group",
+        "label": "Hero Group",
+        "type": "group",
+        "sub_fields": [
+          {"key": "field_cg_title", "name": "title", "label": "Title", "type": "text"},
+          {"key": "field_cg_count", "name": "count", "label": "Count", "type": "number"}
+        ]
+      },
+      {
+        "key": "field_c_rep",
+        "name": "c_rep",
+        "label": "Items Repeater",
+        "type": "repeater",
+        "sub_fields": [
+          {"key": "field_cr_label", "name": "label", "label": "Label", "type": "text"},
+          {"key": "field_cr_qty", "name": "qty", "label": "Qty", "type": "number"}
+        ]
+      },
+      {
+        "key": "field_c_fc",
+        "name": "c_fc",
+        "label": "Sections",
+        "type": "flexible_content",
+        "layouts": {
+          "layout_hero": {
+            "key": "layout_hero",
+            "name": "hero",
+            "label": "Hero",
+            "sub_fields": [
+              {"key": "field_fc_h", "name": "heading", "label": "Heading", "type": "text"}
+            ]
+          },
+          "layout_cta": {
+            "key": "layout_cta",
+            "name": "cta",
+            "label": "CTA",
+            "sub_fields": [
+              {"key": "field_fc_btn", "name": "btn_text", "label": "Button", "type": "text"}
+            ]
+          }
+        }
+      }
+    ]
+  }]},
+
+  {"call": "update_field", "args": ["field_c_post", 2, 1]},
+  {"call": "get_field", "args": ["c_post", 1]},
+  {"call": "update_field", "args": ["field_c_rel", [1, 2], 1]},
+  {"call": "get_field", "args": ["c_rel", 1]},
+  {"call": "type:relationship->validate_value", "args": [true, [1], {"label": "Rel", "min": 2}, "acf[field_c_rel]"]},
+  {"call": "update_field", "args": ["field_c_tax", 1, 1]},
+  {"call": "get_field", "args": ["c_tax", 1]},
+  {"call": "update_field", "args": ["field_c_user", 1, 1]},
+  {"call": "get_field", "args": ["c_user", 1]},
+
+  {"call": "update_field", "args": ["field_c_group", {"title": "Welcome", "count": 5}, 1]},
+  {"call": "get_field", "args": ["c_group", 1]},
+
+  {"call": "update_field", "args": ["field_c_rep", [{"label": "One", "qty": 1}, {"label": "Two", "qty": 2}], 1]},
+  {"call": "get_field", "args": ["c_rep", 1]},
+  {"call": "add_row", "args": ["c_rep", {"label": "Three", "qty": 3}, 1]},
+  {"call": "get_field", "args": ["c_rep", 1]},
+  {"call": "update_row", "args": ["c_rep", 2, {"label": "Two Updated", "qty": 22}, 1]},
+  {"call": "delete_row", "args": ["c_rep", 1, 1]},
+  {"call": "get_field", "args": ["c_rep", 1]},
+
+  {"call": "update_field", "args": ["field_c_fc", [{"acf_fc_layout": "hero", "heading": "Hello"}, {"acf_fc_layout": "cta", "btn_text": "Buy"}], 1]},
+  {"call": "get_field", "args": ["c_fc", 1]}
+]}

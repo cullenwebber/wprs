@@ -123,13 +123,23 @@ pub fn prepare_comment(ctx: &mut Ctx, comment: &Row) -> Result<Value, String> {
         key("author_url"),
         Value::String(row_field(comment, "comment_author_url")),
     );
+    let can_moderate =
+        current_user_can(ctx, b"moderate_comments", &[]).map_err(|e| format!("{e:?}"))?;
     out.insert(
         key("author_email"),
-        Value::String(row_field(comment, "comment_author_email")),
+        Value::String(if can_moderate {
+            row_field(comment, "comment_author_email")
+        } else {
+            Vec::new()
+        }),
     );
     out.insert(
         key("author_ip"),
-        Value::String(row_field(comment, "comment_author_IP")),
+        Value::String(if can_moderate {
+            row_field(comment, "comment_author_IP")
+        } else {
+            Vec::new()
+        }),
     );
     out.insert(
         key("type"),
@@ -185,6 +195,48 @@ pub fn wp_get_comment(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
     }
 }
 
+fn check_get_comments_access<C: wprs_auth::capabilities::CapabilityContext>(
+    ctx: &mut C,
+) -> Result<(), IxrError> {
+    match current_user_can(ctx, b"edit_posts", &[]) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(IxrError::new(
+            401,
+            "Sorry, you are not allowed to view comments.",
+        )),
+        Err(_) => Err(IxrError::new(
+            401,
+            "Sorry, you are not allowed to view comments.",
+        )),
+    }
+}
+
+fn can_read_comment_for_list<C: wprs_auth::capabilities::CapabilityContext>(
+    ctx: &mut C,
+    comment_id: i64,
+    post_id: i64,
+    post_exists: bool,
+    post_has_password: bool,
+    can_moderate: bool,
+) -> Result<bool, String> {
+    if current_user_can(ctx, b"edit_comment", &[Value::Int(comment_id)])
+        .map_err(|e| format!("{e:?}"))?
+    {
+        return Ok(true);
+    }
+    if post_id <= 0 {
+        return Ok(can_moderate);
+    }
+    if !post_exists {
+        return Ok(false);
+    }
+    if post_has_password {
+        current_user_can(ctx, b"edit_post", &[Value::Int(post_id)]).map_err(|e| format!("{e:?}"))
+    } else {
+        current_user_can(ctx, b"read_post", &[Value::Int(post_id)]).map_err(|e| format!("{e:?}"))
+    }
+}
+
 /// `wp_xmlrpc_server::wp_getComments( $args )`.
 pub fn wp_get_comments(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Value) -> CallOutcome {
     WpXmlrpcServer::escape(&mut args);
@@ -203,6 +255,10 @@ pub fn wp_get_comments(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Val
 
     do_action(ctx, "xmlrpc_call", &[text("wp.getComments"), args.clone()]);
 
+    if let Err(err) = check_get_comments_access(ctx) {
+        return CallOutcome::Fault(err);
+    }
+
     let status = struct_arr
         .get(&key("status"))
         .filter(|v| !matches!(v, Value::Null))
@@ -220,7 +276,7 @@ pub fn wp_get_comments(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Val
     let post_id = struct_arr
         .get(&key("post_id"))
         .filter(|v| !matches!(v, Value::Null))
-        .map(|v| v.to_int().abs());
+        .map(|v| v.to_int().saturating_abs());
 
     let post_type = if let Some(pt_val) = struct_arr
         .get(&key("post_type"))
@@ -252,11 +308,11 @@ pub fn wp_get_comments(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Val
     let offset = struct_arr
         .get(&key("offset"))
         .filter(|v| !matches!(v, Value::Null))
-        .map_or(0, |v| v.to_int().abs());
+        .map_or(0, |v| v.to_int().saturating_abs());
     let number = struct_arr
         .get(&key("number"))
         .filter(|v| !matches!(v, Value::Null))
-        .map_or(10, |v| v.to_int().abs());
+        .map_or(10, |v| v.to_int().saturating_abs());
 
     // Build WP_Comment_Query SQL matching get_comments().
     let prefix = ctx.table_prefix();
@@ -316,9 +372,36 @@ pub fn wp_get_comments(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Val
     };
 
     let mut out = PhpArray::new();
-    for (idx, row) in rows.into_iter().enumerate() {
+    let mut out_idx = 0i64;
+    for row in rows {
+        let cid = row_int(&row, "comment_ID");
+        let cid_post_id = row_int(&row, "comment_post_ID");
+        let (post_exists, post_has_password) = if cid_post_id > 0 {
+            match get_post_row(ctx, cid_post_id) {
+                Ok(Some(post)) => (true, !row_field(&post, "post_password").is_empty()),
+                Ok(None) => (false, false),
+                Err(e) => return CallOutcome::Unsupported(e),
+            }
+        } else {
+            (false, false)
+        };
+        match can_read_comment_for_list(
+            ctx,
+            cid,
+            cid_post_id,
+            post_exists,
+            post_has_password,
+            can_moderate,
+        ) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => return CallOutcome::Unsupported(e),
+        }
         match prepare_comment(ctx, &row) {
-            Ok(prepared) => out.insert(Key::Int(idx as i64), prepared),
+            Ok(prepared) => {
+                out.insert(Key::Int(out_idx), prepared);
+                out_idx += 1;
+            }
             Err(e) => return CallOutcome::Unsupported(e),
         }
     }
@@ -540,7 +623,7 @@ pub fn wp_new_comment(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
     };
 
     let post_id = if post_arg.numeric_value().is_some() {
-        post_arg.to_int().abs()
+        post_arg.to_int().saturating_abs()
     } else {
         let url_bytes = wp_unslash(post_arg).to_string_bytes();
         match url_to_postid(ctx, &url_bytes) {
@@ -582,9 +665,7 @@ pub fn wp_new_comment(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
                 "Sorry, you are not allowed to comment on this post.",
             ));
         }
-    }
-
-    if post_status == b"private" {
+    } else if post_status == b"private" {
         let can_read = match current_user_can(ctx, b"read_post", &[Value::Int(post_id)]) {
             Ok(v) => v,
             Err(e) => return CallOutcome::Unsupported(format!("{e:?}")),
@@ -595,6 +676,12 @@ pub fn wp_new_comment(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
                 "Sorry, you are not allowed to comment on this post.",
             ));
         }
+    } else {
+        // Reject commenting on draft, pending, future, auto-draft, or trashed posts.
+        return CallOutcome::Fault(IxrError::new(
+            403,
+            "Sorry, you are not allowed to comment on this post.",
+        ));
     }
 
     let content_raw = content_struct
@@ -661,7 +748,7 @@ pub fn wp_new_comment(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Valu
     let comment_parent = content_struct
         .get(&key("comment_parent"))
         .filter(|v| !matches!(v, Value::Null))
-        .map_or(0, |v| v.to_int().abs());
+        .map_or(0, |v| v.to_int().saturating_abs());
 
     let allow_empty = apply_filters(ctx, "allow_empty_comment", Value::Bool(false), &[]).to_bool();
     if !allow_empty && comment_content.is_empty() {
@@ -766,4 +853,214 @@ pub fn wp_get_comment_count(
     out.insert(key("spam"), Value::Int(find("spam")));
     out.insert(key("total_comments"), Value::Int(find("total_comments")));
     CallOutcome::Value(Value::Array(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use wprs_auth::capabilities::{
+        CapConstants, CapError, CapPost, CapState, CapTerm, CapabilityContext, MetaKind,
+    };
+    use wprs_auth::roles::{RoleContext, RoleState};
+    use wprs_cache::ObjectCache;
+    use wprs_hooks::{HookContext, Hooks};
+    use wprs_options::{Flags, OptionError, OptionsContext, Rows};
+
+    struct CommentCapCtx {
+        hooks: Hooks<Self>,
+        cache: ObjectCache,
+        roles: RoleState,
+        caps: CapState,
+        options: HashMap<Vec<u8>, Vec<u8>>,
+        user_meta: HashMap<(u64, Vec<u8>), Value>,
+        posts: HashMap<u64, CapPost>,
+        comment_posts: HashMap<i64, Vec<u8>>,
+        current_user: u64,
+    }
+
+    impl HookContext for CommentCapCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+
+    impl OptionsContext for CommentCapCtx {
+        fn cache(&mut self) -> &mut ObjectCache {
+            &mut self.cache
+        }
+        fn option_flags(&self) -> Flags {
+            Flags::default()
+        }
+        fn option_rows(&mut self, _: Option<&[Vec<u8>]>) -> Result<Rows, OptionError> {
+            Ok(self
+                .options
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect())
+        }
+        fn option_rows_named(&mut self, names: &[Vec<u8>]) -> Result<Rows, OptionError> {
+            Ok(names
+                .iter()
+                .filter_map(|n| self.options.get(n).map(|v| (n.clone(), v.clone())))
+                .collect())
+        }
+        fn option_value(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+            Ok(self.options.get(name).cloned())
+        }
+    }
+
+    impl RoleContext for CommentCapCtx {
+        fn role_state(&mut self) -> &mut RoleState {
+            &mut self.roles
+        }
+        fn role_key(&self) -> String {
+            "wp_user_roles".into()
+        }
+    }
+
+    impl CapabilityContext for CommentCapCtx {
+        fn cap_state(&mut self) -> &mut CapState {
+            &mut self.caps
+        }
+        fn cap_constants(&self) -> CapConstants {
+            CapConstants::default()
+        }
+        fn current_user_id(&self) -> u64 {
+            self.current_user
+        }
+        fn cap_key(&self) -> String {
+            "wp_capabilities".into()
+        }
+        fn cap_post(&mut self, id: u64) -> Result<Option<CapPost>, CapError> {
+            Ok(self.posts.get(&id).cloned())
+        }
+        fn cap_comment_post_id(&mut self, id: i64) -> Result<Option<Vec<u8>>, CapError> {
+            Ok(self.comment_posts.get(&id).cloned())
+        }
+        fn cap_term_rows(&mut self, _id: i64) -> Result<Vec<CapTerm>, CapError> {
+            Ok(Vec::new())
+        }
+        fn cap_user_exists(&mut self, id: u64) -> Result<bool, CapError> {
+            Ok(id > 0)
+        }
+        fn cap_meta(
+            &mut self,
+            kind: MetaKind,
+            object_id: u64,
+            meta_key: &[u8],
+        ) -> Result<Option<Value>, CapError> {
+            if kind == MetaKind::User {
+                Ok(self.user_meta.get(&(object_id, meta_key.to_vec())).cloned())
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    fn build_roles_option() -> Vec<u8> {
+        let role_entry = |name: &str, cap_names: &[&str]| {
+            let mut caps = PhpArray::new();
+            for c in cap_names {
+                caps.insert(key(c), Value::Bool(true));
+            }
+            let mut entry = PhpArray::new();
+            entry.insert(key("name"), text(name));
+            entry.insert(key("capabilities"), Value::Array(caps));
+            Value::Array(entry)
+        };
+        let mut roles = PhpArray::new();
+        roles.insert(key("subscriber"), role_entry("Subscriber", &["read"]));
+        roles.insert(
+            key("contributor"),
+            role_entry("Contributor", &["read", "edit_posts"]),
+        );
+        roles.insert(
+            key("editor"),
+            role_entry(
+                "Editor",
+                &[
+                    "read",
+                    "edit_posts",
+                    "edit_others_posts",
+                    "read_private_posts",
+                    "moderate_comments",
+                ],
+            ),
+        );
+        wprs_php::encode_stored(&Value::Array(roles)).unwrap()
+    }
+
+    #[test]
+    fn wp_get_comments_denies_subscriber_and_filters_private_post_comments() {
+        let mut options = HashMap::new();
+        options.insert(b"wp_user_roles".to_vec(), build_roles_option());
+
+        let mut sub_caps = PhpArray::new();
+        sub_caps.insert(key("subscriber"), Value::Bool(true));
+        let mut contrib_caps = PhpArray::new();
+        contrib_caps.insert(key("contributor"), Value::Bool(true));
+        let mut editor_caps = PhpArray::new();
+        editor_caps.insert(key("editor"), Value::Bool(true));
+
+        let mut user_meta = HashMap::new();
+        user_meta.insert((2, b"wp_capabilities".to_vec()), Value::Array(sub_caps));
+        user_meta.insert((3, b"wp_capabilities".to_vec()), Value::Array(contrib_caps));
+        user_meta.insert((4, b"wp_capabilities".to_vec()), Value::Array(editor_caps));
+
+        let mut posts = HashMap::new();
+        posts.insert(
+            10,
+            CapPost {
+                id: 10,
+                post_author: b"4".to_vec(),
+                post_status: b"publish".to_vec(),
+                post_type: b"post".to_vec(),
+                post_parent: 0,
+            },
+        );
+        posts.insert(
+            11,
+            CapPost {
+                id: 11,
+                post_author: b"4".to_vec(),
+                post_status: b"private".to_vec(),
+                post_type: b"post".to_vec(),
+                post_parent: 0,
+            },
+        );
+
+        let mut comment_posts = HashMap::new();
+        comment_posts.insert(100, b"10".to_vec());
+        comment_posts.insert(101, b"11".to_vec());
+
+        let mut ctx = CommentCapCtx {
+            hooks: Hooks::default(),
+            cache: ObjectCache::default(),
+            roles: RoleState::default(),
+            caps: CapState::default(),
+            options,
+            user_meta,
+            posts,
+            comment_posts,
+            current_user: 2,
+        };
+
+        // Subscriber (no edit_posts) receives 401 fault.
+        let sub_err = check_get_comments_access(&mut ctx).unwrap_err();
+        assert_eq!(sub_err.code, 401);
+
+        // Contributor (has edit_posts, no moderate_comments or read_private_posts):
+        ctx.current_user = 3;
+        assert!(check_get_comments_access(&mut ctx).is_ok());
+        // Can read comment on public post, denied on private post and password-protected post.
+        assert!(can_read_comment_for_list(&mut ctx, 100, 10, true, false, false).unwrap());
+        assert!(!can_read_comment_for_list(&mut ctx, 101, 11, true, false, false).unwrap());
+        assert!(!can_read_comment_for_list(&mut ctx, 100, 10, true, true, false).unwrap());
+
+        // Editor (has moderate_comments + read_private_posts) can read private post comment.
+        ctx.current_user = 4;
+        assert!(check_get_comments_access(&mut ctx).is_ok());
+        assert!(can_read_comment_for_list(&mut ctx, 101, 11, true, false, true).unwrap());
+    }
 }

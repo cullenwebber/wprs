@@ -1,0 +1,2589 @@
+{
+ "field_type:accordion": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_accordion.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:button_group": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_button_group.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:checkbox": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_checkbox.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:clone": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_clone.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:color_picker": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_color_picker.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:date_picker": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_date_picker.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:date_time_picker": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_date_time_picker.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:email": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_email.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:file": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_file.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:flexible_content": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:gallery": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_gallery.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:google_map": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_google_map.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:group": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:icon_picker": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_icon_picker.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:image": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_image.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:link": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_link.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:message": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_message.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:nav_menu": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_nav_menu.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:number": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_number.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:oembed": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_oembed.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:output": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_output.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:page_link": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_page_link.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:password": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_password.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:post_object": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_post_object.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:radio": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_radio.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:range": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_range.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:relationship": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_relationship.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:repeater": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:select": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_select.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:separator": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_separator.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:tab": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_tab.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:taxonomy": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_taxonomy.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:text": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_text.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:textarea": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_textarea.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:time_picker": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_time_picker.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:true_false": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_true_false.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:url": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_url.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:user": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_user.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "field_type:wysiwyg": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_wysiwyg.rs",
+  "note": "values ported; rendering, REST and settings UI not yet"
+ },
+ "function:_acf_apply_get_local_internal_posts": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:_acf_apply_hook_variations": {
+  "status": "ported",
+  "rust": "src/includes/acf_hook_functions.rs"
+ },
+ "function:_acf_generate_local_key": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:_acf_kses_allowed_html": {
+  "status": "ported",
+  "rust": "src/includes/acf_input_functions.rs"
+ },
+ "function:_acf_kses_post_deep_with_keys": {
+  "status": "ported",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "function:_acf_maybe_kses_internal_post_settings": {
+  "status": "ported",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "function:_acf_preserve_internal_post_content": {
+  "status": "ported",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "function:_acf_should_sanitize_internal_post_settings": {
+  "status": "ported",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "function:_acf_update_api_value": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:_scf_is_protected_user_meta_name": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "function:acf_add_action_variations": {
+  "status": "ported",
+  "rust": "src/includes/acf_hook_functions.rs"
+ },
+ "function:acf_add_filter_variations": {
+  "status": "ported",
+  "rust": "src/includes/acf_hook_functions.rs"
+ },
+ "function:acf_add_local_field": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_add_local_field_group": {
+  "status": "verified",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_add_local_fields": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_add_local_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_add_loop": {
+  "status": "ported",
+  "rust": "src/includes/loop.rs"
+ },
+ "function:acf_add_options_page": {
+  "status": "verified"
+ },
+ "function:acf_add_options_sub_page": {
+  "status": "verified"
+ },
+ "function:acf_add_validation_error": {
+  "status": "verified",
+  "rust": "src/includes/validation.rs"
+ },
+ "function:acf_append_data": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_append_setting": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_array": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_bindings_flatten_value": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:acf_bindings_reduce_user_value": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:acf_bindings_should_reduce_user_data": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:acf_cache_key": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_clone_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_copy_metadata": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_count_local_field_groups": {
+  "status": "verified",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_count_local_fields": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_current_user_can_admin": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_decode_choices": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_decode_post_id": {
+  "status": "verified",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "function:acf_delete_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_delete_field_group": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_delete_internal_post_type": {
+  "status": "verified",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_delete_json_field_group": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "function:acf_delete_metadata": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_delete_metadata_by_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_delete_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_determine_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_disable_filter": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_disable_filters": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_disable_local": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_duplicate_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_duplicate_field_group": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_duplicate_fields": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_duplicate_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_enable_filter": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_enable_filters": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_enable_local": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_esc_html": {
+  "status": "verified",
+  "rust": "src/includes/acf_input_functions.rs"
+ },
+ "function:acf_extract_var": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_extract_vars": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_field_group_has_location_type": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_field_type_supports": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "function:acf_filter_field_groups": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_filter_internal_post_type_posts": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_flush_field_cache": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_flush_field_group_cache": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_flush_internal_post_type_cache": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_flush_value_cache": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_format_date": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_format_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_format_value_for_rest": {
+  "status": "verified",
+  "rust": "src/includes/rest_api/acf_rest_api_functions.rs"
+ },
+ "function:acf_get_allowed_db_settings": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_array": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_attachment": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_data": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_field_ancestors": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_field_count": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_field_group": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_field_group_edit_link": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_field_group_style": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_field_group_title": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_field_group_visibility": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_field_groups": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_field_label": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_field_post": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_field_rest_schema": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/acf_rest_api_functions.rs"
+ },
+ "function:acf_get_field_type": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "function:acf_get_field_type_prop": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "function:acf_get_field_types_info": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "function:acf_get_fields": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_filters": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_get_grouped_field_types": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "function:acf_get_internal_post_type": {
+  "status": "verified",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_get_internal_post_type_edit_link": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_get_internal_post_type_instance": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_get_internal_post_type_posts": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_get_internal_post_types": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_local_field": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_get_local_field_group": {
+  "status": "verified",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_get_local_field_groups": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_get_local_fields": {
+  "status": "verified",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_get_local_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_get_local_internal_posts": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_get_local_json_files": {
+  "status": "verified",
+  "rust": "src/includes/local_json.rs"
+ },
+ "function:acf_get_local_store": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_get_location_rule_operators": {
+  "status": "verified",
+  "rust": "src/includes/locations.rs"
+ },
+ "function:acf_get_location_rule_types": {
+  "status": "verified",
+  "rust": "src/includes/locations.rs"
+ },
+ "function:acf_get_location_screen": {
+  "status": "ported",
+  "rust": "src/includes/locations.rs"
+ },
+ "function:acf_get_loop": {
+  "status": "ported",
+  "rust": "src/includes/loop.rs"
+ },
+ "function:acf_get_meta": {
+  "status": "verified",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_get_meta_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_get_meta_instance": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_get_metadata": {
+  "status": "verified",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_get_metadata_by_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_get_numeric": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_option_meta": {
+  "status": "verified",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_get_options_page": {
+  "status": "verified"
+ },
+ "function:acf_get_options_pages": {
+  "status": "verified"
+ },
+ "function:acf_get_raw_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_raw_field_group": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_raw_field_groups": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_get_raw_fields": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_raw_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_get_raw_internal_post_type_posts": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_get_reference": {
+  "status": "verified",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_get_setting": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_store": {
+  "status": "ported",
+  "rust": "src/includes/acf_utility_functions.rs"
+ },
+ "function:acf_get_sub_array": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_url": {
+  "status": "verified",
+  "rust": "src/includes/acf_utility_functions.rs"
+ },
+ "function:acf_get_valid_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_get_valid_post_id": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_get_validation_error": {
+  "status": "verified",
+  "rust": "src/includes/validation.rs"
+ },
+ "function:acf_get_validation_errors": {
+  "status": "verified",
+  "rust": "src/includes/validation.rs"
+ },
+ "function:acf_get_value": {
+  "status": "verified",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_has_setting": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_have_local_field_groups": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_have_local_fields": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_idify": {
+  "status": "verified",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_idval": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_import_field_group": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_import_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_insert_or_update_internal_post": {
+  "status": "ported",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "function:acf_is_empty": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_is_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_is_field_group": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_is_field_group_key": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_is_field_key": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_is_field_type": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "function:acf_is_filter_enabled": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_is_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_is_internal_post_type_key": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_is_local_enabled": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_is_local_field": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_is_local_field_group": {
+  "status": "verified",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_is_local_field_group_key": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_is_local_field_key": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_is_local_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_is_local_internal_post_type_key": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_is_sequential_array": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_is_setting_set_in_code": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_json_encode": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_match_location_rule": {
+  "status": "verified",
+  "rust": "src/includes/locations.rs"
+ },
+ "function:acf_maybe_get": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_maybe_get_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:acf_maybe_get_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:acf_maybe_idval": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_maybe_unserialize": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_numval": {
+  "status": "verified",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_parse_type": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_parse_types": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_prefix_fields": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_prepare_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_prepare_field_for_export": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_prepare_field_for_import": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_prepare_field_group_for_export": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_prepare_field_group_for_import": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_prepare_fields_for_export": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_prepare_fields_for_import": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_prepare_internal_post_type_for_export": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_prepare_internal_post_type_for_import": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_preview_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_raw_setting": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_register_field_type_info": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "function:acf_register_store": {
+  "status": "ported",
+  "rust": "src/includes/acf_utility_functions.rs"
+ },
+ "function:acf_remove_local_field": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_remove_local_field_group": {
+  "status": "verified",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_remove_local_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_remove_loop": {
+  "status": "ported",
+  "rust": "src/includes/loop.rs"
+ },
+ "function:acf_render_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_render_field_wrap": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_render_fields": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_reset_local": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "function:acf_reset_meta": {
+  "status": "verified",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "function:acf_reset_validation_errors": {
+  "status": "verified",
+  "rust": "src/includes/validation.rs"
+ },
+ "function:acf_search_fields": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_set_data": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_set_filters": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_setup_meta": {
+  "status": "verified",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "function:acf_shortcode": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:acf_skip_internal_post_sanitization": {
+  "status": "ported",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "function:acf_slugify": {
+  "status": "verified",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_str_exists": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_strlen": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_translate": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_translate_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_translate_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_trash_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_trash_field_group": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_trash_internal_post_type": {
+  "status": "verified",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_unarray": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_uniqid": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "function:acf_untrash_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_untrash_field_group": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_untrash_internal_post_type": {
+  "status": "verified",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_update_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_update_field_group": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_update_field_group_active_status": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_update_internal_post_type": {
+  "status": "verified",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_update_internal_post_type_active_status": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_update_loop": {
+  "status": "ported",
+  "rust": "src/includes/loop.rs"
+ },
+ "function:acf_update_metadata": {
+  "status": "verified",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_update_metadata_by_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:acf_update_options_page": {
+  "status": "verified"
+ },
+ "function:acf_update_setting": {
+  "status": "verified",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_update_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_update_values": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "function:acf_validate_field": {
+  "status": "verified",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "function:acf_validate_field_group": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "function:acf_validate_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/acf_internal_post_type_functions.rs"
+ },
+ "function:acf_validate_location_rule": {
+  "status": "verified",
+  "rust": "src/includes/locations.rs"
+ },
+ "function:acf_validate_save_post": {
+  "status": "verified",
+  "rust": "src/includes/validation.rs"
+ },
+ "function:acf_validate_setting": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:acf_validate_value": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "function:acf_validate_values": {
+  "status": "verified",
+  "rust": "src/includes/validation.rs"
+ },
+ "function:acf_write_json_field_group": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "function:add_row": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:delete_field": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:delete_row": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:delete_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_field": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_field_object": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_field_objects": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_fields": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_row": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_row_index": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_row_layout": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_row_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_row_sub_value": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:get_sub_field_object": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:has_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:have_rows": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:reset_rows": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:scf_is_protected_user_meta_key": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "function:scf_numeric_to_int": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "function:scf_rest_format_standard_value": {
+  "status": "verified",
+  "rust": "src/includes/rest_api/acf_rest_api_functions.rs"
+ },
+ "function:scf_rest_sanitize_user_data": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/acf_rest_api_functions.rs"
+ },
+ "function:the_field": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:the_row": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:the_row_index": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:the_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:update_field": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:update_row": {
+  "status": "verified",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "function:update_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "hook:acf/bindings/allow_user_data": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "hook:acf/blocks/binding_value": {
+  "status": "ported",
+  "rust": "src/includes/blocks/bindings.rs"
+ },
+ "hook:acf/clone_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/decode_post_id": {
+  "status": "ported",
+  "rust": "src/includes/acf_wp_functions.rs"
+ },
+ "hook:acf/delete_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/delete_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/duplicate_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/fields/allow_append_choices": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_radio.rs"
+ },
+ "hook:acf/fields/max_appended_choices": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_radio.rs"
+ },
+ "hook:acf/format_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/get_cache_key": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "hook:acf/get_field_count": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/get_field_group_style": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "hook:acf/get_field_group_title": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_group_functions.rs"
+ },
+ "hook:acf/get_field_label": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/get_invalid_field_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/get_options_page": {
+  "status": "ported"
+ },
+ "hook:acf/get_options_pages": {
+  "status": "ported"
+ },
+ "hook:acf/get_sub_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/include_field_types": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "hook:acf/include_fields": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "hook:acf/include_post_types": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "hook:acf/include_taxonomies": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "hook:acf/init": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "hook:acf/init_internal_post_types": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "hook:acf/is_field_key": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/json/eof_newline": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "hook:acf/json/load_paths": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "hook:acf/json/save_file_name": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "hook:acf/json/save_paths": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "hook:acf/load_attachment": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "hook:acf/load_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/load_fields": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/load_meta": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "hook:acf/load_reference": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/load_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/location/match_rule": {
+  "status": "ported",
+  "rust": "src/includes/locations.rs"
+ },
+ "hook:acf/location/rule_match": {
+  "status": "ported",
+  "rust": "src/includes/locations.rs"
+ },
+ "hook:acf/location/rule_operators": {
+  "status": "ported",
+  "rust": "src/includes/locations.rs"
+ },
+ "hook:acf/location/rule_types": {
+  "status": "ported",
+  "rust": "src/includes/locations.rs"
+ },
+ "hook:acf/location/screen": {
+  "status": "ported",
+  "rust": "src/includes/locations.rs"
+ },
+ "hook:acf/location/validate_rule": {
+  "status": "ported",
+  "rust": "src/includes/locations.rs"
+ },
+ "hook:acf/pre_delete_metadata": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "hook:acf/pre_format_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/pre_load_meta": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "hook:acf/pre_load_metadata": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "hook:acf/pre_load_post_id": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "hook:acf/pre_load_reference": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/pre_load_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/pre_save_json_file": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "hook:acf/pre_update_metadata": {
+  "status": "ported",
+  "rust": "src/includes/acf_meta_functions.rs"
+ },
+ "hook:acf/pre_update_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/prepare_field": {
+  "status": "ported"
+ },
+ "hook:acf/prepare_field_for_export": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/prepare_field_for_import": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/prepare_fields_for_import": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/prevent_access_to_unknown_fields": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/preview_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/removed_unsafe_html": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "hook:acf/render_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/render_field_settings": {
+  "status": "ported"
+ },
+ "hook:acf/rest/format_value_for_rest": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/acf_rest_api_functions.rs"
+ },
+ "hook:acf/rest/get_field_links": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/acf_rest_api_functions.rs"
+ },
+ "hook:acf/rest/get_field_schema": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/acf_rest_api_functions.rs"
+ },
+ "hook:acf/settings/allowed_db_settings": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "hook:acf/shortcode/allow_in_block_themes_outside_content": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "hook:acf/shortcode/allow_unsafe_html": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "hook:acf/shortcode/prevent_access": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "hook:acf/slugify": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "hook:acf/the_field/allow_unsafe_html": {
+  "status": "ported",
+  "rust": "src/includes/api/api_template.rs"
+ },
+ "hook:acf/translate_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/trash_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/untrash_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/update_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/update_field_group": {
+  "status": "ported"
+ },
+ "hook:acf/update_value": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ },
+ "hook:acf/updated_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/validate_field": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "hook:acf/validate_options_page": {
+  "status": "ported"
+ },
+ "hook:acf/validate_post_id": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "hook:acf/validate_save_post": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "hook:acf/validate_setting": {
+  "status": "ported",
+  "rust": "src/includes/api/api_helpers.rs"
+ },
+ "hook:acf/validate_value": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "hook:acf_the_content": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_wysiwyg.rs"
+ },
+ "hook:enter_title_here": {
+  "status": "ported"
+ },
+ "location_rule:attachment": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_attachment.rs"
+ },
+ "location_rule:block": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_block.rs"
+ },
+ "location_rule:comment": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_comment.rs"
+ },
+ "location_rule:current_user": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_current_user.rs"
+ },
+ "location_rule:current_user_role": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_current_user_role.rs"
+ },
+ "location_rule:nav_menu": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_nav_menu.rs"
+ },
+ "location_rule:nav_menu_item": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_nav_menu_item.rs"
+ },
+ "location_rule:options_page": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_options_page.rs"
+ },
+ "location_rule:page": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_page.rs"
+ },
+ "location_rule:page_parent": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_page_parent.rs"
+ },
+ "location_rule:page_template": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_page_template.rs"
+ },
+ "location_rule:page_type": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_page_type.rs"
+ },
+ "location_rule:post": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_post.rs"
+ },
+ "location_rule:post_category": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_post_category.rs"
+ },
+ "location_rule:post_format": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_post_format.rs"
+ },
+ "location_rule:post_status": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_post_status.rs"
+ },
+ "location_rule:post_taxonomy": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_post_taxonomy.rs"
+ },
+ "location_rule:post_template": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_post_template.rs"
+ },
+ "location_rule:post_type": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_post_type.rs"
+ },
+ "location_rule:taxonomy": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_taxonomy.rs"
+ },
+ "location_rule:user_form": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_user_form.rs"
+ },
+ "location_rule:user_role": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_user_role.rs"
+ },
+ "location_rule:widget": {
+  "status": "ported",
+  "rust": "src/includes/locations/class_acf_location_widget.rs"
+ },
+ "method:ACF::posts_where": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "method:ACF::register_post_status": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "method:ACF::register_post_types": {
+  "status": "ported",
+  "rust": "src/secure_custom_fields.rs"
+ },
+ "method:ACF_Data::alias": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::append": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::count": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::get": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::has": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::is": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::query": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::remove": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::reset": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Data::set": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_data.rs"
+ },
+ "method:ACF_Field_Group::filter_posts": {
+  "status": "ported",
+  "rust": "src/includes/post_types/class_acf_field_group.rs"
+ },
+ "method:ACF_Field_Group::pre_update_field_group": {
+  "status": "ported",
+  "rust": "src/includes/post_types/class_acf_field_group.rs"
+ },
+ "method:ACF_Field_User::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_user.rs"
+ },
+ "method:ACF_Field_User::load_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_user.rs"
+ },
+ "method:ACF_Field_User::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_user.rs"
+ },
+ "method:ACF_Internal_Post_Type::delete_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::duplicate_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::filter_posts": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::flush_post_cache": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::get_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::get_post_edit_link": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::get_post_object": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::get_posts": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::get_raw_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::get_raw_posts": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::import_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::is_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::is_post_key": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::prepare_post_for_export": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::prepare_post_for_import": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::translate_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::trash_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::untrash_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::update_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::update_post_active_status": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Internal_Post_Type::validate_post": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "method:ACF_Local_JSON::delete_field_group": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::delete_file": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::delete_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::get_filename": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::get_files": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::get_load_paths": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::get_save_paths": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::has_save_file_failure": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::include_fields": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::include_post_types": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::include_taxonomies": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::is_enabled": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::save_file": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::scan_field_groups": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::scan_files": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::update_field_group": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_JSON::update_internal_post_type": {
+  "status": "ported",
+  "rust": "src/includes/local_json.rs"
+ },
+ "method:ACF_Local_Meta::add": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Local_Meta::capture": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Local_Meta::capture_update_metadata": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Local_Meta::is_request": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Local_Meta::pre_load_meta": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Local_Meta::pre_load_metadata": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Local_Meta::pre_load_post_id": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Local_Meta::remove": {
+  "status": "ported",
+  "rust": "src/includes/local_meta.rs"
+ },
+ "method:ACF_Location::compare_to_rule": {
+  "status": "ported",
+  "rust": "src/includes/locations/abstract_acf_location.rs"
+ },
+ "method:ACF_Post_Type::register_post_type": {
+  "status": "ported",
+  "rust": "src/includes/post_types/class_acf_post_type.rs"
+ },
+ "method:ACF_Rest_Api::get_field_groups_by_id": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/class_acf_rest_api.rs"
+ },
+ "method:ACF_Rest_Api::load_fields": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/class_acf_rest_api.rs"
+ },
+ "method:ACF_Rest_Api::update_fields": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/class_acf_rest_api.rs"
+ },
+ "method:ACF_Taxonomy::register_post_type": {
+  "status": "ported",
+  "rust": "src/includes/post_types/class_acf_taxonomy.rs"
+ },
+ "method:ACF_UI_Options_Page::register_post_type": {
+  "status": "ported",
+  "rust": "src/includes/post_types/class_acf_ui_options_page.rs"
+ },
+ "method:ACF_UI_Options_Page::register_ui_options_pages": {
+  "status": "ported",
+  "rust": "src/includes/post_types/class_acf_ui_options_page.rs"
+ },
+ "method:Acf_Field_Nav_Menu::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_nav_menu.rs"
+ },
+ "method:Bindings::get_value": {
+  "status": "ported",
+  "rust": "src/includes/blocks/bindings.rs"
+ },
+ "method:Option::delete_reference": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:Option::delete_value": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:Option::get_meta": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:Option::get_reference": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:Option::get_value": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:Option::update_meta": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:Option::update_reference": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:Option::update_value": {
+  "status": "ported",
+  "rust": "src/includes/meta/option.rs"
+ },
+ "method:SCF_Rest_Types_Endpoint::get_scf_fields": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/class_acf_rest_types_endpoint.rs"
+ },
+ "method:SCF_Rest_Types_Endpoint::get_scf_post_id": {
+  "status": "ported",
+  "rust": "src/includes/rest_api/class_acf_rest_types_endpoint.rs"
+ },
+ "method:User::delete_reference": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::delete_value": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::get_meta": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::get_reference": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::get_value": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::update_meta": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::update_reference": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::update_value": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:User::without_protected_keys": {
+  "status": "ported",
+  "rust": "src/includes/meta/user.rs"
+ },
+ "method:acf_field::validate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field.rs"
+ },
+ "method:acf_field::validate_rest_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field.rs"
+ },
+ "method:acf_field__accordion::load_field": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_accordion.rs"
+ },
+ "method:acf_field__group::delete_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::delete_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::duplicate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::load_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::prepare_field_for_db": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field__group::validate_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_group.rs"
+ },
+ "method:acf_field_button_group::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_button_group.rs"
+ },
+ "method:acf_field_button_group::load_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_button_group.rs"
+ },
+ "method:acf_field_button_group::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_button_group.rs"
+ },
+ "method:acf_field_button_group::update_field": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_button_group.rs"
+ },
+ "method:acf_field_checkbox::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_checkbox.rs"
+ },
+ "method:acf_field_checkbox::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_checkbox.rs"
+ },
+ "method:acf_field_checkbox::update_field": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_checkbox.rs"
+ },
+ "method:acf_field_checkbox::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_checkbox.rs"
+ },
+ "method:acf_field_checkbox::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_checkbox.rs"
+ },
+ "method:acf_field_clone::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_clone.rs"
+ },
+ "method:acf_field_clone::get_cloned_fields": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_clone.rs"
+ },
+ "method:acf_field_clone::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_clone.rs"
+ },
+ "method:acf_field_clone::load_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_clone.rs"
+ },
+ "method:acf_field_clone::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_clone.rs"
+ },
+ "method:acf_field_clone::validate_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_clone.rs"
+ },
+ "method:acf_field_color_picker::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_color_picker.rs"
+ },
+ "method:acf_field_color_picker::string_to_array": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_color_picker.rs"
+ },
+ "method:acf_field_date_and_time_picker::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_date_time_picker.rs"
+ },
+ "method:acf_field_date_and_time_picker::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_date_time_picker.rs"
+ },
+ "method:acf_field_date_picker::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_date_picker.rs"
+ },
+ "method:acf_field_date_picker::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_date_picker.rs"
+ },
+ "method:acf_field_email::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_email.rs"
+ },
+ "method:acf_field_file::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_file.rs"
+ },
+ "method:acf_field_file::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_file.rs"
+ },
+ "method:acf_field_file::validate_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_file.rs"
+ },
+ "method:acf_field_flexible_content::delete_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::delete_row": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::delete_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::duplicate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::get_valid_layout": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::load_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::update_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::update_row": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_flexible_content::validate_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_flexible_content.rs"
+ },
+ "method:acf_field_gallery::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_gallery.rs"
+ },
+ "method:acf_field_gallery::update_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_gallery.rs"
+ },
+ "method:acf_field_gallery::validate_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_gallery.rs"
+ },
+ "method:acf_field_google_map::load_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_google_map.rs"
+ },
+ "method:acf_field_google_map::update_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_google_map.rs"
+ },
+ "method:acf_field_icon_picker::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_icon_picker.rs"
+ },
+ "method:acf_field_icon_picker::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_icon_picker.rs"
+ },
+ "method:acf_field_image::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_image.rs"
+ },
+ "method:acf_field_image::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_image.rs"
+ },
+ "method:acf_field_image::validate_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_image.rs"
+ },
+ "method:acf_field_link::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_link.rs"
+ },
+ "method:acf_field_link::get_link": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_link.rs"
+ },
+ "method:acf_field_link::update_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_link.rs"
+ },
+ "method:acf_field_link::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_link.rs"
+ },
+ "method:acf_field_message::load_field": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_message.rs"
+ },
+ "method:acf_field_message::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_message.rs"
+ },
+ "method:acf_field_number::update_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_number.rs"
+ },
+ "method:acf_field_number::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_number.rs"
+ },
+ "method:acf_field_oembed::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_oembed.rs"
+ },
+ "method:acf_field_oembed::prepare_field": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_oembed.rs"
+ },
+ "method:acf_field_page_link::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_page_link.rs"
+ },
+ "method:acf_field_page_link::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_page_link.rs"
+ },
+ "method:acf_field_post_object::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_post_object.rs"
+ },
+ "method:acf_field_post_object::load_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_post_object.rs"
+ },
+ "method:acf_field_post_object::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_post_object.rs"
+ },
+ "method:acf_field_radio::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_radio.rs"
+ },
+ "method:acf_field_radio::load_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_radio.rs"
+ },
+ "method:acf_field_radio::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_radio.rs"
+ },
+ "method:acf_field_radio::update_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_radio.rs"
+ },
+ "method:acf_field_radio::update_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_radio.rs"
+ },
+ "method:acf_field_relationship::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_relationship.rs"
+ },
+ "method:acf_field_relationship::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_relationship.rs"
+ },
+ "method:acf_field_relationship::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_relationship.rs"
+ },
+ "method:acf_field_repeater::delete_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::delete_row": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::delete_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::duplicate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::load_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::update_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::update_row": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_repeater::validate_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_repeater.rs"
+ },
+ "method:acf_field_select::append_user_choices_to_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_select.rs"
+ },
+ "method:acf_field_select::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_select.rs"
+ },
+ "method:acf_field_select::format_value_single": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_select.rs"
+ },
+ "method:acf_field_select::load_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_select.rs"
+ },
+ "method:acf_field_select::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_select.rs"
+ },
+ "method:acf_field_select::update_field": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_select.rs"
+ },
+ "method:acf_field_select::update_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_select.rs"
+ },
+ "method:acf_field_separator::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_separator.rs"
+ },
+ "method:acf_field_tab::load_field": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_tab.rs"
+ },
+ "method:acf_field_taxonomy::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_taxonomy.rs"
+ },
+ "method:acf_field_taxonomy::load_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_taxonomy.rs"
+ },
+ "method:acf_field_taxonomy::update_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_taxonomy.rs"
+ },
+ "method:acf_field_text::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_text.rs"
+ },
+ "method:acf_field_textarea::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_textarea.rs"
+ },
+ "method:acf_field_textarea::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_textarea.rs"
+ },
+ "method:acf_field_time_picker::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_time_picker.rs"
+ },
+ "method:acf_field_time_picker::load_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_time_picker.rs"
+ },
+ "method:acf_field_true_false::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_true_false.rs"
+ },
+ "method:acf_field_true_false::translate_field": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_true_false.rs"
+ },
+ "method:acf_field_true_false::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_true_false.rs"
+ },
+ "method:acf_field_url::format_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_url.rs"
+ },
+ "method:acf_field_url::validate_value": {
+  "status": "verified",
+  "rust": "src/includes/fields/class_acf_field_url.rs"
+ },
+ "method:acf_field_wysiwyg::format_value": {
+  "status": "ported",
+  "rust": "src/includes/fields/class_acf_field_wysiwyg.rs"
+ },
+ "method:acf_fields::register_field_type": {
+  "status": "ported",
+  "rust": "src/includes/fields.rs"
+ },
+ "method:acf_loop::get_i": {
+  "status": "ported",
+  "rust": "src/includes/loop.rs"
+ },
+ "method:acf_validation::acf_validate_save_post": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "method:acf_validation::add_error": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "method:acf_validation::get_error": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "method:acf_validation::get_errors": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "method:acf_validation::reset_errors": {
+  "status": "ported",
+  "rust": "src/includes/validation.rs"
+ },
+ "store:deprecated-hooks": {
+  "status": "ported",
+  "rust": "src/includes/acf_hook_functions.rs"
+ },
+ "store:field-type-schemas": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "store:fields": {
+  "status": "ported",
+  "rust": "src/includes/acf_field_functions.rs"
+ },
+ "store:filters": {
+  "status": "ported",
+  "rust": "src/includes/acf_helper_functions.rs"
+ },
+ "store:hook-variations": {
+  "status": "ported",
+  "rust": "src/includes/acf_hook_functions.rs"
+ },
+ "store:internal-post-types": {
+  "status": "ported",
+  "rust": "src/includes/class_acf_internal_post_type.rs"
+ },
+ "store:local-empty": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "store:local-fields": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "store:local-groups": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "store:local-post-types": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "store:local-taxonomies": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "store:local-ui-options-pages": {
+  "status": "ported",
+  "rust": "src/includes/local_fields.rs"
+ },
+ "store:values": {
+  "status": "ported",
+  "rust": "src/includes/acf_value_functions.rs"
+ }
+}

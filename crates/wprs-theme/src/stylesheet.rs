@@ -305,12 +305,15 @@ fn root_layout_with(data: &Value, base_layout_styles: bool) -> Result<String, Th
         } else {
             scalar(gap).unwrap_or_default()
         };
-        css.push_str(&format!(
-            ":where(.wp-site-blocks) > * {{ margin-block-start: {gap}; margin-block-end: 0; }}"
-        ));
-        css.push_str(":where(.wp-site-blocks) > :first-child { margin-block-start: 0; }");
-        css.push_str(":where(.wp-site-blocks) > :last-child { margin-block-end: 0; }");
-        css.push_str(&format!(":root {{ --wp--style--block-gap: {gap}; }}"));
+        if gap.is_empty() || gap == "Array" || is_safe_css_declaration("margin-block-start", &gap)?
+        {
+            css.push_str(&format!(
+                ":where(.wp-site-blocks) > * {{ margin-block-start: {gap}; margin-block-end: 0; }}"
+            ));
+            css.push_str(":where(.wp-site-blocks) > :first-child { margin-block-start: 0; }");
+            css.push_str(":where(.wp-site-blocks) > :last-child { margin-block-end: 0; }");
+            css.push_str(&format!(":root {{ --wp--style--block-gap: {gap}; }}"));
+        }
     }
     let gap = if gap_support {
         if gap.is_object() {
@@ -625,6 +628,26 @@ fn comma_normalized(selector: &str, replacement: &str) -> String {
         .join(replacement)
 }
 
+/// WP_Theme_JSON::is_pseudo_element (WordPress 7.2).
+pub(crate) fn is_pseudo_element(pseudo_selector: &str) -> bool {
+    pseudo_selector.starts_with("::")
+}
+
+/// WP_Theme_JSON::get_pseudo_rule_selector (WordPress 7.2).
+///
+/// Pseudo-classes are appended inside `:root :where(...)`, while pseudo-elements
+/// (e.g. `::placeholder`) are invalid inside `:where()` and are appended after it.
+pub(crate) fn pseudo_rule_selector(base_selector: &str, pseudo_selector: &str) -> String {
+    if is_pseudo_element(pseudo_selector) {
+        format!(":root :where({base_selector}){pseudo_selector}")
+    } else {
+        format!(
+            ":root :where({})",
+            append_to_selector(base_selector, pseudo_selector)
+        )
+    }
+}
+
 /// WP_Theme_JSON::append_to_selector.
 pub(crate) fn append_to_selector(selector: &str, to_append: &str) -> String {
     if !selector.contains(',') {
@@ -875,7 +898,26 @@ fn compute_style_properties(
         if property == "aspect-ratio" {
             declarations.push(("min-height".to_owned(), "unset".to_owned()));
         }
+        let clip_value = if property == "background-clip" {
+            Some(value.clone())
+        } else {
+            None
+        };
         declarations.push((property.clone(), value));
+        if let Some(clip) = clip_value {
+            if clip == "text" {
+                declarations.push(("-webkit-background-clip".to_owned(), "text".to_owned()));
+                declarations.push((
+                    "-webkit-text-fill-color".to_owned(),
+                    "transparent".to_owned(),
+                ));
+            } else if matches!(clip.as_str(), "border-box" | "padding-box" | "content-box") {
+                declarations.push((
+                    "-webkit-text-fill-color".to_owned(),
+                    "currentColor".to_owned(),
+                ));
+            }
+        }
     }
     Ok(declarations)
 }
@@ -1030,6 +1072,14 @@ impl wprs_formatting::escaping::EscapeContext for CssFilterContext {
 }
 
 pub(crate) fn is_safe_css_declaration(property: &str, value: &str) -> Result<bool, ThemeError> {
+    // Reject declaration/block/HTML breakout delimiters up front: `safecss_filter_attr`
+    // splits on `;` and returns any valid prefix, while callers emit the original value.
+    if value
+        .bytes()
+        .any(|b| matches!(b, b';' | b'{' | b'}' | b'<' | b'>' | 0))
+    {
+        return Ok(false);
+    }
     let mut ctx = CssFilterContext::default();
     let style = format!("{property}: {value}");
     let filtered = wprs_formatting::css::safecss_filter_attr(&mut ctx, style.as_bytes())
@@ -2066,7 +2116,11 @@ fn styles_for_node(meta: &StyleNode, data: &Value) -> Result<String, ThemeError>
                 .get(e.as_str())
                 .is_none()
     });
-    let general = if element_only {
+    let general = if let Some(pseudo_sel) = pseudo.filter(|p| is_pseudo_element(p)) {
+        // Pseudo-elements are invalid inside `:where()`, so strip the pseudo-element
+        // from each part and append it after `:root :where(...)`.
+        pseudo_rule_selector(&selector.replace(pseudo_sel.as_str(), ""), pseudo_sel)
+    } else if element_only {
         selector.to_owned()
     } else {
         format!(":root :where({selector})")
@@ -2475,10 +2529,8 @@ fn variation_responsive_css(
                 };
                 let declarations = compute_style_properties(pseudo_node, data)?;
                 if !declarations.is_empty() {
-                    pseudo_css.push_str(&wrap(
-                        query,
-                        &ruleset(&append_to_selector(&selector, pseudo), &declarations),
-                    ));
+                    let rule_sel = pseudo_rule_selector(&selector, pseudo);
+                    pseudo_css.push_str(&wrap(query, &owned_ruleset(&rule_sel, &declarations)));
                 }
             }
         }
@@ -3652,7 +3704,11 @@ mod kebab_tests {
         assert!(super::is_safe_css_declaration("gap", "var(--wp--preset--spacing--40)").unwrap());
         assert!(!super::is_safe_css_declaration("max-width", "expression(alert(1))").unwrap());
         assert!(!super::is_safe_css_declaration("gap", "1rem } body { color: red").unwrap());
-        assert!(super::is_safe_css_declaration("gap", "1rem; } body { color: red").unwrap());
+        assert!(!super::is_safe_css_declaration("gap", "1rem; } body { color: red").unwrap());
+        assert!(
+            !super::is_safe_css_declaration("gap", "1rem; }</style ><script>alert(1)</script>")
+                .unwrap()
+        );
         assert!(
             !super::is_safe_css_declaration("margin-block-start", "url(javascript:alert(1))")
                 .unwrap()
@@ -3765,5 +3821,140 @@ mod kebab_tests {
             super::remove_insecure_properties(doc, "custom", &[], &serde_json::Value::Null, true)
                 .unwrap();
         assert_eq!(with_css["styles"]["css"], "body { color: red; }");
+    }
+
+    #[test]
+    fn wp72_text_shadow_presets_and_kebab_custom_properties() {
+        // Default WordPress 7.2 theme.json presets include Light and Strong textShadow presets.
+        let resolved_data =
+            crate::theme_json::resolve_classic_data(serde_json::json!({}), serde_json::json!({}))
+                .unwrap();
+        let resolved = resolved_data.data();
+        let vars = super::variables(resolved).unwrap();
+        assert!(
+            vars.contains(
+                "--wp--preset--text-shadow--light: 0.05em 0.05em 0.1em rgba(0, 0, 0, 0.3)"
+            ),
+            "expected --wp--preset--text-shadow--light in: {vars}"
+        );
+        assert!(
+            vars.contains(
+                "--wp--preset--text-shadow--strong: 0.1em 0.1em 0.25em rgba(0, 0, 0, 0.5)"
+            ),
+            "expected --wp--preset--text-shadow--strong in: {vars}"
+        );
+        let presets_css = super::presets(resolved).unwrap();
+        assert!(
+            presets_css
+                .contains(".has-light-text-shadow{text-shadow: var(--wp--preset--text-shadow--light) !important;}"),
+            "expected .has-light-text-shadow class in: {presets_css}"
+        );
+        assert!(
+            presets_css
+                .contains(".has-strong-text-shadow{text-shadow: var(--wp--preset--text-shadow--strong) !important;}"),
+            "expected .has-strong-text-shadow class in: {presets_css}"
+        );
+        // WordPress 7.2: convert_custom_properties kebab-cases preset slugs.
+        assert_eq!(
+            crate::theme_json::convert_custom_properties("var:preset|text-shadow|softGlow"),
+            "var(--wp--preset--text-shadow--soft-glow)"
+        );
+        assert_eq!(
+            crate::theme_json::convert_custom_properties("var:preset|font-family|n27"),
+            "var(--wp--preset--font-family--n-27)"
+        );
+    }
+
+    #[test]
+    fn wp72_global_form_elements_and_placeholder_pseudo_element() {
+        let doc = serde_json::json!({
+            "version": 3,
+            "styles": {
+                "elements": {
+                    "textInput": {
+                        "color": { "text": "#111111", "background": "#ffffff" },
+                        ":focus": { "color": { "text": "#000000" } },
+                        ":required": { "border": { "color": "#cc0000" } },
+                        ":user-invalid": { "border": { "color": "#ff0000" } },
+                        "::placeholder": { "color": { "text": "#888888" } }
+                    },
+                    "select": {
+                        "color": { "text": "#222222" },
+                        ":hover": { "color": { "text": "#333333" } }
+                    },
+                    "label": {
+                        "typography": { "fontWeight": "600" }
+                    }
+                }
+            }
+        });
+        let normalized =
+            crate::theme_json::normalize(doc, "theme", crate::theme_json::constants(), &[])
+                .unwrap();
+        let css = super::styles(&normalized).unwrap();
+        let text_input_sel = "textarea, input:where([type=email],[type=number],[type=password],[type=search],[type=text],[type=tel],[type=url])";
+        assert!(
+            css.contains(&format!("{text_input_sel}{{")),
+            "expected textInput selector in: {css}"
+        );
+        assert!(
+            css.contains(&format!(
+                ":root :where({text_input_sel})::placeholder{{color: #888888;}}"
+            )),
+            "expected ::placeholder outside :where() in: {css}"
+        );
+        assert!(
+            css.contains(":focus"),
+            "expected :focus pseudo-selector for textInput in: {css}"
+        );
+        assert!(
+            css.contains(":required"),
+            "expected :required pseudo-selector for textInput in: {css}"
+        );
+        assert!(
+            css.contains(":user-invalid"),
+            "expected :user-invalid pseudo-selector for textInput in: {css}"
+        );
+        assert!(
+            css.contains("select{color: #222222;}"),
+            "expected select element rule in: {css}"
+        );
+        assert!(
+            css.contains(":root :where(select:hover){color: #333333;}"),
+            "expected select:hover rule in: {css}"
+        );
+        assert!(
+            css.contains("label{font-weight: 600;}"),
+            "expected label element rule in: {css}"
+        );
+    }
+
+    #[test]
+    fn wp72_background_clip_emits_vendor_prefixes() {
+        let doc = serde_json::json!({
+            "version": 3,
+            "styles": {
+                "blocks": {
+                    "core/heading": {
+                        "background": { "backgroundClip": "text" }
+                    },
+                    "core/paragraph": {
+                        "background": { "backgroundClip": "padding-box" }
+                    }
+                }
+            }
+        });
+        let normalized =
+            crate::theme_json::normalize(doc, "theme", crate::theme_json::constants(), &[])
+                .unwrap();
+        let css = super::styles(&normalized).unwrap();
+        assert!(
+            css.contains("background-clip: text;-webkit-background-clip: text;-webkit-text-fill-color: transparent;"),
+            "expected background-clip:text vendor prefixes in: {css}"
+        );
+        assert!(
+            css.contains("background-clip: padding-box;-webkit-text-fill-color: currentColor;"),
+            "expected background-clip:padding-box fill reset in: {css}"
+        );
     }
 }

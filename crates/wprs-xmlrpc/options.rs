@@ -11,7 +11,7 @@ use wprs_hooks::{HookContext, apply_filters, do_action};
 use wprs_php::{Key, PhpArray, Value};
 use wprs_runtime::{Ctx, login};
 
-const WP_VERSION: &str = "7.1.4";
+const WP_VERSION: &str = "7.2";
 
 #[derive(Clone, Debug)]
 pub enum OptionSource {

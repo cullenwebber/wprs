@@ -39,17 +39,59 @@ pub fn is_restricted_ipv4(ip: Ipv4Addr) -> bool {
         || a >= 240
 }
 
-/// Check if an IPv6 address is loopback, unspecified, ULA, link-local, multicast, or restricted v4-mapped.
+fn ipv4_from_u16s(hi: u16, lo: u16) -> Ipv4Addr {
+    Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
+}
+
+/// Check if an IPv6 address is non-external / special-purpose, including
+/// IPv4-embedded and tunneling transition ranges that could bypass SSRF checks.
 pub fn is_restricted_ipv6(ip: Ipv6Addr) -> bool {
+    let segs = ip.segments();
+
+    // IPv4-mapped ::ffff:0:0/96
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_restricted_ipv4(v4);
     }
-    let segs = ip.segments();
+
+    // IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+    if segs[0..6] == [0, 0, 0, 0, 0xffff, 0] {
+        return is_restricted_ipv4(ipv4_from_u16s(segs[6], segs[7]));
+    }
+
+    // Unspecified ::, loopback ::1, and deprecated IPv4-compatible ::/96
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] {
+        return true;
+    }
+
+    // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
+    if segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+        return is_restricted_ipv4(ipv4_from_u16s(segs[6], segs[7]));
+    }
+
+    // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+    if segs[0..3] == [0x0064, 0xff9b, 0x0001] {
+        return true;
+    }
+
+    // 6to4 2002::/16 (RFC 3056) — embedded IPv4 in bits 16..48
+    if segs[0] == 0x2002 {
+        return is_restricted_ipv4(ipv4_from_u16s(segs[1], segs[2]));
+    }
+
+    // Teredo 2001::/32 (RFC 4380)
+    if segs[0] == 0x2001 && segs[1] == 0x0000 {
+        return true;
+    }
+
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 ULA
         || (segs[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        || (segs[0] & 0xffc0) == 0xfec0 // fec0::/10 deprecated site-local
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8) // 2001:db8::/32 documentation
+        || segs[0..4] == [0x0100, 0, 0, 0] // 100::/64 discard-only
+        || segs[0..3] == [0x2001, 0x0002, 0] // 2001:2::/48 benchmarking
 }
 
 /// Check if an `IpAddr` is restricted (non-external).

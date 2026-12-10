@@ -1,0 +1,1654 @@
+{
+ "id": "core/e2e-template-api",
+ "steps": [
+  {
+   "call": "acf_import_field_group",
+   "args": [
+    {
+     "key": "group_e2e",
+     "title": "E2E Fields",
+     "fields": [
+      {
+       "key": "field_e2e_text",
+       "label": "E2E text",
+       "name": "e2e_text",
+       "type": "text",
+       "default_value": "",
+       "placeholder": "Type"
+      },
+      {
+       "key": "field_e2e_textarea",
+       "label": "E2E textarea",
+       "name": "e2e_textarea",
+       "type": "textarea",
+       "new_lines": "br",
+       "rows": 4
+      },
+      {
+       "key": "field_e2e_number",
+       "label": "E2E number",
+       "name": "e2e_number",
+       "type": "number",
+       "min": 0,
+       "max": 100,
+       "step": 1
+      },
+      {
+       "key": "field_e2e_range",
+       "label": "E2E range",
+       "name": "e2e_range",
+       "type": "range",
+       "min": 0,
+       "max": 10,
+       "step": 1
+      },
+      {
+       "key": "field_e2e_email",
+       "label": "E2E email",
+       "name": "e2e_email",
+       "type": "email"
+      },
+      {
+       "key": "field_e2e_url",
+       "label": "E2E url",
+       "name": "e2e_url",
+       "type": "url"
+      },
+      {
+       "key": "field_e2e_password",
+       "label": "E2E password",
+       "name": "e2e_password",
+       "type": "password"
+      },
+      {
+       "key": "field_e2e_select",
+       "label": "E2E select",
+       "name": "e2e_select",
+       "type": "select",
+       "choices": {
+        "red": "Red",
+        "green": "Green",
+        "blue": "Blue"
+       },
+       "return_format": "label"
+      },
+      {
+       "key": "field_e2e_checkbox",
+       "label": "E2E checkbox",
+       "name": "e2e_checkbox",
+       "type": "checkbox",
+       "choices": {
+        "red": "Red",
+        "green": "Green",
+        "blue": "Blue"
+       },
+       "return_format": "value"
+      },
+      {
+       "key": "field_e2e_radio",
+       "label": "E2E radio",
+       "name": "e2e_radio",
+       "type": "radio",
+       "choices": {
+        "red": "Red",
+        "green": "Green",
+        "blue": "Blue"
+       },
+       "return_format": "array"
+      },
+      {
+       "key": "field_e2e_button_group",
+       "label": "E2E button_group",
+       "name": "e2e_button_group",
+       "type": "button_group",
+       "choices": {
+        "a": "Alpha",
+        "b": "Beta"
+       },
+       "return_format": "value"
+      },
+      {
+       "key": "field_e2e_true_false",
+       "label": "E2E true_false",
+       "name": "e2e_true_false",
+       "type": "true_false",
+       "ui": 1,
+       "message": "Enabled?"
+      }
+     ],
+     "location": [
+      [
+       {
+        "param": "post_type",
+        "operator": "==",
+        "value": "post"
+       }
+      ],
+      [
+       {
+        "param": "post_type",
+        "operator": "==",
+        "value": "page"
+       }
+      ],
+      [
+       {
+        "param": "taxonomy",
+        "operator": "==",
+        "value": "category"
+       }
+      ],
+      [
+       {
+        "param": "user_form",
+        "operator": "==",
+        "value": "all"
+       }
+      ]
+     ],
+     "menu_order": 0,
+     "position": "normal",
+     "style": "default",
+     "label_placement": "top",
+     "instruction_placement": "label",
+     "active": true
+    }
+   ],
+   "record": false
+  },
+  {
+   "call": "wp_insert_post",
+   "args": [
+    {
+     "post_title": "E2E Post",
+     "post_name": "e2e-post",
+     "post_content": "<!-- wp:paragraph -->\n<p>SCF e2e content.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_text\"}}}}} -->\n<p>[bound e2e_text]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_textarea\"}}}}} -->\n<p>[bound e2e_textarea]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_number\"}}}}} -->\n<p>[bound e2e_number]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_range\"}}}}} -->\n<p>[bound e2e_range]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_email\"}}}}} -->\n<p>[bound e2e_email]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_url\"}}}}} -->\n<p>[bound e2e_url]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_password\"}}}}} -->\n<p>[bound e2e_password]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_select\"}}}}} -->\n<p>[bound e2e_select]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_checkbox\"}}}}} -->\n<p>[bound e2e_checkbox]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_radio\"}}}}} -->\n<p>[bound e2e_radio]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_button_group\"}}}}} -->\n<p>[bound e2e_button_group]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_true_false\"}}}}} -->\n<p>[bound e2e_true_false]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:shortcode -->\n[scf_e2e]\n<!-- /wp:shortcode -->",
+     "post_status": "publish",
+     "post_type": "post",
+     "post_author": 1,
+     "post_date": "2026-01-02 03:04:05",
+     "post_date_gmt": "2026-01-02 03:04:05"
+    }
+   ],
+   "as": "post",
+   "record": false
+  },
+  {
+   "call": "wp_insert_post",
+   "args": [
+    {
+     "post_title": "E2E Page",
+     "post_name": "e2e-page",
+     "post_content": "<!-- wp:paragraph -->\n<p>SCF e2e content.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_text\"}}}}} -->\n<p>[bound e2e_text]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_textarea\"}}}}} -->\n<p>[bound e2e_textarea]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_number\"}}}}} -->\n<p>[bound e2e_number]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_range\"}}}}} -->\n<p>[bound e2e_range]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_email\"}}}}} -->\n<p>[bound e2e_email]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_url\"}}}}} -->\n<p>[bound e2e_url]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_password\"}}}}} -->\n<p>[bound e2e_password]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_select\"}}}}} -->\n<p>[bound e2e_select]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_checkbox\"}}}}} -->\n<p>[bound e2e_checkbox]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_radio\"}}}}} -->\n<p>[bound e2e_radio]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_button_group\"}}}}} -->\n<p>[bound e2e_button_group]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_true_false\"}}}}} -->\n<p>[bound e2e_true_false]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:shortcode -->\n[scf_e2e]\n<!-- /wp:shortcode -->",
+     "post_status": "publish",
+     "post_type": "page",
+     "post_author": 1,
+     "post_date": "2026-01-03 04:05:06",
+     "post_date_gmt": "2026-01-03 04:05:06"
+    }
+   ],
+   "as": "page",
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "@post"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "@page"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "term_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "user_1"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "option"
+   ],
+   "record": false
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_text",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_text",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_textarea",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_textarea",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_number",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_number",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_range",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_range",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_email",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_email",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_url",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_url",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_password",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_password",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_select",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_select",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_checkbox",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_checkbox",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_radio",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_radio",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_button_group",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_button_group",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_true_false",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_true_false",
+    "@post"
+   ]
+  },
+  {
+   "call": "get_fields",
+   "args": [
+    "@post"
+   ]
+  },
+  {
+   "call": "have_rows",
+   "args": [
+    "e2e_text",
+    "@post"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_text",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_text",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_textarea",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_textarea",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_number",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_number",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_range",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_range",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_email",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_email",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_url",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_url",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_password",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_password",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_select",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_select",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_checkbox",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_checkbox",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_radio",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_radio",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_button_group",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_button_group",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_true_false",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_true_false",
+    "@page"
+   ]
+  },
+  {
+   "call": "get_fields",
+   "args": [
+    "@page"
+   ]
+  },
+  {
+   "call": "have_rows",
+   "args": [
+    "e2e_text",
+    "@page"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_text",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_text",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_textarea",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_textarea",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_number",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_number",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_range",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_range",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_email",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_email",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_url",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_url",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_password",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_password",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_select",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_select",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_checkbox",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_checkbox",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_radio",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_radio",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_button_group",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_button_group",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_true_false",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_true_false",
+    "term_1"
+   ]
+  },
+  {
+   "call": "get_fields",
+   "args": [
+    "term_1"
+   ]
+  },
+  {
+   "call": "have_rows",
+   "args": [
+    "e2e_text",
+    "term_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_text",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_text",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_textarea",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_textarea",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_number",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_number",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_range",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_range",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_email",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_email",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_url",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_url",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_password",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_password",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_select",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_select",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_checkbox",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_checkbox",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_radio",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_radio",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_button_group",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_button_group",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_true_false",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_true_false",
+    "user_1"
+   ]
+  },
+  {
+   "call": "get_fields",
+   "args": [
+    "user_1"
+   ]
+  },
+  {
+   "call": "have_rows",
+   "args": [
+    "e2e_text",
+    "user_1"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_text",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_text",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_textarea",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_textarea",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_number",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_number",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_range",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_range",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_email",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_email",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_url",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_url",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_password",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_password",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_select",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_select",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_checkbox",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_checkbox",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_radio",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_radio",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_button_group",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_button_group",
+    "option"
+   ]
+  },
+  {
+   "call": "the_field",
+   "args": [
+    "e2e_true_false",
+    "option"
+   ]
+  },
+  {
+   "call": "get_field",
+   "args": [
+    "e2e_true_false",
+    "option"
+   ]
+  },
+  {
+   "call": "get_fields",
+   "args": [
+    "option"
+   ]
+  },
+  {
+   "call": "have_rows",
+   "args": [
+    "e2e_text",
+    "option"
+   ]
+  }
+ ]
+}

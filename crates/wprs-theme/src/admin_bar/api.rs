@@ -23,19 +23,19 @@ fn k(s: &str) -> Key {
 fn esc_attr<C: ThemeContext>(ctx: &mut C, s: &str) -> String {
     content::esc_attr(ctx, s.as_bytes())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_else(|_| s.to_string())
+        .unwrap_or_default()
 }
 
 fn esc_url<C: ThemeContext>(ctx: &mut C, s: &str) -> String {
     content::esc_url(ctx, s.as_bytes())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_else(|_| s.to_string())
+        .unwrap_or_default()
 }
 
 fn esc_html<C: ThemeContext>(ctx: &mut C, s: &str) -> String {
     crate::comments::esc_html(ctx, s.as_bytes())
         .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_else(|_| s.to_string())
+        .unwrap_or_default()
 }
 
 fn esc_js(s: &str) -> String {
@@ -97,7 +97,7 @@ fn sanitize_title_simple(s: &str) -> String {
 fn strip_all_tags(s: &str) -> String {
     wprs_formatting::text::strip_all_tags::<String>(&sv(s), true)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_else(|_| s.to_string())
+        .unwrap_or_default()
 }
 
 fn html_excerpt(text: &str, max_chars: usize, more: &str) -> String {
@@ -741,7 +741,7 @@ impl WpAdminBar {
                 .filter(|s| !s.is_empty() && *s != "0")
             {
                 if attr_name == "onclick" {
-                    out.push_str(&format!(" {attr_name}='{}'", esc_js(val)));
+                    out.push_str(&format!(" {attr_name}=\"{}\"", esc_js(val)));
                 } else {
                     out.push_str(&format!(" {attr_name}='{}'", esc_attr(ctx, val)));
                 }
@@ -836,7 +836,7 @@ pub fn _get_admin_bar_pref<C: ThemeContext>(
     }
     let p = ctx.table_prefix();
     let key = format!("show_admin_bar_{context}");
-    let esc_key = key.replace('\'', "''");
+    let esc_key = String::from_utf8_lossy(&wprs_db::esc_sql(key.as_bytes())).into_owned();
     let pref = ctx.query_column(&format!(
         "SELECT meta_value FROM {p}usermeta WHERE user_id = {uid} AND meta_key = '{esc_key}' ORDER BY umeta_id LIMIT 1"
     ))?;

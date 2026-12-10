@@ -2,13 +2,17 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum number of recent security events retained in memory / `wp_options`.
 const MAX_EVENTS: usize = 50;
 /// Maximum number of tracked IP buckets in memory to bound RAM under distributed floods.
 const MAX_TRACKED_IPS: usize = 4096;
+/// Maximum number of active lockout entries retained in memory.
+const MAX_LOCKOUTS: usize = MAX_TRACKED_IPS;
 
 /// Active lockout record for an IP address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +68,7 @@ struct LimiterState {
 /// Shared brute-force rate limiter held in server state.
 #[derive(Debug, Default)]
 pub struct SecurityLimiter {
+    active_lockouts: AtomicUsize,
     inner: Mutex<LimiterState>,
 }
 
@@ -82,6 +87,9 @@ impl SecurityLimiter {
     /// Check whether `ip` is currently locked out at `now`.
     /// Returns remaining minutes if locked out, or `None` if allowed.
     pub fn check_lockout_at(&self, ip: &str, now: u64) -> Option<u64> {
+        if self.active_lockouts.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         let ip = normalize_ip(ip)?;
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let expired = guard
@@ -90,6 +98,8 @@ impl SecurityLimiter {
             .is_some_and(|entry| entry.expires_at <= now);
         if expired {
             guard.lockouts.remove(&ip);
+            self.active_lockouts
+                .store(guard.lockouts.len(), Ordering::Release);
             return None;
         }
         guard
@@ -100,6 +110,9 @@ impl SecurityLimiter {
 
     /// Check whether `ip` is currently locked out right now.
     pub fn check_lockout(&self, ip: &str) -> Option<u64> {
+        if self.active_lockouts.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         self.check_lockout_at(ip, Self::now_secs())
     }
 
@@ -123,6 +136,8 @@ impl SecurityLimiter {
 
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         prune_expired(&mut guard, now, window_secs);
+        self.active_lockouts
+            .store(guard.lockouts.len(), Ordering::Release);
 
         if let Some(existing) = guard.lockouts.get(&ip) {
             let remaining = existing.remaining_mins(now);
@@ -170,7 +185,25 @@ impl SecurityLimiter {
                 expires_at: now.saturating_add(lockout_secs),
             };
             let remaining = entry.remaining_mins(now);
+            if guard.lockouts.len() >= MAX_LOCKOUTS && !guard.lockouts.contains_key(&ip) {
+                guard
+                    .lockouts
+                    .retain(|_, existing| existing.expires_at > now);
+                while guard.lockouts.len() >= MAX_LOCKOUTS {
+                    let Some(evict_key) = guard
+                        .lockouts
+                        .iter()
+                        .min_by_key(|(_, existing)| (existing.expires_at, existing.locked_at))
+                        .map(|(k, _)| k.clone())
+                    else {
+                        break;
+                    };
+                    guard.lockouts.remove(&evict_key);
+                }
+            }
             guard.lockouts.insert(ip.clone(), entry);
+            self.active_lockouts
+                .store(guard.lockouts.len(), Ordering::Release);
             push_event(
                 &mut guard.events,
                 SecurityEvent {
@@ -256,7 +289,12 @@ impl SecurityLimiter {
         };
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.attempts.remove(&ip);
-        guard.lockouts.remove(&ip).is_some()
+        let removed = guard.lockouts.remove(&ip).is_some();
+        if removed {
+            self.active_lockouts
+                .store(guard.lockouts.len(), Ordering::Release);
+        }
+        removed
     }
 
     /// Clear all active lockouts and attempt counters.
@@ -265,6 +303,7 @@ impl SecurityLimiter {
         let count = guard.lockouts.len();
         guard.lockouts.clear();
         guard.attempts.clear();
+        self.active_lockouts.store(0, Ordering::Release);
         count
     }
 
@@ -279,6 +318,8 @@ impl SecurityLimiter {
         let now = Self::now_secs();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.lockouts.retain(|_, entry| entry.expires_at > now);
+        self.active_lockouts
+            .store(guard.lockouts.len(), Ordering::Release);
         let mut list: Vec<LockoutEntry> = guard.lockouts.values().cloned().collect();
         list.sort_by_key(|a| std::cmp::Reverse(a.locked_at));
         list
@@ -306,12 +347,57 @@ fn push_event(events: &mut VecDeque<SecurityEvent>, event: SecurityEvent) {
     }
 }
 
+fn canonicalize_ip(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.to_string()
+            } else {
+                let segs = v6.segments();
+                let prefix = Ipv6Addr::new(segs[0], segs[1], segs[2], segs[3], 0, 0, 0, 0);
+                format!("{prefix}/64")
+            }
+        }
+    }
+}
+
 fn normalize_ip(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    Some(trimmed.chars().take(64).collect())
+    if let Some(prefix_str) = trimmed.strip_suffix("/64")
+        && let Ok(v6) = prefix_str.parse::<Ipv6Addr>()
+    {
+        return Some(canonicalize_ip(IpAddr::V6(v6)));
+    }
+    let parsed = trimmed
+        .parse::<IpAddr>()
+        .ok()
+        .or_else(|| trimmed.parse::<SocketAddr>().ok().map(|sa| sa.ip()))
+        .or_else(|| {
+            let unbracketed = trimmed
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(trimmed);
+            let without_zone = unbracketed.split('%').next().unwrap_or(unbracketed);
+            without_zone.parse::<IpAddr>().ok()
+        });
+    if let Some(ip) = parsed {
+        return Some(canonicalize_ip(ip));
+    }
+    let sanitized: String = trimmed
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if sanitized.is_empty() {
+        None
+    } else {
+        Some(sanitized)
+    }
 }
 
 fn sanitize_short(raw: &str, max: usize) -> String {
@@ -320,4 +406,114 @@ fn sanitize_short(raw: &str, max: usize) -> String {
         .filter(|c| !c.is_control())
         .take(max)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ip_canonicalization_normalizes_ipv4_mapped_and_ipv6_prefix() {
+        assert_eq!(
+            normalize_ip("::ffff:203.0.113.5").as_deref(),
+            Some("203.0.113.5")
+        );
+        assert_eq!(
+            normalize_ip("203.0.113.5:54321").as_deref(),
+            Some("203.0.113.5")
+        );
+        assert_eq!(
+            normalize_ip("2001:0db8:0000:0000::1").as_deref(),
+            Some("2001:db8::/64")
+        );
+        assert_eq!(
+            normalize_ip("2001:DB8::abcd:1234").as_deref(),
+            Some("2001:db8::/64")
+        );
+        assert_eq!(
+            normalize_ip("[2001:db8::5]:443").as_deref(),
+            Some("2001:db8::/64")
+        );
+        assert_eq!(
+            normalize_ip("2001:db8::/64").as_deref(),
+            Some("2001:db8::/64")
+        );
+    }
+
+    #[test]
+    fn ipv6_variants_and_ipv4_mapped_share_attempts_and_lockout() {
+        let lim = SecurityLimiter::new();
+        // IPv4-mapped IPv6 and plain IPv4 share one bucket.
+        assert_eq!(
+            lim.record_failure_at("::ffff:198.51.100.7", "admin", "login", 2, 15, 30, 1000),
+            FailureOutcome::Recorded {
+                attempts: 1,
+                max_attempts: 2
+            }
+        );
+        assert_eq!(
+            lim.record_failure_at("198.51.100.7", "admin", "login", 2, 15, 30, 1005),
+            FailureOutcome::LockedOut { remaining_mins: 30 }
+        );
+        assert_eq!(lim.check_lockout_at("::ffff:198.51.100.7", 1010), Some(30));
+        assert!(lim.unlock_ip("198.51.100.7"));
+        assert_eq!(lim.check_lockout_at("::ffff:198.51.100.7", 1010), None);
+
+        // Distinct addresses within the same IPv6 /64 and non-canonical hex encodings share one bucket.
+        assert_eq!(
+            lim.record_failure_at("2001:0db8::1", "admin", "login", 3, 15, 30, 2000),
+            FailureOutcome::Recorded {
+                attempts: 1,
+                max_attempts: 3
+            }
+        );
+        assert_eq!(
+            lim.record_failure_at("2001:DB8:0000:0000::2", "admin", "login", 3, 15, 30, 2005),
+            FailureOutcome::Recorded {
+                attempts: 2,
+                max_attempts: 3
+            }
+        );
+        assert_eq!(
+            lim.record_failure_at("2001:db8::ffff:9999", "admin", "login", 3, 15, 30, 2010),
+            FailureOutcome::LockedOut { remaining_mins: 30 }
+        );
+        assert_eq!(lim.check_lockout_at("2001:db8::dead:beef", 2015), Some(30));
+        // Unlocking by the stored /64 label (as submitted by the admin UI) works.
+        assert!(lim.unlock_ip("2001:db8::/64"));
+        assert_eq!(lim.check_lockout_at("2001:db8::1", 2015), None);
+    }
+
+    #[test]
+    fn lockouts_map_is_capped_with_oldest_expiry_eviction_and_atomic_sync() {
+        let lim = SecurityLimiter::new();
+        let base_now = 10_000u64;
+
+        // First insert an entry with a shorter lockout (5 mins) so it expires earliest
+        // while still active at the end of the loop (which advances time by ~4121s).
+        // Use 80m for the first entry and 120m for the rest so all entries remain unexpired
+        // and the capacity eviction specifically evicts the earliest-expiring entry.
+        assert_eq!(
+            lim.record_failure_at("10.0.0.0", "u", "login", 1, 15, 80, base_now),
+            FailureOutcome::LockedOut { remaining_mins: 80 }
+        );
+
+        // Fill up to MAX_LOCKOUTS + 25 with longer (120m = 7200s) lockouts.
+        for i in 1..=(MAX_LOCKOUTS + 25) {
+            let a = ((i >> 16) & 0xff) as u8;
+            let b = ((i >> 8) & 0xff) as u8;
+            let c = (i & 0xff) as u8;
+            let ip = format!("10.{a}.{b}.{c}");
+            let outcome =
+                lim.record_failure_at(&ip, "u", "login", 1, 15, 120, base_now + (i as u64));
+            assert!(matches!(outcome, FailureOutcome::LockedOut { .. }));
+        }
+
+        let guard = lim.inner.lock().unwrap();
+        assert_eq!(guard.lockouts.len(), MAX_LOCKOUTS);
+        assert_eq!(lim.active_lockouts.load(Ordering::Acquire), MAX_LOCKOUTS);
+        // The earliest-expiring entry ("10.0.0.0") must have been evicted.
+        assert!(!guard.lockouts.contains_key("10.0.0.0"));
+        drop(guard);
+    }
 }

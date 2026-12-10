@@ -48,11 +48,12 @@ pub fn render<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, Th
     let button_text =
         crate::blocks::string(block, "buttonText").unwrap_or_else(|| search_default.clone());
     let position = text(attr(block, "buttonPosition"));
+    let is_expandable = position == b"button-only";
     if !matches!(
         position.as_slice(),
-        b"button-outside" | b"button-inside" | b"no-button" | b""
+        b"button-outside" | b"button-inside" | b"button-only" | b"no-button" | b""
     ) {
-        return unsupported("expandable button-only search");
+        return unsupported("unknown search buttonPosition");
     }
     ctx.theme_state().unique_id += 1;
     let input_id = format!("wp-block-search__input-{}", ctx.theme_state().unique_id);
@@ -60,6 +61,10 @@ pub fn render<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, Th
     match position.as_slice() {
         b"button-inside" => classnames.push("wp-block-search__button-inside"),
         b"button-outside" => classnames.push("wp-block-search__button-outside"),
+        b"button-only" => {
+            classnames.push("wp-block-search__button-only");
+            classnames.push("wp-block-search__searchfield-hidden");
+        }
         b"no-button" => classnames.push("wp-block-search__no-button"),
         _ => {}
     }
@@ -144,6 +149,18 @@ pub fn render<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, Th
         input.set_attribute(b"id", AttributeValue::Text(input_id.clone().into_bytes()));
         input.set_attribute(b"value", AttributeValue::Text(search));
         input.set_attribute(b"placeholder", AttributeValue::Text(placeholder));
+        if is_expandable {
+            input.set_attribute(
+                b"data-wp-bind--aria-hidden",
+                AttributeValue::Text(b"!context.isSearchInputVisible".to_vec()),
+            );
+            input.set_attribute(
+                b"data-wp-bind--tabindex",
+                AttributeValue::Text(b"state.tabindex".to_vec()),
+            );
+            input.set_attribute(b"aria-hidden", AttributeValue::Text(b"true".to_vec()));
+            input.set_attribute(b"tabindex", AttributeValue::Text(b"-1".to_vec()));
+        }
     }
     let input = input.get_updated_html();
     let mut button = Vec::new();
@@ -181,7 +198,39 @@ pub fn render<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, Th
         );
         if processor.next_tag(None) {
             processor.add_class(&classes.join(&b' '));
-            processor.set_attribute(b"aria-label", AttributeValue::Text(aria));
+            if is_expandable {
+                let expand_label =
+                    wprs_feeds::i18n::translate(ctx, "Expand search field")?.into_bytes();
+                processor.set_attribute(
+                    b"data-wp-bind--aria-label",
+                    AttributeValue::Text(b"state.ariaLabel".to_vec()),
+                );
+                processor.set_attribute(
+                    b"data-wp-bind--aria-controls",
+                    AttributeValue::Text(b"state.ariaControls".to_vec()),
+                );
+                processor.set_attribute(
+                    b"data-wp-bind--aria-expanded",
+                    AttributeValue::Text(b"context.isSearchInputVisible".to_vec()),
+                );
+                processor.set_attribute(
+                    b"data-wp-bind--type",
+                    AttributeValue::Text(b"state.type".to_vec()),
+                );
+                processor.set_attribute(
+                    b"data-wp-on--click",
+                    AttributeValue::Text(b"actions.openSearchInput".to_vec()),
+                );
+                processor.set_attribute(b"aria-label", AttributeValue::Text(expand_label));
+                processor.set_attribute(
+                    b"aria-controls",
+                    AttributeValue::Text(format!("wp-block-search__input-{input_id}").into_bytes()),
+                );
+                processor.set_attribute(b"aria-expanded", AttributeValue::Text(b"false".to_vec()));
+                processor.set_attribute(b"type", AttributeValue::Text(b"button".to_vec()));
+            } else {
+                processor.set_attribute(b"aria-label", AttributeValue::Text(aria));
+            }
         }
         button = processor.get_updated_html();
     }
@@ -203,9 +252,7 @@ pub fn render<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, Th
     .concat();
     let attributes = wrapper(ctx, block, classnames.join(" ").as_bytes())?;
     let tag_name = text(attr(block, "tagName"));
-    if tag_name == b"search" {
-        return unsupported("search element wrapper");
-    }
+    let use_search_element = tag_name == b"search";
     if ctx
         .hooks()
         .has("current_theme_supports-html5", None, None)
@@ -213,14 +260,51 @@ pub fn render<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Vec<u8>, Th
     {
         return unsupported("current_theme_supports-html5 callbacks");
     }
+    let form_directives = if is_expandable {
+        let aria_expanded = wprs_feeds::i18n::translate(ctx, "Submit Search")?;
+        let aria_collapsed = wprs_feeds::i18n::translate(ctx, "Expand search field")?;
+        let ctx_json = serde_json::json!({
+            "isSearchInputVisible": false,
+            "inputId": input_id,
+            "ariaLabelExpanded": aria_expanded,
+            "ariaLabelCollapsed": aria_collapsed,
+        })
+        .to_string();
+        let esc_ctx = crate::blocks::escaped(ctx, ctx_json.as_bytes())?;
+        [
+            b"\n\t\t data-wp-interactive=\"core/search\"\n\t\t data-wp-context='".as_slice(),
+            &esc_ctx,
+            b"'\n\t\t data-wp-class--wp-block-search__searchfield-hidden=\"!context.isSearchInputVisible\"\n\t\t data-wp-on--keydown=\"actions.handleSearchKeydown\"\n\t\t data-wp-on--focusout=\"actions.handleSearchFocusout\"\n\t\t",
+        ]
+        .concat()
+    } else {
+        Vec::new()
+    };
     let home = content::home_url(ctx, b"/")?;
     let action = content::esc_url(ctx, &home)?;
+    if use_search_element {
+        return Ok([
+            b"<search ".as_slice(),
+            &attributes,
+            b" ",
+            &form_directives,
+            b"><form method=\"get\" action=\"",
+            &action,
+            b"\">",
+            &label,
+            &field,
+            b"</form></search>",
+        ]
+        .concat());
+    }
     Ok([
         b"<form role=\"search\" method=\"get\" action=\"".as_slice(),
         &action,
         b"\" ",
         &attributes,
-        b" >",
+        b" ",
+        &form_directives,
+        b">",
         &label,
         &field,
         b"</form>",

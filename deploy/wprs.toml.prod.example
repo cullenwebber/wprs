@@ -93,3 +93,14 @@ log_path = "/var/log/wprs/mail.log"
 # password = "CHANGE_ME_SMTP_PASSWORD"
 # tls = "starttls"                 # "starttls" | "opportunistic" | "tls" | "none"
 # timeout_seconds = 30
+
+# Built-in signed updates from wprs's own release feed (ADR 0020; never
+# contacts wordpress.org). Containers and read-only binary installs switch
+# to managed mode automatically.
+[updates]
+# feed = "https://github.com/cullenwebber/wprs/releases/download/updates/{channel}.json"
+channel = "stable"                 # "stable" | "beta"
+auto = "minor"                     # "minor" | "all" | "off"
+mode = "self"                      # "self" | "managed"
+# deploy_hook = ""                 # optional: Vercel Deploy Hook or GitHub Actions dispatch URL (or WPRS_UPDATE_DEPLOY_HOOK)
+# deploy_hook_token = ""           # optional bearer token (or WPRS_UPDATE_DEPLOY_HOOK_TOKEN)

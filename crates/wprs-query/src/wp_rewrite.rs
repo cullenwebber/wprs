@@ -65,6 +65,10 @@ pub struct Rewrite {
     pub pagination_base: &'static str,
     pub comments_pagination_base: &'static str,
     pub feed_base: &'static str,
+    /// Custom random content permalink base (`wp_random_base` option, `@since 7.2.0`).
+    pub random_base: String,
+    category_slug: String,
+    tag_slug: String,
     /// `$matches`: `true` once rewrite_rules() has set it to 'matches' (the
     /// default for every request); `false` is a fresh WP_Rewrite, whose
     /// generated queries use `$1` instead of `$matches[1]`.
@@ -80,19 +84,22 @@ struct RewriteSettings {
     permalink_structure: String,
     category_base: String,
     tag_base: String,
+    random_base: String,
     page_on_front: i64,
     home_path_empty: bool,
 }
 
 impl RewriteSettings {
     fn build(&self) -> Arc<Rewrite> {
-        Arc::new(Rewrite::new(
+        let mut rw = Rewrite::new(
             &self.permalink_structure,
             &self.category_base,
             &self.tag_base,
             self.page_on_front,
             self.home_path_empty,
-        ))
+        );
+        rw.random_base = self.random_base.clone();
+        Arc::new(rw)
     }
 }
 
@@ -193,6 +200,8 @@ impl Rewrite {
             && !ctx.hooks().observes_filter("option_category_base")
             && !ctx.hooks().observes_filter("pre_option_tag_base")
             && !ctx.hooks().observes_filter("option_tag_base")
+            && !ctx.hooks().observes_filter("pre_option_wp_random_base")
+            && !ctx.hooks().observes_filter("option_wp_random_base")
             && !ctx.hooks().observes_filter("pre_option_page_on_front")
             && !ctx.hooks().observes_filter("option_page_on_front")
             && !ctx.hooks().observes_filter("pre_option_home")
@@ -220,6 +229,7 @@ impl Rewrite {
         }
         let category_base = filter_taxonomy_base(&opt_string(ctx, "category_base")?);
         let tag_base = filter_taxonomy_base(&opt_string(ctx, "tag_base")?);
+        let random_base = filter_taxonomy_base(&opt_string(ctx, "wp_random_base")?);
         let page_on_front = wprs_options::get(ctx, "page_on_front", None)?.to_int();
         let home = opt_string(ctx, "home")?;
         let home_path_empty = {
@@ -232,6 +242,7 @@ impl Rewrite {
             permalink_structure,
             category_base,
             tag_base,
+            random_base,
             page_on_front,
             home_path_empty,
         };
@@ -254,6 +265,16 @@ impl Rewrite {
         page_on_front: i64,
         home_path_empty: bool,
     ) -> Self {
+        let cat_slug = if category_base.is_empty() || category_base == "0" {
+            "category"
+        } else {
+            category_base
+        };
+        let tag_slug = if tag_base.is_empty() || tag_base == "0" {
+            "tag"
+        } else {
+            tag_base
+        };
         let mut rw = Rewrite {
             permalink_structure: permalink_structure.to_string(),
             front: String::new(),
@@ -269,6 +290,9 @@ impl Rewrite {
             pagination_base: "page",
             comments_pagination_base: "comment-page",
             feed_base: "feed",
+            random_base: String::new(),
+            category_slug: cat_slug.to_string(),
+            tag_slug: tag_slug.to_string(),
             matches: true,
             code: Vec::new(),
             replace: Vec::new(),
@@ -783,6 +807,90 @@ impl Rewrite {
         out
     }
 
+    /// `WP_Rewrite::get_random_base()` (`@since 7.2.0`).
+    pub fn get_random_base(&self) -> &str {
+        if self.random_base.is_empty() {
+            "random"
+        } else {
+            &self.random_base
+        }
+    }
+
+    /// `WP_Rewrite::post_permalinks_share_random_base()` (`@since 7.2.0`).
+    pub fn post_permalinks_share_random_base(&self) -> bool {
+        if !self.using_permalinks() {
+            return false;
+        }
+        let expected = format!("/{}%postname%", self.root);
+        self.permalink_structure == expected || self.permalink_structure == format!("{expected}/")
+    }
+
+    /// `WP_Rewrite::random_rewrite_rules()` (`@since 7.2.0`).
+    pub fn random_rewrite_rules(&self) -> Rules {
+        self.random_rewrite_rules_with(true, false, &[])
+    }
+
+    /// `WP_Rewrite::random_rewrite_rules()` with explicit enablement, slug
+    /// collision state, and extra randomable post types `(name, slug)`.
+    pub fn random_rewrite_rules_with(
+        &self,
+        enabled: bool,
+        random_base_is_taken: bool,
+        extra_post_types: &[(&str, &str)],
+    ) -> Rules {
+        if !enabled {
+            return Rules::default();
+        }
+        let random_slug = self.get_random_base();
+        let random_base = format!("{}{}", self.root, random_slug);
+        let mut rules = Rules::default();
+        if !random_base_is_taken {
+            rules.set(
+                format!("{random_base}/?$"),
+                format!("{}?random=1", self.index),
+            );
+        }
+        let mut archive_structures = vec![format!("{random_base}/{}/%author%", self.author_base)];
+        for p in &self.extra {
+            let tax_slug = match p.name.as_str() {
+                "category" => self.category_slug.as_str(),
+                "post_tag" => self.tag_slug.as_str(),
+                "post_format" => "type",
+                other => {
+                    let suffix = format!("/%{other}%");
+                    let stripped = p
+                        .structure
+                        .strip_prefix(&self.front)
+                        .or_else(|| p.structure.strip_prefix(&self.root))
+                        .unwrap_or(&p.structure);
+                    match stripped.strip_suffix(&suffix) {
+                        Some(slug) if !slug.is_empty() => slug.trim_matches('/'),
+                        _ => continue,
+                    }
+                }
+            };
+            if !tax_slug.is_empty() {
+                archive_structures.push(format!("{random_base}/{tax_slug}/%{}%", p.name));
+            }
+        }
+        for archive_structure in archive_structures {
+            let archive_rules =
+                self.generate_rewrite_rules(&archive_structure, 0, false, false, false, false);
+            for (regex, query) in archive_rules.0 {
+                rules.set(regex, format!("{query}&random=1"));
+            }
+        }
+        for &(post_type_name, post_type_slug) in extra_post_types {
+            if !post_type_slug.is_empty() {
+                rules.set(
+                    format!("{random_base}/{post_type_slug}/?$"),
+                    format!("{}?post_type={post_type_name}&random=1", self.index),
+                );
+            }
+        }
+        rules
+    }
+
     /// WP_Rewrite::rewrite_rules without callbacks on its filters.
     pub fn rewrite_rules(&self) -> Rules {
         let unfiltered: Result<Rules, std::convert::Infallible> =
@@ -797,6 +905,17 @@ impl Rewrite {
     /// with its hook name (`post_rewrite_rules`, ...) as PHP applies them.
     pub fn rewrite_rules_with<E>(
         &self,
+        filter: &mut dyn FnMut(&str, Rules) -> Result<Rules, E>,
+    ) -> Result<Rules, E> {
+        self.rewrite_rules_with_random(true, false, &[], filter)
+    }
+
+    /// `WP_Rewrite::rewrite_rules` with explicit random-redirect state.
+    pub fn rewrite_rules_with_random<E>(
+        &self,
+        random_enabled: bool,
+        random_base_is_taken: bool,
+        extra_post_types: &[(&str, &str)],
         filter: &mut dyn FnMut(&str, Rules) -> Result<Rules, E>,
     ) -> Result<Rules, E> {
         if !self.using_permalinks() {
@@ -956,6 +1075,12 @@ impl Rewrite {
             }
             top.merge(r);
         }
+        let mut random_rewrite =
+            self.random_rewrite_rules_with(random_enabled, random_base_is_taken, extra_post_types);
+        random_rewrite
+            .0
+            .retain(|(regex, _)| !top.0.iter().any(|(top_regex, _)| top_regex == regex));
+        let random_rewrite = filter("random_rewrite_rules", random_rewrite)?;
         rules.merge(top);
         for part in [
             robots,
@@ -963,6 +1088,7 @@ impl Rewrite {
             sitemap,
             deprecated,
             registration,
+            random_rewrite,
             root_rewrite,
             comments_rewrite,
             search_rewrite,
@@ -984,7 +1110,7 @@ impl Rewrite {
 
 /// The section filters `WP_Rewrite::rewrite_rules` applies, plus the
 /// `generate_rewrite_rules` action and the `rewrite_rules_array` filter.
-const RULE_HOOKS: [&str; 9] = [
+const RULE_HOOKS: [&str; 10] = [
     "post_rewrite_rules",
     "date_rewrite_rules",
     "root_rewrite_rules",
@@ -992,9 +1118,30 @@ const RULE_HOOKS: [&str; 9] = [
     "search_rewrite_rules",
     "author_rewrite_rules",
     "page_rewrite_rules",
+    "random_rewrite_rules",
     "generate_rewrite_rules",
     "rewrite_rules_array",
 ];
+
+fn random_base_is_taken<C: QueryContext>(ctx: &mut C, rw: &Rewrite) -> Result<bool, QueryError> {
+    let slug = rw.get_random_base().as_bytes();
+    let is_public_post = |row: &crate::Row| -> bool {
+        let status = crate::wp_query::post_field(row, "post_status").unwrap_or_default();
+        status == b"publish"
+    };
+    if let Some(page) = crate::wp::get_page_by_path(ctx, slug, "page")?
+        && is_public_post(&page)
+    {
+        return Ok(true);
+    }
+    if rw.post_permalinks_share_random_base()
+        && let Some(post) = crate::wp::get_page_by_path(ctx, slug, "post")?
+        && is_public_post(&post)
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
 
 /// WP_Rewrite::rewrite_rules with its hooks: each section filter, then
 /// `generate_rewrite_rules` (without the rewrite object, so callbacks cannot
@@ -1003,6 +1150,15 @@ pub fn rewrite_rules_filtered<C: QueryContext>(
     ctx: &mut C,
     rw: &Rewrite,
 ) -> Result<Rules, QueryError> {
+    if !rw.using_permalinks() {
+        return Ok(Rules::default());
+    }
+    let random_enabled = crate::query_tags::wp_is_random_content_redirect_enabled(ctx);
+    let base_taken = if random_enabled {
+        random_base_is_taken(ctx, rw)?
+    } else {
+        false
+    };
     let mut hooked = RULE_HOOKS
         .iter()
         .any(|hook| ctx.hooks().callback_count(hook) > 0);
@@ -1013,26 +1169,34 @@ pub fn rewrite_rules_filtered<C: QueryContext>(
             > 0;
     }
     hooked |= ctx.hooks().callback_count("tag_rewrite_rules") > 0;
-    if !hooked || !rw.using_permalinks() {
-        return Ok(rw.rewrite_rules());
+    if !hooked {
+        let unfiltered: Result<Rules, std::convert::Infallible> =
+            rw.rewrite_rules_with_random(random_enabled, base_taken, &[], &mut |_, rules| {
+                Ok(rules)
+            });
+        return Ok(match unfiltered {
+            Ok(rules) => rules,
+            Err(never) => match never {},
+        });
     }
-    let mut rules = rw.rewrite_rules_with(&mut |hook, rules| {
-        let filtered = if hook == "tag_rewrite_rules" {
-            wprs_hooks::apply_filters_deprecated(
-                ctx,
-                hook,
-                &[rules_to_value(&rules)],
-                b"3.1.0",
-                b"post_tag_rewrite_rules",
-                b"",
-                false,
-            )
-        } else {
-            wprs_hooks::apply_filters(ctx, hook, rules_to_value(&rules), &[])
-        };
-        rules_from_value(&filtered)
-            .ok_or(QueryError::Unsupported("non-array rewrite rules filters"))
-    })?;
+    let mut rules =
+        rw.rewrite_rules_with_random(random_enabled, base_taken, &[], &mut |hook, rules| {
+            let filtered = if hook == "tag_rewrite_rules" {
+                wprs_hooks::apply_filters_deprecated(
+                    ctx,
+                    hook,
+                    &[rules_to_value(&rules)],
+                    b"3.1.0",
+                    b"post_tag_rewrite_rules",
+                    b"",
+                    false,
+                )
+            } else {
+                wprs_hooks::apply_filters(ctx, hook, rules_to_value(&rules), &[])
+            };
+            rules_from_value(&filtered)
+                .ok_or(QueryError::Unsupported("non-array rewrite rules filters"))
+        })?;
     wprs_hooks::do_action(ctx, "generate_rewrite_rules", &[]);
     let filtered =
         wprs_hooks::apply_filters(ctx, "rewrite_rules_array", rules_to_value(&rules), &[]);
@@ -1087,30 +1251,177 @@ pub fn rules_to_value(rules: &Rules) -> Value {
     Value::Array(arr)
 }
 
-/// WP_Rewrite::wp_rewrite_rules: the stored option, regenerated when empty.
-pub fn wp_rewrite_rules<C: QueryContext>(ctx: &mut C, rw: &Rewrite) -> Result<Rules, QueryError> {
-    // PHP reads cached rules before considering the current permalink structure.
-    if let Some(rules) = rules_from_value(&wprs_options::get(ctx, "rewrite_rules", None)?)
-        && !rules.0.is_empty()
-    {
-        return Ok(rules);
-    }
-    if !rw.using_permalinks() {
-        return Ok(Rules::default());
-    }
-    // refresh_rewrite_rules (after wp_loaded): generate and store.
-    let rules = rewrite_rules_filtered(ctx, rw)?;
-    wprs_options::update(ctx, "rewrite_rules", rules_to_value(&rules), &Value::Null)?;
-    Ok(rules)
+/// Compiled rewrite rules cached per options epoch in `options_derived("wp_rewrite_rules")`.
+pub struct CompiledRewriteRules {
+    pub rules: Rules,
+    permalink_structure: String,
+    compiled: Vec<Option<regex::bytes::Regex>>,
+    regex_set: Option<regex::bytes::RegexSet>,
+    set_to_rule: Vec<usize>,
 }
 
-const MATCHER_CAPACITY: usize = 128;
+impl CompiledRewriteRules {
+    pub fn compile(rules: Rules, permalink_structure: String) -> Self {
+        let mut compiled = Vec::with_capacity(rules.0.len());
+        let mut valid_patterns = Vec::with_capacity(rules.0.len());
+        let mut set_to_rule = Vec::with_capacity(rules.0.len());
+        for (idx, (rule, _)) in rules.0.iter().enumerate() {
+            let pattern = format!("^(?:{rule})");
+            let re = compile_rule_pattern(&pattern);
+            if re.is_some() {
+                valid_patterns.push(pattern);
+                set_to_rule.push(idx);
+            }
+            compiled.push(re);
+        }
+        let regex_set = if valid_patterns.is_empty() {
+            None
+        } else {
+            regex::bytes::RegexSetBuilder::new(&valid_patterns)
+                .unicode(false)
+                .build()
+                .ok()
+        };
+        Self {
+            rules,
+            permalink_structure,
+            compiled,
+            regex_set,
+            set_to_rule,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.0.is_empty()
+    }
+
+    /// Match a specific precompiled rule at `index` against `subject`.
+    pub fn capture_at(&self, index: usize, subject: &[u8]) -> Option<Vec<Vec<u8>>> {
+        let re = self.compiled.get(index)?.as_ref()?;
+        extract_captures(re, subject)
+    }
+
+    /// Return rule indices matching `primary` (or `decoded`, if provided) in ascending rule order
+    /// using the compiled `RegexSet` prefilter, or `None` if no `RegexSet` was built.
+    pub fn matching_indices(&self, primary: &[u8], decoded: Option<&[u8]>) -> Option<Vec<usize>> {
+        let set = self.regex_set.as_ref()?;
+        let m1 = set.matches(primary);
+        let Some(decoded) = decoded else {
+            return Some(m1.into_iter().map(|i| self.set_to_rule[i]).collect());
+        };
+        let m2 = set.matches(decoded);
+        let mut i1 = m1.into_iter().peekable();
+        let mut i2 = m2.into_iter().peekable();
+        let mut out = Vec::new();
+        loop {
+            match (i1.peek().copied(), i2.peek().copied()) {
+                (Some(a), Some(b)) if a < b => {
+                    i1.next();
+                    out.push(self.set_to_rule[a]);
+                }
+                (Some(a), Some(b)) if b < a => {
+                    i2.next();
+                    out.push(self.set_to_rule[b]);
+                }
+                (Some(a), Some(_)) => {
+                    i1.next();
+                    i2.next();
+                    out.push(self.set_to_rule[a]);
+                }
+                (Some(a), None) => {
+                    i1.next();
+                    out.push(self.set_to_rule[a]);
+                }
+                (None, Some(b)) => {
+                    i2.next();
+                    out.push(self.set_to_rule[b]);
+                }
+                (None, None) => break,
+            }
+        }
+        Some(out)
+    }
+}
+
+/// WP_Rewrite::wp_rewrite_rules compiled and cached in `options_derived("wp_rewrite_rules")`.
+pub fn wp_rewrite_rules_compiled<C: QueryContext>(
+    ctx: &mut C,
+    rw: &Rewrite,
+) -> Result<Arc<CompiledRewriteRules>, QueryError> {
+    let flags = ctx.option_flags();
+    let cache_eligible = !flags.installing
+        && !flags.setup_config_defined
+        && !ctx.hooks().observes_filter("pre_option")
+        && !ctx.hooks().observes_filter("pre_wp_load_alloptions")
+        && !ctx.hooks().observes_filter("alloptions")
+        && !ctx.hooks().observes_filter("pre_option_rewrite_rules")
+        && !ctx.hooks().observes_filter("option_rewrite_rules")
+        && !ctx.hooks().observes_filter("default_option_rewrite_rules");
+    if cache_eligible
+        && let Some(cached) = ctx
+            .cache()
+            .get_options_derived::<CompiledRewriteRules>("wp_rewrite_rules")
+        && cached.permalink_structure == rw.permalink_structure
+    {
+        return Ok(cached);
+    }
+    // PHP reads cached rules before considering the current permalink structure.
+    let rules = if let Some(rules) =
+        rules_from_value(&wprs_options::get(ctx, "rewrite_rules", None)?)
+        && !rules.0.is_empty()
+    {
+        rules
+    } else if !rw.using_permalinks() {
+        Rules::default()
+    } else {
+        // refresh_rewrite_rules (after wp_loaded): generate and store.
+        let rules = rewrite_rules_filtered(ctx, rw)?;
+        wprs_options::update(ctx, "rewrite_rules", rules_to_value(&rules), &Value::Null)?;
+        rules
+    };
+    let compiled = Arc::new(CompiledRewriteRules::compile(
+        rules,
+        rw.permalink_structure.clone(),
+    ));
+    if cache_eligible {
+        ctx.cache()
+            .set_options_derived("wp_rewrite_rules", Arc::clone(&compiled));
+    }
+    Ok(compiled)
+}
+
+/// WP_Rewrite::wp_rewrite_rules: the stored option, regenerated when empty.
+pub fn wp_rewrite_rules<C: QueryContext>(ctx: &mut C, rw: &Rewrite) -> Result<Rules, QueryError> {
+    Ok(wp_rewrite_rules_compiled(ctx, rw)?.rules.clone())
+}
+
+const MATCHER_CAPACITY: usize = 1024;
 const MAX_CACHED_RULE_BYTES: usize = 1024;
 
 thread_local! {
     static MATCHER: RefCell<Matcher> = RefCell::new(Matcher::new());
 }
 
+fn compile_rule_pattern(pattern: &str) -> Option<regex::bytes::Regex> {
+    regex::bytes::RegexBuilder::new(pattern)
+        .unicode(false)
+        .build()
+        .ok()
+}
+
+fn extract_captures(re: &regex::bytes::Regex, subject: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let caps = re.captures(subject)?;
+    // PHP drops trailing unmatched groups and gives '' to inner ones.
+    let mut out: Vec<Vec<u8>> = (0..caps.len())
+        .map(|i| caps.get(i).map_or_else(Vec::new, |m| m.as_bytes().to_vec()))
+        .collect();
+    while out.len() > 1 && caps.get(out.len() - 1).is_none() {
+        out.pop();
+    }
+    Some(out)
+}
+
+#[allow(dead_code)]
 pub(crate) fn match_rule(rule: &str, subject: &[u8]) -> Option<Vec<Vec<u8>>> {
     MATCHER.with_borrow_mut(|matcher| matcher.matches(rule, subject))
 }
@@ -1135,12 +1446,7 @@ impl Matcher {
 
     /// preg_match("#^$match#", $subject, $matches).
     pub fn matches(&mut self, rule: &str, subject: &[u8]) -> Option<Vec<Vec<u8>>> {
-        let compile = || {
-            regex::bytes::RegexBuilder::new(&format!("^(?:{rule})"))
-                .unicode(false)
-                .build()
-                .ok()
-        };
+        let compile = || compile_rule_pattern(&format!("^(?:{rule})"));
         let uncached;
         let re = if let Some(cached) = self.cache.get(rule) {
             cached
@@ -1153,15 +1459,7 @@ impl Matcher {
             }
             self.cache.entry(rule.to_owned()).or_insert_with(compile)
         };
-        let caps = re.as_ref()?.captures(subject)?;
-        // PHP drops trailing unmatched groups and gives '' to inner ones.
-        let mut out: Vec<Vec<u8>> = (0..caps.len())
-            .map(|i| caps.get(i).map_or_else(Vec::new, |m| m.as_bytes().to_vec()))
-            .collect();
-        while out.len() > 1 && caps.get(out.len() - 1).is_none() {
-            out.pop();
-        }
-        Some(out)
+        extract_captures(re.as_ref()?, subject)
     }
 }
 
@@ -1209,6 +1507,7 @@ mod tests {
             permalink_structure: "/%postname%/".into(),
             category_base: "topics".into(),
             tag_base: "labels".into(),
+            random_base: String::new(),
             page_on_front: 7,
             home_path_empty: true,
         };
@@ -1241,6 +1540,46 @@ mod tests {
             assert!(Arc::ptr_eq(&original, &cache.resolve(Some(2), settings())));
             assert!(Arc::ptr_eq(&original, &cache.get_by_version(2).unwrap()));
             assert!(!Arc::ptr_eq(&original, &cache.resolve(Some(3), changed)));
+        }
+    }
+
+    #[test]
+    fn compiled_rewrite_rules_prefilter_preserves_order_and_decoded_matches() {
+        let rules = Rules(vec![
+            ("[invalid".into(), "index.php?bad=1".into()),
+            (
+                "category/([^/]+)/?$".into(),
+                "index.php?category_name=$matches[1]".into(),
+            ),
+            (
+                "([^/]+)(?:/([0-9]+))?/?$".into(),
+                "index.php?name=$matches[1]&page=$matches[2]".into(),
+            ),
+        ]);
+        let compiled = CompiledRewriteRules::compile(rules, "/%postname%/".into());
+        assert_eq!(
+            compiled.matching_indices(b"category/news", None),
+            Some(vec![1])
+        );
+        assert_eq!(
+            compiled.capture_at(1, b"category/news"),
+            Some(vec![b"category/news".to_vec(), b"news".to_vec()])
+        );
+        // Decoded fallback merges cleanly without duplicates in ascending rule order.
+        let merged = compiled
+            .matching_indices(b"hello%20world/2", Some(b"hello world/2"))
+            .expect("regex set");
+        assert_eq!(merged, vec![2]);
+        assert_eq!(
+            compiled.capture_at(2, b"hello world/2"),
+            Some(vec![
+                b"hello world/2".to_vec(),
+                b"hello world".to_vec(),
+                b"2".to_vec()
+            ])
+        );
+        const {
+            assert!(MATCHER_CAPACITY >= 1024);
         }
     }
 }

@@ -1,0 +1,74 @@
+{
+  "id": "pro/options-page",
+  "owner": "pro",
+  "description": "Options Pages API: acf_validate_options_page, acf_add_options_page, acf_add_options_sub_page, acf_get_options_pages, acf_get_options_page, acf_update_options_page.",
+  "steps": [
+    {
+      "call": "acf_get_options_pages",
+      "args": []
+    },
+    {
+      "call": "acf_add_options_page",
+      "args": [
+        "Theme Settings"
+      ]
+    },
+    {
+      "call": "acf_add_options_page",
+      "args": [
+        {
+          "page_title": "Theme General Settings",
+          "menu_title": "Theme Settings",
+          "menu_slug": "theme-general-settings",
+          "capability": "edit_posts",
+          "redirect": false
+        }
+      ]
+    },
+    {
+      "call": "acf_add_options_page",
+      "args": [
+        {
+          "page_title": "Duplicate Slug Should Fail",
+          "menu_slug": "theme-general-settings"
+        }
+      ]
+    },
+    {
+      "call": "acf_add_options_sub_page",
+      "args": [
+        {
+          "page_title": "Theme Header Settings",
+          "menu_title": "Header",
+          "parent_slug": "theme-general-settings"
+        }
+      ]
+    },
+    {
+      "call": "acf_get_options_page",
+      "args": [
+        "theme-general-settings"
+      ]
+    },
+    {
+      "call": "acf_get_options_page",
+      "args": [
+        "nonexistent-slug"
+      ]
+    },
+    {
+      "call": "acf_update_options_page",
+      "args": [
+        "theme-general-settings",
+        {
+          "update_button": "Save Settings",
+          "updated_message": "Saved!"
+        }
+      ]
+    },
+    {
+      "call": "acf_get_options_pages",
+      "args": []
+    }
+  ]
+}

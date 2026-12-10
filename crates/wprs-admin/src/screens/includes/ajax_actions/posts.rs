@@ -126,6 +126,12 @@ fn oembed_cache_ajax(ctx: &mut Ctx, request: &Request) -> Result<Response> {
         .get
         .get(&Key::String(b"post".to_vec()))
         .map_or(0, Value::to_int);
+    if post_id <= 0
+        || !ajax_nonce_ok(ctx, request, &format!("oembed-cache_{post_id}"), "_wpnonce")?
+        || !can(ctx, "edit_post", &[Value::Int(post_id)])?
+    {
+        return ajax_die(ctx, 403, "-1");
+    }
     wprs_feeds::content::cache_oembed(ctx, post_id).map_err(|e| e.to_string())?;
     ajax_die(ctx, 200, "0")
 }
@@ -580,6 +586,12 @@ fn find_posts(ctx: &mut Ctx, request: &Request) -> Result<Response> {
     if !ajax_nonce_ok(ctx, request, "find-posts", "")? {
         return ajax_die(ctx, 403, "-1");
     }
+    if !can(ctx, "edit_posts", &[])?
+        && !can(ctx, "edit_pages", &[])?
+        && !can(ctx, "upload_files", &[])?
+    {
+        return ajax_die(ctx, 403, "-1");
+    }
     let search = posted_text(request, "ps")?
         .map(|b| unslash(&b))
         .unwrap_or_default();
@@ -605,7 +617,18 @@ fn find_posts(ctx: &mut Ctx, request: &Request) -> Result<Response> {
     let mut query = wprs_query::wp_query::WpQuery::default();
     query.admin = true;
     query.query(ctx, qargs).map_err(|e| e.to_string())?;
-    if query.posts.is_empty() {
+    let mut visible_posts = Vec::with_capacity(query.posts.len());
+    for post in query.posts {
+        let id = wprs_query::wp_query::post_id(&post);
+        let status = field(&post, "post_status");
+        let readable = status == b"publish"
+            || can(ctx, "edit_post", &[Value::Int(id)])?
+            || can(ctx, "read_post", &[Value::Int(id)])?;
+        if readable {
+            visible_posts.push(post);
+        }
+    }
+    if visible_posts.is_empty() {
         let mut resp = Map::new();
         resp.insert("success".into(), Json::Bool(false));
         resp.insert("data".into(), Json::String("No items found.".into()));
@@ -616,7 +639,7 @@ fn find_posts(ctx: &mut Ctx, request: &Request) -> Result<Response> {
     );
     let mut alternate = false;
     let mut last_stat = "";
-    for post in &query.posts {
+    for post in &visible_posts {
         let id = wprs_query::wp_query::post_id(post);
         let raw_title = field(post, "post_title");
         let title = if trim_php(&raw_title).is_empty() {
@@ -1832,7 +1855,7 @@ fn wp_basename(path: &[u8]) -> Vec<u8> {
 fn wpview_media_sandbox_styles(ctx: &mut Ctx) -> Result<[String; 2]> {
     let site = lossy(&option_bytes(ctx, "siteurl")?);
     let site = site.trim_end_matches('/');
-    let ver = "7.1.4";
+    let ver = "7.2";
     Ok([
         format!("{site}/wp-includes/js/mediaelement/mediaelementplayer-legacy.min.css?ver={ver}"),
         format!("{site}/wp-includes/js/mediaelement/wp-mediaelement.css?ver={ver}"),
@@ -2168,8 +2191,23 @@ fn wp_fullscreen_save_post(ctx: &mut Ctx, request: &Request) -> Result<Response>
         fields.push(("post_name", unslash(&name)));
     }
     if let Some(status) = posted_text(request, "post_status")? {
-        let status = super::ajax::sanitize_key(ctx, &Value::String(unslash(&status)))?;
+        let mut status = super::ajax::sanitize_key(ctx, &Value::String(unslash(&status)))?;
         if !status.is_empty() && status != "inherit" {
+            let publish_cap = if post_type == b"page" {
+                "publish_pages"
+            } else {
+                "publish_posts"
+            };
+            let current_status = field(row, "post_status");
+            if matches!(status.as_str(), "publish" | "future" | "private")
+                && !can(ctx, publish_cap, &[])?
+            {
+                if status == "private" {
+                    status = String::from_utf8_lossy(&current_status).into_owned();
+                } else if current_status != b"publish" && current_status != b"future" {
+                    status = "pending".to_owned();
+                }
+            }
             fields.push(("post_status", status.into_bytes()));
         }
     }

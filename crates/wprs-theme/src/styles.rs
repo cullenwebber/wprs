@@ -103,50 +103,56 @@ pub(crate) fn block_style(handle: &str, site: &[u8]) -> Option<Style> {
     block_style_for(handle, site, false)
 }
 
+fn block_style_css(name: &str, rtl: bool) -> Option<(&'static str, bool)> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static LTR_MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    static RTL_MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    if rtl {
+        let rtl_map = RTL_MAP.get_or_init(|| {
+            let mut map = HashMap::with_capacity(crate::assets::BLOCK_STYLES_RTL.len());
+            for &(n, css) in crate::assets::BLOCK_STYLES_RTL {
+                map.entry(n).or_insert(css);
+            }
+            map
+        });
+        if let Some(&css) = rtl_map.get(name) {
+            return Some((css, true));
+        }
+    }
+    let ltr_map = LTR_MAP.get_or_init(|| {
+        let mut map = HashMap::with_capacity(crate::assets::BLOCK_STYLES.len());
+        for &(n, css) in crate::assets::BLOCK_STYLES {
+            map.entry(n).or_insert(css);
+        }
+        map
+    });
+    ltr_map.get(name).map(|&css| (css, false))
+}
+
 pub(crate) fn block_style_for(handle: &str, site: &[u8], rtl: bool) -> Option<Style> {
     let name = handle.strip_prefix("wp-block-")?;
-    let rtl_entry = if rtl {
-        crate::assets::BLOCK_STYLES_RTL
-            .iter()
-            .find(|(n, _)| *n == name)
-    } else {
-        None
-    };
-    if let Some((_, css)) = rtl_entry {
-        return Some(Style {
-            handle: handle.into(),
-            src: Some(
-                [
-                    site,
-                    format!("/wp-includes/blocks/{name}/style-rtl.min.css").as_bytes(),
-                ]
-                .concat(),
-            ),
-            file: Some(css),
-            ver: "7.1.4".into(),
-            deps: Vec::new(),
-            after: Vec::new(),
-            inlined_src: None,
-            media: None,
-        });
-    }
-    let Some((_, css)) = crate::assets::BLOCK_STYLES.iter().find(|(n, _)| *n == name) else {
+    let Some((css, is_rtl)) = block_style_css(name, rtl) else {
         // register_block_style_handle registers a core block without a
         // style file with src false: enqueued, but it prints nothing.
         wprs_blocks::registry::get_registered(format!("core/{name}").as_bytes())?;
         return Some(Styles::inline_only(handle));
     };
+    let suffix = if is_rtl {
+        "/style-rtl.min.css"
+    } else {
+        "/style.min.css"
+    };
+    let mut src = Vec::with_capacity(site.len() + 20 + name.len() + suffix.len());
+    src.extend_from_slice(site);
+    src.extend_from_slice(b"/wp-includes/blocks/");
+    src.extend_from_slice(name.as_bytes());
+    src.extend_from_slice(suffix.as_bytes());
     Some(Style {
         handle: handle.into(),
-        src: Some(
-            [
-                site,
-                format!("/wp-includes/blocks/{name}/style.min.css").as_bytes(),
-            ]
-            .concat(),
-        ),
+        src: Some(src),
         file: Some(css),
-        ver: "7.1.4".into(),
+        ver: "7.2".into(),
         deps: Vec::new(),
         after: Vec::new(),
         inlined_src: None,
@@ -219,21 +225,31 @@ pub(crate) fn style_tag<C: ThemeContext>(
         out.extend_from_slice(b"\n/*# sourceURL=");
         out.extend_from_slice(source);
         out.extend_from_slice(b" */");
-        let body = &out[body_start..];
-        let mut pos = 0;
-        while let Some(off) = wprs_php::find_byte(&body[pos..], b'<') {
-            let at = pos + off;
-            if body
-                .get(at..at + 8)
-                .is_some_and(|w| w.eq_ignore_ascii_case(b"</style>"))
-            {
-                return unsupported("inline styles containing a style end tag");
-            }
-            pos = at + 1;
+        if contains_style_end_tag(&out[body_start..]) {
+            return unsupported("inline styles containing a style end tag");
         }
         out.extend_from_slice(b"\n</style>\n");
     }
     Ok(out)
+}
+
+/// Detect any WHATWG HTML §13.2.5.14 RAWTEXT `</style` end-tag sequence.
+fn contains_style_end_tag(body: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(off) = wprs_php::find_byte(&body[pos..], b'<') {
+        let at = pos + off;
+        if body
+            .get(at..at + 7)
+            .is_some_and(|w| w.eq_ignore_ascii_case(b"</style"))
+            && body
+                .get(at + 7)
+                .is_some_and(|&b| matches!(b, b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        {
+            return true;
+        }
+        pos = at + 1;
+    }
+    false
 }
 
 /// WP_Dependencies::do_items for the queue (dependencies first, once each).
@@ -270,4 +286,19 @@ pub(crate) fn print_styles<C: ThemeContext>(
         styles.done.push(handle);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_rawtext_style_end_tag_variants() {
+        assert!(contains_style_end_tag(b"body{} </style><script>"));
+        assert!(contains_style_end_tag(b"body{} </STYLE ><script>"));
+        assert!(contains_style_end_tag(b"body{} </style/x><script>"));
+        assert!(contains_style_end_tag(b"body{} </style\t><script>"));
+        assert!(contains_style_end_tag(b"body{} </style\x0c><script>"));
+        assert!(!contains_style_end_tag(b"body{} /* </stylesheet> */"));
+    }
 }

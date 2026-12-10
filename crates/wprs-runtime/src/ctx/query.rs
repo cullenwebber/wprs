@@ -1,6 +1,12 @@
 use crate::*;
 
 impl wprs_query::QueryContext for Ctx {
+    fn registered_post_types(&mut self) -> Vec<&'static wprs_model::registry::PostType> {
+        ctx::sdk::registered_post_types(self)
+    }
+    fn registered_post_statuses(&mut self) -> Vec<&'static wprs_model::registry::PostStatus> {
+        ctx::sdk::registered_post_statuses(self)
+    }
     fn rewrite_cache(&mut self) -> Option<&mut wprs_query::rewrite::RewriteCache> {
         Some(&mut self.rewrite_cache)
     }

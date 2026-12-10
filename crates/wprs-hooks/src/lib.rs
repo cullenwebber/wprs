@@ -43,8 +43,63 @@ use wprs_php::{FastBuildHasher, Value};
 
 type FastMap<K, V> = HashMap<K, V, FastBuildHasher>;
 
+/// Inline-optimized hook name key (<= 31 bytes stored inline with zero heap
+/// allocations) for per-request `did_filter` / `did_action` counters.
+#[derive(Clone)]
+enum HookName {
+    Inline { len: u8, buf: [u8; 31] },
+    Heap(Box<[u8]>),
+}
+
+impl HookName {
+    #[inline]
+    fn from_bytes(bytes: &[u8]) -> Self {
+        if bytes.len() <= 31 {
+            let mut buf = [0u8; 31];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            Self::Inline {
+                len: bytes.len() as u8,
+                buf,
+            }
+        } else {
+            Self::Heap(bytes.into())
+        }
+    }
+
+    #[inline]
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..*len as usize],
+            Self::Heap(b) => b,
+        }
+    }
+}
+
+impl std::borrow::Borrow<[u8]> for HookName {
+    #[inline]
+    fn borrow(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl PartialEq for HookName {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for HookName {}
+
+impl std::hash::Hash for HookName {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
+    }
+}
+
 pub type CallbackFn<C> = Arc<dyn Fn(&mut C, &[Value]) -> Value + Send + Sync>;
-type Table<C> = BTreeMap<i64, IndexMap<String, Callback<C>>>;
+type Table<C> = BTreeMap<i64, IndexMap<String, Callback<C>, FastBuildHasher>>;
 
 pub struct Callback<C> {
     pub function: CallbackFn<C>,
@@ -59,15 +114,28 @@ impl<C> Clone for Callback<C> {
     }
 }
 
+#[inline]
+fn bloom_bits(name: &str) -> (usize, u64, usize, u64) {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = FastBuildHasher.build_hasher();
+    h.write(name.as_bytes());
+    let v = h.finish();
+    let b1 = (v & 255) as usize;
+    let b2 = ((v >> 8) & 255) as usize;
+    (b1 >> 6, 1u64 << (b1 & 63), b2 >> 6, 1u64 << (b2 & 63))
+}
+
 /// A frozen registry has no request state and can be shared by all workers.
 pub struct Registry<C> {
     tables: FastMap<String, Arc<Table<C>>>,
+    bloom: [u64; 4],
     has_all: bool,
 }
 impl<C> Default for Registry<C> {
     fn default() -> Self {
         Self {
             tables: FastMap::default(),
+            bloom: [0; 4],
             has_all: false,
         }
     }
@@ -76,20 +144,30 @@ impl<C> Clone for Registry<C> {
     fn clone(&self) -> Self {
         Self {
             tables: self.tables.clone(),
+            bloom: self.bloom,
             has_all: self.has_all,
         }
     }
 }
 impl<C> Registry<C> {
+    #[inline]
+    fn may_contain(&self, name: &str) -> bool {
+        let (w1, m1, w2, m2) = bloom_bits(name);
+        (self.bloom[w1] & m1) != 0 && (self.bloom[w2] & m2) != 0
+    }
+
     /// wp-includes/plugin.php::add_filter / WP_Hook::add_filter at boot.
     /// Callback IDs are explicit stable Rust tokens; duplicate IDs replace in place.
     pub fn add(&mut self, name: &str, id: &str, priority: i64, callback: Callback<C>) {
         if name == "all" {
             self.has_all = true;
         }
+        let (w1, m1, w2, m2) = bloom_bits(name);
+        self.bloom[w1] |= m1;
+        self.bloom[w2] |= m2;
         Arc::make_mut(self.tables.entry(name.into()).or_default())
             .entry(priority)
-            .or_default()
+            .or_insert_with(|| IndexMap::with_hasher(FastBuildHasher))
             .insert(id.into(), callback);
     }
 }
@@ -171,11 +249,12 @@ pub struct Hooks<C> {
     overlay: FastMap<String, Option<usize>>,
     instances: Vec<Hook<C>>,
     stack: Vec<String>,
-    action_counts: FastMap<String, u64>,
-    filter_counts: FastMap<String, u64>,
+    action_counts: FastMap<HookName, u64>,
+    filter_counts: FastMap<HookName, u64>,
     features: StateMap,
     has_all: bool,
     aborted: bool,
+    mutation_gen: u64,
 }
 impl<C> Default for Hooks<C> {
     fn default() -> Self {
@@ -195,7 +274,13 @@ impl<C> Hooks<C> {
             features: StateMap::default(),
             has_all,
             aborted: false,
+            mutation_gen: 0,
         }
+    }
+    /// Monotonic counter incremented whenever hooks are added or removed in this request.
+    #[inline]
+    pub fn mutation_gen(&self) -> u64 {
+        self.mutation_gen
     }
     /// Stop callbacks while a request-owned subsystem carries a typed failure.
     /// Active dispatch frames still unwind normally; the subsystem boundary
@@ -221,31 +306,53 @@ impl<C> Hooks<C> {
             self.count_filter(name);
         }
     }
+    #[inline]
     fn count_filter(&mut self, name: &str) {
-        if let Some(count) = self.filter_counts.get_mut(name) {
+        let bytes = name.as_bytes();
+        if let Some(count) = self.filter_counts.get_mut(bytes) {
             *count += 1;
         } else {
-            self.filter_counts.insert(name.into(), 1);
+            self.filter_counts.insert(HookName::from_bytes(bytes), 1);
+        }
+    }
+    #[inline]
+    fn count_action(&mut self, name: &str) {
+        let bytes = name.as_bytes();
+        if let Some(count) = self.action_counts.get_mut(bytes) {
+            *count += 1;
+        } else {
+            self.action_counts.insert(HookName::from_bytes(bytes), 1);
         }
     }
     #[inline]
     fn exists(&self, name: &str) -> bool {
-        match self.overlay.get(name) {
-            Some(id) => id.is_some(),
-            None => self.base.tables.contains_key(name),
+        if !self.overlay.is_empty()
+            && let Some(id) = self.overlay.get(name)
+        {
+            return id.is_some();
         }
+        self.base.may_contain(name) && self.base.tables.contains_key(name)
     }
     #[inline]
     fn table_ref(&self, name: &str) -> Option<&Table<C>> {
-        match self.overlay.get(name) {
-            Some(Some(id)) => Some(self.instances[*id].callbacks.as_ref()),
-            Some(None) => None,
-            None => self.base.tables.get(name).map(Arc::as_ref),
+        if !self.overlay.is_empty()
+            && let Some(entry) = self.overlay.get(name)
+        {
+            return entry.map(|id| self.instances[id].callbacks.as_ref());
         }
+        if !self.base.may_contain(name) {
+            return None;
+        }
+        self.base.tables.get(name).map(Arc::as_ref)
     }
     fn lookup(&mut self, name: &str) -> Option<usize> {
-        if let Some(id) = self.overlay.get(name) {
+        if !self.overlay.is_empty()
+            && let Some(id) = self.overlay.get(name)
+        {
             return *id;
+        }
+        if !self.base.may_contain(name) {
+            return None;
         }
         let callbacks = self.base.tables.get(name)?.clone();
         let id = self.instances.len();
@@ -272,12 +379,13 @@ impl<C> Hooks<C> {
         priority: i64,
         callback: Callback<C>,
     ) -> bool {
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
         let id = self.ensure(name);
         let hook = &mut self.instances[id];
         let existed = hook.callbacks.contains_key(&priority);
         Arc::make_mut(&mut hook.callbacks)
             .entry(priority)
-            .or_default()
+            .or_insert_with(|| IndexMap::with_hasher(FastBuildHasher))
             .insert(callback_id.into(), callback);
         hook.resort(Some(priority), existed);
         if name == "all" {
@@ -296,6 +404,9 @@ impl<C> Hooks<C> {
             return false;
         };
         let existed = callbacks.shift_remove(callback_id).is_some();
+        if existed {
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        }
         if existed && callbacks.is_empty() {
             Arc::make_mut(&mut hook.callbacks).remove(&priority);
             hook.resort(None, false);
@@ -312,6 +423,7 @@ impl<C> Hooks<C> {
     /// wp-includes/plugin.php::remove_all_filters / remove_all_actions.
     pub fn remove_all(&mut self, name: &str, priority: Option<i64>) -> bool {
         if let Some(id) = self.lookup(name) {
+            self.mutation_gen = self.mutation_gen.wrapping_add(1);
             let hook = &mut self.instances[id];
             if let Some(priority) = priority {
                 Arc::make_mut(&mut hook.callbacks).remove(&priority);
@@ -368,9 +480,22 @@ impl<C> Hooks<C> {
         table.values().map(|group| group.len()).sum()
     }
 
+    /// Request-scoped typed state for modules outside this crate, such as
+    /// compiled plugins porting PHP globals and statics (one entry per type).
+    pub fn state(&mut self) -> &mut StateMap {
+        &mut self.features
+    }
     /// wp-includes/plugin.php::current_filter / current_action.
     pub fn current(&self) -> Option<&str> {
         self.stack.last().map(String::as_str)
+    }
+    /// Push a filter name onto the active filter stack (used by default fast paths).
+    pub fn push_current(&mut self, name: &str) {
+        self.stack.push(name.to_owned());
+    }
+    /// Pop the top filter name from the active filter stack.
+    pub fn pop_current(&mut self) {
+        self.stack.pop();
     }
     /// wp-includes/plugin.php::doing_filter / doing_action (these are aliases).
     pub fn doing(&self, name: Option<&str>) -> bool {
@@ -415,11 +540,17 @@ impl<C> Hooks<C> {
     }
     /// wp-includes/plugin.php::did_action.
     pub fn did_action(&self, name: &str) -> u64 {
-        self.action_counts.get(name).copied().unwrap_or(0)
+        self.action_counts
+            .get(name.as_bytes())
+            .copied()
+            .unwrap_or(0)
     }
     /// wp-includes/plugin.php::did_filter.
     pub fn did_filter(&self, name: &str) -> u64 {
-        self.filter_counts.get(name).copied().unwrap_or(0)
+        self.filter_counts
+            .get(name.as_bytes())
+            .copied()
+            .unwrap_or(0)
     }
     /// class-wp-hook.php::current_priority exposes the first active iteration.
     pub fn current_priority(&mut self, name: &str) -> Option<i64> {
@@ -454,14 +585,14 @@ pub fn apply_filters_ref_array<C: HookContext>(ctx: &mut C, name: &str, args: &[
         return value;
     }
     ctx.hooks().count_filter(name);
-    let all = if ctx.hooks().lookup("all").is_some() {
+    let all = if ctx.hooks().has_all && ctx.hooks().lookup("all").is_some() {
         ctx.hooks().stack.push(name.into());
         let all_args = vec![
             Value::String(name.as_bytes().to_vec()),
             slice_to_php_array(args),
         ];
         call_all_hook(ctx, all_args);
-        ctx.hooks().exists("all")
+        ctx.hooks().has_all
     } else {
         false
     };
@@ -484,22 +615,25 @@ pub fn do_action_ref_array<C: HookContext>(ctx: &mut C, name: &str, args: &[Valu
     if ctx.hooks().is_aborted() {
         return;
     }
-    *ctx.hooks().action_counts.entry(name.into()).or_default() += 1;
-    if ctx.hooks().exists("all") {
+    ctx.hooks().count_action(name);
+    let all = if ctx.hooks().has_all {
         ctx.hooks().stack.push(name.into());
         let all_args = vec![
             Value::String(name.as_bytes().to_vec()),
             slice_to_php_array(args),
         ];
         call_all_hook(ctx, all_args);
-    }
+        ctx.hooks().has_all
+    } else {
+        false
+    };
     let Some(id) = ctx.hooks().lookup(name) else {
-        if ctx.hooks().exists("all") {
+        if all {
             ctx.hooks().stack.pop();
         }
         return;
     };
-    if !ctx.hooks().exists("all") {
+    if !all {
         ctx.hooks().stack.push(name.into());
     }
     dispatch(
@@ -1051,14 +1185,16 @@ pub fn apply_filters<C: HookContext>(
         return value;
     }
     ctx.hooks().count_filter(name);
-    let all = if let Some(id) = ctx.hooks().lookup("all") {
+    let all = if ctx.hooks().has_all
+        && let Some(id) = ctx.hooks().lookup("all")
+    {
         ctx.hooks().stack.push(name.into());
         let mut all_args = Vec::with_capacity(extra.len() + 2);
         all_args.push(Value::String(name.as_bytes().to_vec()));
         all_args.push(value.clone());
         all_args.extend_from_slice(extra);
         dispatch(ctx, id, Value::Null, all_args, Dispatch::All);
-        ctx.hooks().exists("all")
+        ctx.hooks().has_all
     } else {
         false
     };
@@ -1085,22 +1221,26 @@ pub fn do_action<C: HookContext>(ctx: &mut C, name: &str, args: &[Value]) {
     if ctx.hooks().is_aborted() {
         return;
     }
-    *ctx.hooks().action_counts.entry(name.into()).or_default() += 1;
-    if ctx.hooks().exists("all") {
+    ctx.hooks().count_action(name);
+    let all = if ctx.hooks().has_all
+        && let Some(id) = ctx.hooks().lookup("all")
+    {
         ctx.hooks().stack.push(name.into());
-        let mut all_args = vec![Value::String(name.as_bytes().to_vec())];
+        let mut all_args = Vec::with_capacity(args.len() + 1);
+        all_args.push(Value::String(name.as_bytes().to_vec()));
         all_args.extend_from_slice(args);
-        if let Some(id) = ctx.hooks().lookup("all") {
-            dispatch(ctx, id, Value::Null, all_args, Dispatch::All);
-        }
-    }
+        dispatch(ctx, id, Value::Null, all_args, Dispatch::All);
+        ctx.hooks().has_all
+    } else {
+        false
+    };
     let Some(id) = ctx.hooks().lookup(name) else {
-        if ctx.hooks().exists("all") {
+        if all {
             ctx.hooks().stack.pop();
         }
         return;
     };
-    if !ctx.hooks().exists("all") {
+    if !all {
         ctx.hooks().stack.push(name.into());
     }
     let mut args = if args.is_empty() {

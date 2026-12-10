@@ -7,8 +7,20 @@ on:
         description: 'Optional Wrangler worker name override (defaults to wrangler.jsonc)'
         required: false
         default: ''
+      custom_domain:
+        description: 'Optional Cloudflare Custom Domain (e.g. staging.wprs.dev)'
+        required: false
+        default: ''
+      site_url:
+        description: 'Optional WPRS_SITE_URL (e.g. https://staging.wprs.dev)'
+        required: false
+        default: ''
       regions:
         description: 'Optional comma-separated container regions (e.g. OC,APAC or WEUR,EEUR)'
+        required: false
+        default: ''
+      release_version:
+        description: 'Optional WPRS_RELEASE_VERSION override (e.g. 1.0.1)'
         required: false
         default: ''
 
@@ -19,7 +31,7 @@ jobs:
   deploy:
     name: Build & Deploy to Cloudflare Containers
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
@@ -36,7 +48,14 @@ jobs:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_RELEASE_LTO: 'false'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
+          if [[ -n "${INPUT_RELEASE_VERSION}" ]]; then
+            export WPRS_RELEASE_VERSION="${INPUT_RELEASE_VERSION}"
+          elif [[ "${GITHUB_REF_NAME}" != "main" ]]; then
+            export WPRS_RELEASE_VERSION="1.0.1"
+          fi
+          echo "Building wprs binary (WPRS_RELEASE_VERSION=${WPRS_RELEASE_VERSION:-default})"
           cargo build --release --no-default-features --features sqlite,cli --locked -p wprs --bin wprs
           strip target/release/wprs
           sccache --show-stats
@@ -53,13 +72,14 @@ jobs:
           mkdir -p .cf-stage/srv/wp-content
           cp -R wp-content/. .cf-stage/srv/wp-content/
           find .cf-stage/srv/wp-content \( -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name '*.rs' \) -delete
-          find .cf-stage/srv/wp-content -type d \( -name 'src' -o -name 'target' -o -name 'tests' -o -name 'uploads' -o -name 'cache' -o -name 'languages' -o -name 'database' \) -prune -exec rm -rf {} +
+          find .cf-stage/srv/wp-content -type d \( -name 'src' -o -name 'target' -o -name 'tests' -o -name 'parity' -o -name 'uploads' -o -name 'cache' -o -name 'languages' -o -name 'database' \) -prune -exec rm -rf {} +
 
           cat > Dockerfile <<'EOF'
           FROM ubuntu:24.04
 
           ARG LITESTREAM_VERSION=0.5.19
           ENV DEBIAN_FRONTEND=noninteractive
+          ENV WPRS_CONTAINER=1
 
           RUN apt-get update \
               && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -81,11 +101,17 @@ jobs:
                        /srv/wprs/wp-content/database \
                        /srv/wprs/wp-content/languages \
                        /srv/wprs/wp-content/cache \
+                       /srv/wprs/wp-content/upgrade \
+                       /srv/wprs/wp-content/plugins \
+                       /srv/wprs/wp-content/themes \
                        /var/log/wprs \
               && chown -R wprs:wprs /srv/wprs/wp-content/uploads \
                                     /srv/wprs/wp-content/database \
                                     /srv/wprs/wp-content/languages \
                                     /srv/wprs/wp-content/cache \
+                                    /srv/wprs/wp-content/upgrade \
+                                    /srv/wprs/wp-content/plugins \
+                                    /srv/wprs/wp-content/themes \
                                     /var/log/wprs
 
           USER wprs
@@ -98,21 +124,55 @@ jobs:
           CMD []
           EOF
 
+      - name: Detect deploy mode
+        id: mode
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_REGISTRY_PASSWORD: ${{ secrets.CF_REGISTRY_PASSWORD }}
+        run: |
+          if [[ -n "${CLOUDFLARE_API_TOKEN}" ]]; then
+            echo "has_cf_api=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_cf_api=false" >> "${GITHUB_OUTPUT}"
+          fi
+          if [[ -n "${CF_REGISTRY_PASSWORD}" ]]; then
+            echo "has_cf_reg=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "has_cf_reg=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Push container image to Cloudflare registry (registry-only mode)
+        if: steps.mode.outputs.has_cf_api == 'false' && steps.mode.outputs.has_cf_reg == 'true'
+        env:
+          CF_REGISTRY_ACCOUNT_ID: ${{ secrets.CF_REGISTRY_ACCOUNT_ID }}
+          CF_REGISTRY_PASSWORD: ${{ secrets.CF_REGISTRY_PASSWORD }}
+          WORKER_NAME: ${{ inputs.worker_name || 'wprs-staging' }}
+        run: |
+          IMAGE="registry.cloudflare.com/${CF_REGISTRY_ACCOUNT_ID}/${WORKER_NAME}-wprscontainer:staging"
+          printf '%s' "${CF_REGISTRY_PASSWORD}" | docker login registry.cloudflare.com -u v1 --password-stdin
+          docker build --platform linux/amd64 -t "${IMAGE}" -f Dockerfile .
+          docker push "${IMAGE}"
+          echo "Pushed ${IMAGE}"
+
       - uses: actions/setup-node@v4
+        if: steps.mode.outputs.has_cf_api == 'true'
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: deploy/cloudflare/package-lock.json
 
       - name: Install Cloudflare worker dependencies
+        if: steps.mode.outputs.has_cf_api == 'true'
         working-directory: deploy/cloudflare
         run: npm install --no-audit --no-fund
 
       - name: Type-check Cloudflare worker
+        if: steps.mode.outputs.has_cf_api == 'true'
         working-directory: deploy/cloudflare
         run: npx tsc --noEmit
 
       - name: Deploy container + worker via Wrangler
+        if: steps.mode.outputs.has_cf_api == 'true'
         working-directory: deploy/cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -122,20 +182,43 @@ jobs:
             echo "Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in repository Actions secrets first." >&2
             exit 1
           fi
-          if [[ -n "${{ inputs.regions }}" ]]; then
+          if [[ "${GITHUB_REF_NAME}" != "main" && -z "${{ inputs.worker_name }}" ]]; then
+            # Non-main branch dispatches (e.g. staging 1-click core update) target
+            # wprs-staging only and never touch production wprs-wordpress.
             node -e '
               const fs = require("fs");
-              const regions = process.argv[1].split(",").map((s) => s.trim()).filter(Boolean);
+              const raw = fs.readFileSync("wrangler.staging.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "");
+              const cfg = JSON.parse(raw);
+              if (cfg.containers && cfg.containers[0]) {
+                cfg.containers[0].image = "../../Dockerfile";
+              }
+              fs.writeFileSync("wrangler.staging.jsonc", JSON.stringify(cfg, null, 2) + "\n");
+            '
+            npx wrangler deploy -c wrangler.staging.jsonc --containers-rollout immediate
+            exit 0
+          fi
+          if [[ -n "${{ inputs.regions }}" || -n "${{ inputs.worker_name }}" || -n "${{ inputs.custom_domain }}" || -n "${{ inputs.site_url }}" ]]; then
+            node -e '
+              const fs = require("fs");
+              const [regionsRaw, workerName, customDomain, siteUrl] = process.argv.slice(1);
               const raw = fs.readFileSync("wrangler.jsonc", "utf8").replace(/^\s*\/\/.*$/gm, "");
               const cfg = JSON.parse(raw);
+              const regions = regionsRaw.split(",").map((s) => s.trim()).filter(Boolean);
               if (cfg.containers && cfg.containers[0] && regions.length > 0) {
                 cfg.containers[0].constraints = { ...(cfg.containers[0].constraints || {}), regions };
               }
+              if (workerName && workerName !== cfg.name) {
+                cfg.name = workerName;
+                // Keep staging/non-default workers isolated from production KV cache.
+                delete cfg.kv_namespaces;
+              }
+              if (customDomain) {
+                cfg.routes = [{ pattern: customDomain, custom_domain: true }];
+              }
+              if (siteUrl) {
+                cfg.vars = { ...(cfg.vars || {}), WPRS_SITE_URL: siteUrl };
+              }
               fs.writeFileSync("wrangler.jsonc", JSON.stringify(cfg, null, 2) + "\n");
-            ' "${{ inputs.regions }}"
+            ' "${{ inputs.regions }}" "${{ inputs.worker_name }}" "${{ inputs.custom_domain }}" "${{ inputs.site_url }}"
           fi
-          extra=()
-          if [[ -n "${{ inputs.worker_name }}" ]]; then
-            extra+=(--name "${{ inputs.worker_name }}")
-          fi
-          npx wrangler deploy "${extra[@]}"
+          npx wrangler deploy

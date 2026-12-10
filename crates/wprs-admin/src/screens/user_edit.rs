@@ -1376,7 +1376,7 @@ pub(crate) fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result
             };
             return match pending {
                 Some((Some(Value::String(hash)), Some(Value::String(newemail))))
-                    if hash == link =>
+                    if wprs_auth::cookie::constant_time_eq(&hash, &link) =>
                 {
                     confirm_new_email(ctx, &admin, current, &old, &newemail)
                 }
@@ -1457,6 +1457,14 @@ pub(crate) fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result
                 );
             }
         };
+        if !ctx.plugin_extensions.meta_boxes.is_empty() {
+            let boxes = ctx.plugin_extensions.meta_boxes_for("user");
+            for mb in boxes {
+                if let Some(save) = mb.save_post {
+                    save(ctx, user_id, &request.post);
+                }
+            }
+        }
         // add_query_arg( 'updated', true, get_edit_user_link( $user_id ) ).
         require_unhooked(ctx, "get_edit_user_link")?;
         require_unhooked(ctx, "edit_profile_url")?;

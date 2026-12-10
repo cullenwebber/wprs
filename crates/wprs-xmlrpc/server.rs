@@ -334,10 +334,18 @@ impl WpXmlrpcServer {
 
     /// `IXR_Server::multiCall($methodcalls)`.
     fn multi_call(&mut self, ctx: &mut Ctx, args: Value) -> CallOutcome {
+        const MAX_MULTICALL_BATCH: usize = 50;
         let mut results = PhpArray::new();
         let Value::Array(calls) = args else {
             return CallOutcome::Value(Value::Array(results));
         };
+        if calls.len() > MAX_MULTICALL_BATCH {
+            return CallOutcome::Fault(IxrError::new(
+                -32600,
+                "Too many subcalls in system.multicall request",
+            ));
+        }
+        let mut pingback_calls = 0usize;
         for (idx, (_, call)) in (0_i64..).zip(calls.iter()) {
             let (method, params) = match call {
                 Value::Array(map) => {
@@ -353,11 +361,9 @@ impl WpXmlrpcServer {
                 }
                 _ => (String::new(), PhpArray::new()),
             };
-            let outcome = if method == "system.multicall" {
-                CallOutcome::Fault(IxrError::new(
-                    -32600,
-                    "Recursive calls to system.multicall are forbidden",
-                ))
+            let outcome = if let Some(fault) = check_multicall_subcall(&method, &mut pingback_calls)
+            {
+                CallOutcome::Fault(fault)
             } else {
                 self.call(ctx, &method, params)
             };
@@ -396,15 +402,24 @@ impl WpXmlrpcServer {
         }
     }
 
-    /// `wp_xmlrpc_server::escape( &$data )`: recursive `wp_slash` on non-objects.
+    /// `wp_xmlrpc_server::escape( &$data )`: recursive `wp_slash` on non-objects,
+    /// bounded by `MAX_ESCAPE_DEPTH` to prevent stack overflow on pathological trees.
     pub fn escape(data: &mut Value) {
+        const MAX_ESCAPE_DEPTH: usize = 64;
+        Self::escape_with_depth(data, 0, MAX_ESCAPE_DEPTH);
+    }
+
+    fn escape_with_depth(data: &mut Value, depth: usize, max_depth: usize) {
+        if depth >= max_depth {
+            return;
+        }
         match data {
             Value::Array(arr) => {
                 let mut next = PhpArray::new();
                 for (k, v) in arr.iter() {
                     let mut item = v.clone();
                     match &mut item {
-                        Value::Array(_) => Self::escape(&mut item),
+                        Value::Array(_) => Self::escape_with_depth(&mut item, depth + 1, max_depth),
                         Value::Object { .. } => {}
                         _ => item = wp_slash(item),
                     }
@@ -444,8 +459,6 @@ impl WpXmlrpcServer {
         let policy = ctx.plugin_extensions.security_policy.clone();
         let client_ip = ctx.request_ip.clone().unwrap_or_else(|| "unknown".into());
         let username_str = String::from_utf8_lossy(username).into_owned();
-
-        // Check active IP lockout before touching the database or hashing passwords.
         if let Some(ref sec) = policy
             && sec.rate_limit_enabled
             && let Some(ref gate) = ctx.plugin_extensions.security_gate
@@ -454,7 +467,7 @@ impl WpXmlrpcServer {
             gate.record_block(
                 &client_ip,
                 &username_str,
-                "xmlrpc_login",
+                "xmlrpc",
                 &format!("rejected (locked out, {remaining_mins}m remaining)"),
             );
             let plural = if remaining_mins == 1 { "" } else { "s" };
@@ -470,20 +483,31 @@ impl WpXmlrpcServer {
         }
 
         let fail_login = |server: &mut Self, ctx: &mut Ctx, wp_code: &str| -> LoginFailure {
-            if let Some(ref sec) = policy
+            server.auth_failed = true;
+            if matches!(wp_code, "invalid_username" | "incorrect_password")
+                && let Some(ref sec) = policy
                 && sec.rate_limit_enabled
                 && let Some(ref gate) = ctx.plugin_extensions.security_gate
+                && let wprs_sdk::SecurityFailureOutcome::LockedOut { remaining_mins } = gate
+                    .record_failure(
+                        &client_ip,
+                        &username_str,
+                        "xmlrpc",
+                        sec.max_login_attempts,
+                        sec.attempt_window_mins,
+                        sec.lockout_duration_mins,
+                    )
             {
-                let _ = gate.record_failure(
-                    &client_ip,
-                    &username_str,
-                    "xmlrpc_login",
-                    sec.max_login_attempts,
-                    sec.attempt_window_mins,
-                    sec.lockout_duration_mins,
+                let plural = if remaining_mins == 1 { "" } else { "s" };
+                let err = IxrError::new(
+                    403,
+                    format!(
+                        "Too many failed login attempts. Please try again in {remaining_mins} minute{plural}."
+                    ),
                 );
+                server.error = Some(err.clone());
+                return LoginFailure::Fault(err);
             }
-            server.auth_failed = true;
             let base = IxrError::new(403, "Incorrect username or password.");
             let mut wp_err_props = PhpArray::new();
             let mut errors = PhpArray::new();
@@ -547,12 +571,12 @@ impl WpXmlrpcServer {
             return Err(fail_login(self, ctx, "incorrect_password"));
         }
 
-        if let Some(ref sec) = policy
-            && sec.rate_limit_enabled
+        if policy.as_ref().is_some_and(|s| s.rate_limit_enabled)
             && let Some(ref gate) = ctx.plugin_extensions.security_gate
         {
             gate.clear_failures(&client_ip);
         }
+
         ctx.current_user = user_id;
         Ok(user_id)
     }
@@ -846,6 +870,29 @@ fn user_by_column(
     Ok(Some((id as u64, pass)))
 }
 
+/// Maximum pingback/outbound-fetching subcalls permitted within a single
+/// `system.multicall` batch to prevent worker-pool starvation amplification.
+const MAX_MULTICALL_PINGBACKS: usize = 1;
+
+fn check_multicall_subcall(method: &str, pingback_calls: &mut usize) -> Option<IxrError> {
+    if method == "system.multicall" {
+        return Some(IxrError::new(
+            -32600,
+            "Recursive calls to system.multicall are forbidden",
+        ));
+    }
+    if matches!(method, "pingback.ping" | "pingback.extensions.getPingbacks") {
+        if *pingback_calls >= MAX_MULTICALL_PINGBACKS {
+            return Some(IxrError::new(
+                -32600,
+                "Too many pingback subcalls in system.multicall request",
+            ));
+        }
+        *pingback_calls += 1;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,5 +903,60 @@ mod tests {
         assert_eq!(BUILTIN_METHODS.len(), 77);
         let set: HashSet<&str> = BUILTIN_METHODS.iter().copied().collect();
         assert_eq!(set.len(), 77);
+    }
+
+    #[test]
+    fn escape_respects_max_depth_without_stack_overflow() {
+        // Build a 120-level nested array containing a slashable string at the leaf.
+        let mut val = Value::String(b"a'b".to_vec());
+        for _ in 0..120 {
+            let mut arr = PhpArray::new();
+            arr.insert(Key::Int(0), val);
+            val = Value::Array(arr);
+        }
+        // Shallow slashable sibling at depth 1 must still be escaped.
+        if let Value::Array(ref mut top) = val {
+            top.insert(Key::Int(1), Value::String(b"x'y".to_vec()));
+        }
+        WpXmlrpcServer::escape(&mut val);
+        if let Value::Array(ref top) = val {
+            assert_eq!(
+                top.get(&Key::Int(1)),
+                Some(&Value::String(b"x\\'y".to_vec()))
+            );
+        }
+        // Leaf beyond MAX_ESCAPE_DEPTH (64) is left untouched rather than recursing unboundedly.
+        let mut cur = &val;
+        for _ in 0..120 {
+            match cur {
+                Value::Array(a) => cur = a.get(&Key::Int(0)).unwrap(),
+                _ => panic!("expected nested array"),
+            }
+        }
+        assert_eq!(cur, &Value::String(b"a'b".to_vec()));
+    }
+
+    #[test]
+    fn multi_call_caps_pingback_subcalls() {
+        let mut pingback_calls = 0usize;
+
+        // First pingback.ping subcall is permitted.
+        assert!(check_multicall_subcall("pingback.ping", &mut pingback_calls).is_none());
+        assert_eq!(pingback_calls, 1);
+
+        // Excess pingback.ping and pingback.extensions.getPingbacks subcalls fault -32600.
+        let err1 = check_multicall_subcall("pingback.ping", &mut pingback_calls)
+            .expect("second pingback.ping must be rejected");
+        assert_eq!(err1.code, -32600);
+        assert!(String::from_utf8_lossy(&err1.message).contains("Too many pingback subcalls"));
+
+        let err2 = check_multicall_subcall("pingback.extensions.getPingbacks", &mut pingback_calls)
+            .expect("subsequent getPingbacks must be rejected");
+        assert_eq!(err2.code, -32600);
+
+        // Recursive system.multicall remains forbidden, while benign methods still pass.
+        let rec = check_multicall_subcall("system.multicall", &mut pingback_calls).unwrap();
+        assert_eq!(rec.code, -32600);
+        assert!(check_multicall_subcall("demo.sayHello", &mut pingback_calls).is_none());
     }
 }

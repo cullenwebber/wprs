@@ -83,6 +83,13 @@ pub(crate) fn get_items_permission<C: RestContext>(
     ctx: &mut C,
     q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
+    if q.edit && !crate::can(ctx, b"edit_theme_options", &[])? {
+        return Ok(Err(RestErrorResponse {
+            code: "rest_forbidden_context",
+            message: "Sorry, you are not allowed to edit widgets.",
+            status: crate::auth_required_code(ctx),
+        }));
+    }
     retrieve_widgets(ctx)?;
     if let Some(sidebar) = q.string("sidebar")
         && sidebar_readable(ctx, sidebar)?
@@ -118,7 +125,15 @@ pub(crate) fn find_widgets_sidebar<C: RestContext>(
 pub(crate) fn get_item_permission<C: RestContext>(
     ctx: &mut C,
     matched: &Matched,
+    q: &crate::params::Query,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
+    if q.edit && !crate::can(ctx, b"edit_theme_options", &[])? {
+        return Ok(Err(RestErrorResponse {
+            code: "rest_forbidden_context",
+            message: "Sorry, you are not allowed to edit widgets.",
+            status: crate::auth_required_code(ctx),
+        }));
+    }
     retrieve_widgets(ctx)?;
     let widget_id = matched.param("id").unwrap_or_default().to_vec();
     if let Some(sidebar_id) = find_widgets_sidebar(ctx, &widget_id)?
@@ -388,7 +403,7 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
         }),
         Permission::new("/wp/v2/widgets", CREATABLE, |ctx, _| manage_permission(ctx)),
         Permission::new(r#"/wp/v2/widgets/(?P<id>[\w\-]+)"#, READABLE, |ctx, c| {
-            get_item_permission(ctx, c.matched)
+            get_item_permission(ctx, c.matched, c.query)
         }),
         Permission::new(r#"/wp/v2/widgets/(?P<id>[\w\-]+)"#, EDITABLE, |ctx, _| {
             manage_permission(ctx)

@@ -13,6 +13,7 @@ pub mod schema_dialect;
 pub mod session;
 #[cfg(feature = "sqlite")]
 mod sqlite_backend;
+pub mod upgrade;
 
 pub use dialect::DatabaseDriver;
 #[cfg(feature = "mysql")]
@@ -182,7 +183,7 @@ impl Drop for Connection {
                     #[cfg(feature = "postgres")]
                     BackendConn::Postgres(conn) => conn.mark_dirty(),
                     #[cfg(feature = "sqlite")]
-                    BackendConn::Sqlite(_) => {}
+                    BackendConn::Sqlite(conn) => conn.mark_dirty(),
                     #[cfg(not(any(feature = "mysql", feature = "sqlite", feature = "postgres")))]
                     BackendConn::None => {}
                 }
@@ -650,7 +651,7 @@ impl Connection {
         }
     }
 
-    fn last_insert_id(&self) -> u64 {
+    pub fn last_insert_id(&self) -> u64 {
         match &self.inner {
             #[cfg(feature = "mysql")]
             Some(BackendConn::MySql(c)) => c.last_insert_id(),
@@ -683,7 +684,7 @@ fn db_params_to_mysql(params: &[DbParam]) -> mysql::Params {
 }
 
 /// Pinned wp-includes/version.php::$wp_db_version; no legacy schema upgrades.
-pub const DB_VERSION: &str = "61833";
+pub const DB_VERSION: &str = "64486";
 /// SPEC §5.1 marker for databases initialized for the Rust stored-value format.
 pub const WPRS_DB_VERSION: &str = "1";
 
@@ -1574,7 +1575,7 @@ impl Database {
                             .mysql_query_first("SELECT @@SESSION.sql_mode")
                             .map_err(|_| DbError::Query("Could not read database SQL modes"))?
                             .unwrap_or_default();
-                        let computed = session::session_sql_modes(&raw);
+                        let computed = compatible_sql_modes(&raw).join(",");
                         let _ = self.cached_sql_mode.set(computed.clone());
                         computed
                     };
@@ -2996,7 +2997,7 @@ mod tests {
     use super::*;
     #[test]
     fn pinned_db_version_matches_reference() {
-        assert_eq!(DB_VERSION, "61833");
+        assert_eq!(DB_VERSION, "64486");
     }
     #[test]
     fn server_floor_handles_mariadb_compatibility_prefix() {

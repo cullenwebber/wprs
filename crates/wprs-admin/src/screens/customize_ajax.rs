@@ -496,6 +496,7 @@ fn publish_changeset_values(
     data: &Map<String, Json>,
     stylesheet: &str,
 ) -> Result<()> {
+    let theme_prefix = format!("{stylesheet}::");
     for (raw_id, entry) in data {
         let Some(obj) = entry.as_object() else {
             continue;
@@ -503,11 +504,24 @@ fn publish_changeset_values(
         let Some(val) = obj.get("value") else {
             continue;
         };
-        let setting_type = obj.get("type").and_then(Json::as_str).unwrap_or("option");
-        match setting_type {
+        let setting_id = raw_id
+            .strip_prefix(theme_prefix.as_str())
+            .unwrap_or(raw_id.as_str());
+        let Some(meta) = lookup_core_setting(setting_id, stylesheet) else {
+            continue;
+        };
+        let cap_ok = if meta.capability == "edit_css" {
+            can(ctx, "unfiltered_html")? && can(ctx, "edit_theme_options")?
+        } else {
+            can(ctx, meta.capability)?
+        };
+        if !cap_ok {
+            continue;
+        }
+        match meta.setting_type {
             "option" => {
                 let php_val = json_to_php_value(val);
-                wprs_options::update(ctx, raw_id, php_val, &Value::Null)
+                wprs_options::update(ctx, setting_id, php_val, &Value::Null)
                     .map_err(|e| e.to_string())?;
             }
             "custom_css" => {
@@ -684,6 +698,9 @@ fn handle_trash(ctx: &mut Ctx, request: &Request, uuid: &str) -> Result<Response
 
 /// `WP_Customize_Manager::refresh_nonces()`.
 fn handle_refresh_nonces(ctx: &mut Ctx, stylesheet: &str) -> Result<Response> {
+    if !can(ctx, "customize")? {
+        return send_json_error(ctx, json!("not_allowed"), 403);
+    }
     let mut map = Map::new();
     map.insert(
         "save".into(),
@@ -770,10 +787,11 @@ fn handle_dismiss_autosave_or_lock(
         if post.is_none() && !dismiss_autosave {
             return send_json_error(ctx, json!("no_changeset_to_dismiss_lock"), 404);
         }
-        if !can(ctx, "edit_theme_options")? && !dismiss_autosave {
-            return send_json_error(ctx, json!("cannot_remove_changeset_lock"), 403);
-        }
-        if let Some(ref cp) = post {
+        if !can(ctx, "edit_theme_options")? {
+            if !dismiss_autosave {
+                return send_json_error(ctx, json!("cannot_remove_changeset_lock"), 403);
+            }
+        } else if let Some(ref cp) = post {
             ctx.database
                 .execute(
                     &mut ctx.connection,

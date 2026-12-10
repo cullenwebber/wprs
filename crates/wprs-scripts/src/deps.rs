@@ -1,6 +1,6 @@
 //! WP_Dependencies, WP_Scripts, WP_Styles and _WP_Dependency
 //! (class-wp-dependencies.php, class-wp-scripts.php, class-wp-styles.php,
-//! class-wp-dependency.php, 7.1.4) over PHP values.
+//! class-wp-dependency.php, 7.2) over PHP values.
 //!
 //! Output that PHP echoes is appended to [`WpDeps::out`]. `_doing_it_wrong`
 //! and `_deprecated_argument` notices are not raised (the reference runs
@@ -181,7 +181,7 @@ impl WpDeps {
         }
     }
 
-    fn get(&self, handle: &str) -> Option<&WpDependency> {
+    pub fn get(&self, handle: &str) -> Option<&WpDependency> {
         self.registered.iter().find(|d| d.handle == handle)
     }
 
@@ -1175,15 +1175,8 @@ impl WpDeps {
             }
             return Ok(true);
         }
-        let src = self.base_url_join(string_of(&src));
-        let src = self.add_version(src, &obj.ver, handle);
-        let filtered = apply_filters(
-            ctx,
-            "script_loader_src",
-            Value::String(src),
-            &[text(handle)],
-        );
-        let src = wprs_formatting::url::esc_url_raw(ctx, filtered, Value::Null)
+        let src = self.get_src(ctx, handle)?;
+        let src = wprs_formatting::url::esc_url_raw(ctx, Value::String(src), Value::Null)
             .map_err(|e| DepsError(e.to_string()))?;
         let src = string_of(&src);
         if src.is_empty() || src == b"0" {
@@ -1395,14 +1388,16 @@ impl WpDeps {
         Ok(Value::Bool(true))
     }
 
-    /// _css_href( $src, $ver, $handle )
-    pub fn css_href<C: ScriptsContext>(
+    /// Builds a style's fully-qualified URL and passes it through `style_loader_src`
+    /// without escaping (`WP_Styles::build_src()`, `@since 7.2.0`).
+    fn build_style_src<C: ScriptsContext>(
         &self,
         ctx: &mut C,
         src: &Value,
         ver: &Value,
         handle: &str,
-    ) -> Result<Vec<u8>> {
+        filter_handle: Option<&str>,
+    ) -> Vec<u8> {
         let mut href = string_of(src);
         if !matches!(src, Value::Bool(_)) {
             href = self.base_url_join(href);
@@ -1412,10 +1407,110 @@ impl WpDeps {
             ctx,
             "style_loader_src",
             Value::String(href),
-            &[text(handle)],
+            &[text(filter_handle.unwrap_or(handle))],
         );
-        let escaped = wprs_formatting::url::esc_url(ctx, filtered, Value::Null, text("display"))
-            .map_err(|e| DepsError(e.to_string()))?;
+        match filtered {
+            Value::String(s) => s,
+            _ => Vec::new(),
+        }
+    }
+
+    /// `WP_Scripts::get_src( $handle )` / `WP_Styles::get_src( $handle )` (`@since 7.2.0`).
+    ///
+    /// Returns the unescaped URL after `script_loader_src` / `style_loader_src`,
+    /// or empty bytes when the handle is unregistered, is an alias with no `src`,
+    /// or was filtered away.
+    pub fn get_src<C: ScriptsContext>(&self, ctx: &mut C, handle: &str) -> Result<Vec<u8>> {
+        let Some(obj) = self.get(handle) else {
+            return Ok(Vec::new());
+        };
+        match self.kind {
+            DepsKind::Scripts => {
+                let Value::String(ref raw_src) = obj.src else {
+                    return Ok(Vec::new());
+                };
+                if raw_src.is_empty() || raw_src == b"0" {
+                    return Ok(Vec::new());
+                }
+                let src = self.base_url_join(raw_src.clone());
+                let src = self.add_version(src, &obj.ver, handle);
+                let filtered = apply_filters(
+                    ctx,
+                    "script_loader_src",
+                    Value::String(src),
+                    &[text(handle)],
+                );
+                Ok(match filtered {
+                    Value::String(s) => s,
+                    _ => Vec::new(),
+                })
+            }
+            DepsKind::Styles => {
+                if !obj.src.to_bool() {
+                    return Ok(Vec::new());
+                }
+                Ok(self.build_style_src(ctx, &obj.src, &obj.ver, handle, None))
+            }
+        }
+    }
+
+    /// `WP_Styles::get_rtl_src( $handle )` (`@since 7.2.0`).
+    ///
+    /// Returns the unescaped RTL stylesheet URL after `style_loader_src` (with
+    /// `"{handle}-rtl"`), or `None` when not in RTL direction, not a styles
+    /// registry, unregistered, has no source, or has no `rtl` data.
+    pub fn get_rtl_src<C: ScriptsContext>(
+        &self,
+        ctx: &mut C,
+        handle: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.kind != DepsKind::Styles || self.text_direction != "rtl" {
+            return Ok(None);
+        }
+        let Some(obj) = self.get(handle) else {
+            return Ok(None);
+        };
+        let Some(rtl) = obj.extra.get(&key("rtl")) else {
+            return Ok(None);
+        };
+        if !obj.src.to_bool() || !rtl.to_bool() {
+            return Ok(None);
+        }
+        let rtl_handle = format!("{handle}-rtl");
+        if matches!(rtl, Value::Bool(_)) || *rtl == text("replace") {
+            let suffix = match obj.extra.get(&key("suffix")) {
+                Some(Value::String(s)) => s.clone(),
+                _ => Vec::new(),
+            };
+            let built = self.build_style_src(ctx, &obj.src, &obj.ver, handle, Some(&rtl_handle));
+            let from = [suffix.as_slice(), b".css"].concat();
+            let to = [b"-rtl".as_slice(), &suffix, b".css"].concat();
+            return Ok(Some(replace_all(&built, &from, &to)));
+        }
+        if !matches!(rtl, Value::String(_)) {
+            return Ok(None);
+        }
+        Ok(Some(self.build_style_src(
+            ctx,
+            rtl,
+            &obj.ver,
+            handle,
+            Some(&rtl_handle),
+        )))
+    }
+
+    /// _css_href( $src, $ver, $handle )
+    pub fn css_href<C: ScriptsContext>(
+        &self,
+        ctx: &mut C,
+        src: &Value,
+        ver: &Value,
+        handle: &str,
+    ) -> Result<Vec<u8>> {
+        let built = self.build_style_src(ctx, src, ver, handle, None);
+        let escaped =
+            wprs_formatting::url::esc_url(ctx, Value::String(built), Value::Null, text("display"))
+                .map_err(|e| DepsError(e.to_string()))?;
         Ok(string_of(&escaped))
     }
 
@@ -1518,21 +1613,15 @@ impl WpDeps {
             &[text(handle), Value::String(href.clone()), media.clone()],
         ));
         let rtl = obj.extra.get(&key("rtl")).cloned().unwrap_or(Value::Null);
-        if self.text_direction == "rtl" && rtl.to_bool() {
-            let rtl_handle = format!("{handle}-rtl");
-            let rtl_href = if matches!(rtl, Value::Bool(_)) || rtl == text("replace") {
-                let suffix = obj
-                    .extra
-                    .get(&key("suffix"))
-                    .map(string_of)
-                    .unwrap_or_default();
-                let href = self.css_href(ctx, &src, &text(&ver), &rtl_handle)?;
-                let from = [suffix.as_slice(), b".css"].concat();
-                let to = [b"-rtl".as_slice(), &suffix, b".css"].concat();
-                replace_all(&href, &from, &to)
-            } else {
-                self.css_href(ctx, &rtl, &text(&ver), &rtl_handle)?
-            };
+        if let Some(raw_rtl_href) = self.get_rtl_src(ctx, handle)? {
+            let escaped = wprs_formatting::url::esc_url(
+                ctx,
+                Value::String(raw_rtl_href),
+                Value::Null,
+                text("display"),
+            )
+            .map_err(|e| DepsError(e.to_string()))?;
+            let rtl_href = string_of(&escaped);
             let rtl_tag = link(b"-rtl-css", &rtl_href);
             let rtl_tag = string_of(&apply_filters(
                 ctx,

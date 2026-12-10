@@ -1,0 +1,8 @@
+{"id": "core/local-json", "steps": [
+  {"call": "acf_get_local_json_files", "args": ["acf-field-group"]},
+  {"call": "acf_json_encode", "args": [{"key": "group_json_test", "title": "JSON Test", "fields": [], "url": "https://example.com/a/b", "unicode": "café"}]},
+  {"call": "acf_update_setting", "args": ["json", false]},
+  {"call": "acf_get_setting", "args": ["json"]},
+  {"call": "acf_update_setting", "args": ["json", true]},
+  {"call": "acf_get_setting", "args": ["json"]}
+]}

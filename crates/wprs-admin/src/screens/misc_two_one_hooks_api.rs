@@ -154,7 +154,7 @@ pub fn wp_misc_two_one_remaining_hooks(ctx: &mut Ctx) -> PhpArray {
 
     // includes/update-core.php (2)
     let upd_fb = apply_filters(ctx, "update_feedback", text("Done"), &[]);
-    do_action(ctx, "_core_updated_successfully", &[text("7.1.4")]);
+    do_action(ctx, "_core_updated_successfully", &[text("7.2")]);
 
     // includes/translation-install.php (2)
     let tr_api = apply_filters(

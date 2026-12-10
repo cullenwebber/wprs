@@ -96,9 +96,10 @@ pub fn atom<C: FeedContext>(
 ) -> Result<Vec<u8>, FeedError> {
     let mut out = xml_declaration(charset);
     do_action(ctx, "rss_tag_pre", &[text(b"atom")]);
-    out.extend_from_slice(b"<feed\n\txmlns=\"http://www.w3.org/2005/Atom\"\n\txmlns:thr=\"http://purl.org/syndication/thread/1.0\"\n\txml:lang=\"");
+    out.extend_from_slice(b"<feed\n\txmlns=\"http://www.w3.org/2005/Atom\"\n\txml:lang=\"");
     out.extend(bloginfo_rss(ctx, "language")?);
     out.extend_from_slice(b"\"\n\t");
+    out.extend(crate::content::wp_feed_namespaces(ctx, "atom")?);
     do_action(ctx, "atom_ns", &[]);
     out.extend_from_slice(b">\n\t<title type=\"text\">");
     out.extend(wp_title_rss(ctx, query)?);
@@ -136,7 +137,8 @@ pub fn atom<C: FeedContext>(
     let type_rss = html_type_rss(ctx)?;
     out.extend(each_post(ctx, query, |ctx, post| {
         let mut out = b"\t<entry>\n\t\t<author>\n\t\t\t<name>".to_vec();
-        out.extend(the_author(ctx, post)?);
+        let author_name = the_author(ctx, post)?;
+        out.extend(escape_xml_angle_brackets(&author_name));
         out.extend_from_slice(b"</name>\n\t\t\t");
         // get_the_author_meta( 'url' ) of the post author.
         let author = Value::String(field(post, "post_author")).to_int();
@@ -171,7 +173,7 @@ pub fn atom<C: FeedContext>(
             ));
             take_error(ctx)?;
             out.extend_from_slice(b"\t\t\t\t<uri>");
-            out.extend(url);
+            out.extend(content::esc_url(ctx, &url)?);
             out.extend_from_slice(b"</uri>\n\t\t\t\t");
         }
         do_action(ctx, "atom_author", &[]);
@@ -179,7 +181,8 @@ pub fn atom<C: FeedContext>(
         out.extend_from_slice(b"\t\t</author>\n\n\t\t<title type=\"");
         out.extend_from_slice(type_rss);
         out.extend_from_slice(b"\"><![CDATA[");
-        out.extend(get_the_title_rss(ctx, post)?);
+        let title_rss = get_the_title_rss(ctx, post)?;
+        out.extend(escape_cdata(&title_rss));
         out.extend_from_slice(b"]]></title>\n\t\t<link rel=\"alternate\" type=\"");
         out.extend(&html_type);
         out.extend_from_slice(b"\" href=\"");
@@ -209,7 +212,8 @@ pub fn atom<C: FeedContext>(
         out.extend_from_slice(b"\n\t\t<summary type=\"");
         out.extend_from_slice(type_rss);
         out.extend_from_slice(b"\"><![CDATA[");
-        out.extend(content::the_excerpt_rss(ctx, post)?);
+        let excerpt_rss = content::the_excerpt_rss(ctx, post)?;
+        out.extend(escape_cdata(&excerpt_rss));
         out.extend_from_slice(b"]]></summary>\n\n\t\t");
         if !use_excerpt {
             out.extend_from_slice(b"\t\t\t<content type=\"");
@@ -217,7 +221,8 @@ pub fn atom<C: FeedContext>(
             out.extend_from_slice(b"\" xml:base=\"");
             out.extend(the_permalink_rss(ctx, post)?);
             out.extend_from_slice(b"\"><![CDATA[");
-            out.extend(get_the_content_feed(ctx, post, b"atom")?);
+            let content_feed = get_the_content_feed(ctx, post, b"atom")?;
+            out.extend(escape_cdata(&content_feed));
             out.extend_from_slice(b"]]></content>\n\t\t");
         }
         out.extend_from_slice(b"\n\t\t");
@@ -258,7 +263,8 @@ pub fn rdf<C: FeedContext>(
 ) -> Result<Vec<u8>, FeedError> {
     let mut out = xml_declaration(charset);
     do_action(ctx, "rss_tag_pre", &[text(b"rdf")]);
-    out.extend_from_slice(b"<rdf:RDF\n\txmlns=\"http://purl.org/rss/1.0/\"\n\txmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n\txmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n\txmlns:sy=\"http://purl.org/rss/1.0/modules/syndication/\"\n\txmlns:admin=\"http://webns.net/mvcb/\"\n\txmlns:content=\"http://purl.org/rss/1.0/modules/content/\"\n\t");
+    out.extend_from_slice(b"<rdf:RDF\n\txmlns=\"http://purl.org/rss/1.0/\"\n\t");
+    out.extend(crate::content::wp_feed_namespaces(ctx, "rdf")?);
     do_action(ctx, "rdf_ns", &[]);
     out.extend_from_slice(b">\n<channel rdf:about=\"");
     let url = bloginfo_rss(ctx, "url")?;
@@ -311,7 +317,8 @@ pub fn rdf<C: FeedContext>(
         out.extend_from_slice(b"</title>\n\t<link>");
         out.extend(the_permalink_rss(ctx, post)?);
         out.extend_from_slice(b"</link>\n\n\t<dc:creator><![CDATA[");
-        out.extend(the_author(ctx, post)?);
+        let rdf_author = the_author(ctx, post)?;
+        out.extend(escape_cdata(&rdf_author));
         out.extend_from_slice(b"]]></dc:creator>\n\t<dc:date>");
         // mysql2date( 'Y-m-d\TH:i:s\Z', $post->post_date_gmt, false ).
         out.extend(gmt_date(&field(post, "post_date_gmt"), "Y-m-d\\TH:i:s\\Z")?);
@@ -319,11 +326,13 @@ pub fn rdf<C: FeedContext>(
         out.extend(categories(ctx, post, FeedKind::Rdf)?);
         out.extend_from_slice(b"\n\t");
         out.extend_from_slice(b"\t\t<description><![CDATA[");
-        out.extend(content::the_excerpt_rss(ctx, post)?);
+        let rdf_excerpt = content::the_excerpt_rss(ctx, post)?;
+        out.extend(escape_cdata(&rdf_excerpt));
         out.extend_from_slice(b"]]></description>\n\t");
         if !use_excerpt {
             out.extend_from_slice(b"\t<content:encoded><![CDATA[");
-            out.extend(get_the_content_feed(ctx, post, b"rdf")?);
+            let rdf_content = get_the_content_feed(ctx, post, b"rdf")?;
+            out.extend(escape_cdata(&rdf_content));
             out.extend_from_slice(b"]]></content:encoded>\n\t");
         }
         do_action(ctx, "rdf_item", &[]);
@@ -333,6 +342,39 @@ pub fn rdf<C: FeedContext>(
     })?);
     out.extend_from_slice(b"</rdf:RDF>\n");
     Ok(out)
+}
+
+fn escape_cdata(bytes: &[u8]) -> Vec<u8> {
+    if !bytes.windows(3).any(|w| w == b"]]>") {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 8);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i..i + 3) == Some(b"]]>") {
+            out.extend_from_slice(b"]]&gt;");
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn escape_xml_angle_brackets(bytes: &[u8]) -> Vec<u8> {
+    if !bytes.iter().any(|&b| b == b'<' || b == b'>') {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 8);
+    for &b in bytes {
+        match b {
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            _ => out.push(b),
+        }
+    }
+    out
 }
 
 /// feed-rss.php (RSS 0.92).
@@ -364,7 +406,8 @@ pub fn rss<C: FeedContext>(
         let mut out = b"\t<item>\n\t\t<title>".to_vec();
         out.extend(get_the_title_rss(ctx, post)?);
         out.extend_from_slice(b"</title>\n\t\t<description><![CDATA[");
-        out.extend(content::the_excerpt_rss(ctx, post)?);
+        let rss_excerpt = content::the_excerpt_rss(ctx, post)?;
+        out.extend(escape_cdata(&rss_excerpt));
         out.extend_from_slice(b"]]></description>\n\t\t<link>");
         out.extend(the_permalink_rss(ctx, post)?);
         out.extend_from_slice(b"</link>\n\t\t");

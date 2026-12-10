@@ -2159,8 +2159,8 @@ pub(crate) fn edit_form_image_editor(ctx: &mut Ctx, post: &Value) -> Vec<u8> {
     out.extend_from_slice(
         format!(
             "\t</label>\n\
-\t<div id=\"wp-attachment_content-wrap\" class=\"wp-core-ui wp-editor-wrap html-active\"><link rel='stylesheet' id='dashicons-css' href='{site}/wp-includes/css/dashicons.min.css?ver=7.1.4' media='all' />\n\
-<link rel='stylesheet' id='editor-buttons-css' href='{site}/wp-includes/css/editor.min.css?ver=7.1.4' media='all' />\n\
+\t<div id=\"wp-attachment_content-wrap\" class=\"wp-core-ui wp-editor-wrap html-active\"><link rel='stylesheet' id='dashicons-css' href='{site}/wp-includes/css/dashicons.min.css?ver=7.2' media='all' />\n\
+<link rel='stylesheet' id='editor-buttons-css' href='{site}/wp-includes/css/editor.min.css?ver=7.2' media='all' />\n\
 <div id=\"wp-attachment_content-editor-container\" class=\"wp-editor-container\"><div id=\"qt_attachment_content_toolbar\" class=\"quicktags-toolbar hide-if-no-js\"></div><textarea class=\"wp-editor-area\" rows=\"5\" cols=\"40\" name=\"content\" id=\"attachment_content\">"
         )
         .as_bytes(),
@@ -2810,7 +2810,7 @@ pub(crate) fn wp_check_split_terms_in_menus(
     taxonomy: &str,
 ) -> Value {
     let p = ctx.table_prefix().to_owned();
-    let tax_esc = taxonomy.replace('\'', "''");
+    let tax_esc = String::from_utf8_lossy(&wprs_db::esc_sql(taxonomy.as_bytes())).into_owned();
     let rows = ctx
         .query_rows(&format!(
             "SELECT m1.post_id FROM {p}postmeta AS m1 \

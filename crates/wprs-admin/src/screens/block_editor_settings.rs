@@ -574,7 +574,9 @@ pub fn theme_styles(ctx: &mut Ctx) -> Result<Vec<Value>> {
             })
             .collect());
     }
-    let theme = wprs_theme::bundled::active(ctx).map_err(|e| e.to_string())?;
+    let (_, Some(theme)) = wprs_theme::bundled::current(ctx).map_err(|e| e.to_string())? else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     for path in theme.editor_styles {
         let css = match (theme.stylesheet, *path) {
@@ -582,6 +584,12 @@ pub fn theme_styles(ctx: &mut Ctx) -> Result<Vec<Value>> {
                 include_str!(
                     "../../../../wp-content/themes/twentytwentyfive/assets/css/editor-style.css"
                 )
+            }
+            ("ipsum", "style.css") => {
+                include_str!("../../../../wp-content/themes/ipsum/style.css")
+            }
+            ("ipsum", "assets/css/editor-style.css") => {
+                include_str!("../../../../wp-content/themes/ipsum/assets/css/editor-style.css")
             }
             _ => return unsupported("this theme's editor styles"),
         };
@@ -661,7 +669,9 @@ fn post_content_attributes(ctx: &mut Ctx, post: &Row) -> Result<Option<Value>> {
             }
         }
     };
-    let theme = wprs_theme::bundled::active(ctx).map_err(|e| e.to_string())?;
+    let (_, Some(theme)) = wprs_theme::bundled::current(ctx).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
     let Some(template) = wprs_theme::template::get_block_template(
         ctx,
         &format!("{}//{slug}", theme.stylesheet),

@@ -1,0 +1,20 @@
+{"id": "integrations/rest-format", "steps": [
+  {"call": "acf_add_local_field_group", "args": [{
+    "key": "group_rest_fmt",
+    "title": "REST Format Group",
+    "show_in_rest": 1,
+    "fields": [
+      {"key": "field_rf_sel", "name": "rf_sel", "label": "Sel", "type": "select", "choices": {"a": "Alpha", "b": "Beta"}, "return_format": "label"},
+      {"key": "field_rf_num", "name": "rf_num", "label": "Num", "type": "number"},
+      {"key": "field_rf_tf", "name": "rf_tf", "label": "TF", "type": "true_false"}
+    ]
+  }]},
+  {"call": "acf_get_field", "args": ["field_rf_sel"], "as": "f_sel"},
+  {"call": "acf_get_field", "args": ["field_rf_num"], "as": "f_num"},
+  {"call": "acf_get_field", "args": ["field_rf_tf"], "as": "f_tf"},
+  {"call": "acf_format_value_for_rest", "args": ["a", 1, "@f_sel", "light"]},
+  {"call": "acf_format_value_for_rest", "args": ["a", 1, "@f_sel", "standard"]},
+  {"call": "acf_format_value_for_rest", "args": ["42", 1, "@f_num", "standard"]},
+  {"call": "acf_format_value_for_rest", "args": ["1", 1, "@f_tf", "standard"]},
+  {"call": "scf_rest_format_standard_value", "args": ["a", 1, "@f_sel"]}
+]}

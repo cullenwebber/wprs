@@ -55,6 +55,7 @@ flags!(
     is_robots,
     is_favicon,
     is_sitemap,
+    is_random,
     is_posts_page,
     is_post_type_archive,
 );
@@ -218,6 +219,24 @@ fn opt<C: QueryContext>(ctx: &mut C, name: &str) -> Result<Value, QueryError> {
 }
 
 impl WpQuery {
+    /// The `WP_Query` object hooks receive as `&$this`: a snapshot of its
+    /// `query` and `query_vars` (callbacks read `$query->get( ... )`).
+    pub fn php_object(&self) -> Value {
+        let mut properties = PhpArray::new();
+        properties.insert(
+            wprs_php::Key::from_bytes(b"query".to_vec()),
+            Value::Array(self.query.clone()),
+        );
+        properties.insert(
+            wprs_php::Key::from_bytes(b"query_vars".to_vec()),
+            Value::Array(self.vars.clone()),
+        );
+        Value::Object {
+            class: "WP_Query".to_owned(),
+            properties,
+        }
+    }
+
     fn hash_vars(vars: &PhpArray) -> Option<String> {
         let bytes = wprs_php::storage::php_serialize(&Value::Array(vars.clone())).ok()?;
         Some(wprs_php::functions::md5_hex(&bytes))
@@ -407,7 +426,7 @@ impl WpQuery {
     }
 
     /// WP_Query::parse_query on the current query vars.
-    fn parse_query<C: QueryContext>(&mut self, ctx: &mut C) -> Result<(), QueryError> {
+    pub(crate) fn parse_query<C: QueryContext>(&mut self, ctx: &mut C) -> Result<(), QueryError> {
         Self::fill_query_vars(&mut self.vars);
         self.query_vars_changed = true;
         let q = &mut self.vars;
@@ -810,6 +829,14 @@ impl WpQuery {
         }
         let f = &mut self.flags;
         f.is_embed = f.is_embed && (f.is_singular || f.is_404);
+        f.is_random = isset(&self.vars, "random")
+            && !f.is_feed
+            && !f.is_search
+            && !f.is_robots
+            && !f.is_favicon
+            && !f.is_sitemap
+            && !f.is_trackback
+            && (f.is_home || f.is_archive);
         self.query_vars_changed = false;
         self.query_vars_snapshot = Some(self.vars.clone());
         do_action(ctx, "parse_query", &[]);
@@ -941,7 +968,7 @@ impl WpQuery {
         let q = &mut self.vars;
         let mut ppp = int(get(q, "posts_per_page"));
         if ppp < -1 {
-            ppp = ppp.abs();
+            ppp = ppp.saturating_abs();
         } else if ppp == 0 {
             ppp = 1;
         }
@@ -1091,7 +1118,7 @@ impl WpQuery {
             let name = sanitize_title_for_query(ctx, &name)?;
             let q = &mut self.vars;
             set(q, "name", Value::String(name.clone()));
-            where_ += &format!(" AND {posts}.post_name = '{}'", sql_text(&name)?);
+            where_ += &format!(" AND {posts}.post_name = {}", crate::quote(&name)?);
         } else if !pagename.is_empty() {
             let reqpage: Option<Row> = if self.queried_object_id.is_some() {
                 self.queried_post.clone()
@@ -1146,7 +1173,7 @@ impl WpQuery {
             let q = &mut self.vars;
             set(q, "attachment", Value::String(attachment.clone()));
             set(q, "name", Value::String(attachment.clone()));
-            where_ += &format!(" AND {posts}.post_name = '{}'", sql_text(&attachment)?);
+            where_ += &format!(" AND {posts}.post_name = {}", crate::quote(&attachment)?);
         }
         if name.is_empty()
             && pagename.is_empty()
@@ -1167,15 +1194,15 @@ impl WpQuery {
             unique.sort();
             let unique = unique
                 .iter()
-                .map(|n| sql_text(n))
+                .map(|n| crate::quote(n))
                 .collect::<Result<Vec<_>, _>>()?;
-            where_ += &format!(" AND {posts}.post_name IN ('{}')", unique.join("','"));
+            where_ += &format!(" AND {posts}.post_name IN ({})", unique.join(","));
         }
         let q = &mut self.vars;
         // If an attachment is requested by number, let it supersede any post number.
         let attachment_id = int(get(q, "attachment_id"));
         if attachment_id != 0 {
-            set(q, "p", Value::Int(attachment_id.abs()));
+            set(q, "p", Value::Int(attachment_id.saturating_abs()));
         }
         let p = int(get(q, "p"));
         if p != 0 {
@@ -1357,7 +1384,7 @@ impl WpQuery {
                     &mut author_not_in
                 };
                 let next = list.iter().count() as i64;
-                list.insert(Key::Int(next), Value::Int(a.abs()));
+                list.insert(Key::Int(next), Value::Int(a.saturating_abs()));
             }
             if !author_in.is_empty() {
                 set(q, "author__in", Value::Array(author_in));
@@ -1537,7 +1564,7 @@ impl WpQuery {
                 let mut parsed = Vec::new();
                 for part in decoded.split(|c| *c == b' ') {
                     if let Some(clause) =
-                        parse_orderby(&posts, q, &self.meta_query, part, &mut text_orders)?
+                        parse_orderby(ctx, &posts, q, &self.meta_query, part, &mut text_orders)?
                     {
                         parsed.push(clause);
                     }
@@ -1566,7 +1593,7 @@ impl WpQuery {
                         return Err(QueryError::Unsupported("slashed orderby values"));
                     }
                     if let Some(clause) =
-                        parse_orderby(&posts, q, &self.meta_query, &decoded, &mut text_orders)?
+                        parse_orderby(ctx, &posts, q, &self.meta_query, &decoded, &mut text_orders)?
                     {
                         parsed.push(format!("{clause} {}", parse_order(Some(value))));
                     }
@@ -1609,6 +1636,17 @@ impl WpQuery {
             }
         }
 
+        // get_post_types() / get_post_stati(): core's, then plugins'.
+        let all_types: Vec<registry::PostType> = registry::POST_TYPES
+            .iter()
+            .copied()
+            .chain(ctx.registered_post_types().into_iter().copied())
+            .collect();
+        let all_statuses: Vec<registry::PostStatus> = registry::POST_STATUSES
+            .iter()
+            .copied()
+            .chain(ctx.registered_post_statuses().into_iter().copied())
+            .collect();
         // Post type and status. A one-element array reduces to its value;
         // a longer one is an IN list (esc_sql on each name).
         let post_type_list: Option<Vec<Vec<u8>>> = match &post_type {
@@ -1632,7 +1670,7 @@ impl WpQuery {
             _ => return Err(QueryError::Unsupported("multiple post types")),
         };
         let post_type_where = if post_type_name == b"any" {
-            let types: Vec<&str> = registry::POST_TYPES
+            let types: Vec<&str> = all_types
                 .iter()
                 .filter(|t| !t.exclude_from_search)
                 .map(|t| t.name)
@@ -1704,10 +1742,7 @@ impl WpQuery {
             let mut r_status = Vec::new();
             let mut e_status = Vec::new();
             if q_status.iter().any(|s| s == b"any") {
-                for st in registry::POST_STATUSES
-                    .iter()
-                    .filter(|s| s.exclude_from_search)
-                {
+                for st in all_statuses.iter().filter(|s| s.exclude_from_search) {
                     if !q_status.iter().any(|q| q == st.name.as_bytes()) {
                         e_status.push(format!("{posts}.post_status <> '{}'", st.name));
                     }
@@ -1716,7 +1751,7 @@ impl WpQuery {
             let perm = s(&self.vars, "perm")?;
             let mut p_status = Vec::new();
             if !q_status.iter().any(|s| s == b"any") {
-                for st in registry::POST_STATUSES {
+                for st in &all_statuses {
                     if q_status.iter().any(|q| q == st.name.as_bytes()) {
                         let clause = format!("{posts}.post_status = '{}'", st.name);
                         if st.name == "private" {
@@ -1785,7 +1820,7 @@ impl WpQuery {
             }
         } else if !self.flags.is_singular {
             let mut queried: Vec<String> = if post_type_name == b"any" {
-                registry::POST_TYPES
+                all_types
                     .iter()
                     .filter(|t| !t.exclude_from_search)
                     .map(|t| t.name.to_string())
@@ -1800,7 +1835,7 @@ impl WpQuery {
                 vec!["post".into()]
             };
             queried.sort();
-            let public: Vec<&str> = registry::POST_STATUSES
+            let public: Vec<&str> = all_statuses
                 .iter()
                 .filter(|s| s.public)
                 .map(|s| s.name)
@@ -1814,7 +1849,7 @@ impl WpQuery {
                 // Protected statuses shown in the admin "All" list.
                 if self.flags.is_admin {
                     statuses.extend(
-                        registry::POST_STATUSES
+                        all_statuses
                             .iter()
                             .filter(|s| s.protected && s.show_in_admin_all_list)
                             .map(|s| format!("{posts}.post_status = '{}'", s.name)),
@@ -1848,8 +1883,11 @@ impl WpQuery {
 
         // Filters on WHERE and JOIN prior to paging.
         if !get(&self.vars, "suppress_filters").is_some_and(Value::to_bool) {
-            where_ = filter_clause(ctx, "posts_where", where_)?;
-            join = filter_clause(ctx, "posts_join", join)?;
+            let mut php_obj = None;
+            where_ = filter_clause(ctx, "posts_where", where_, &mut php_obj, || {
+                self.php_object()
+            })?;
+            join = filter_clause(ctx, "posts_join", join, &mut php_obj, || self.php_object())?;
         }
         let q = &self.vars;
         let mut limits = String::new();
@@ -1878,7 +1916,7 @@ impl WpQuery {
                 (
                     format!("JOIN {posts} ON ( {comments}.comment_post_ID = {posts}.ID ) {join} "),
                     format!(
-                        "WHERE comment_approved = '1' AND {comments}.comment_type != 'note' {where_}"
+                        "WHERE comment_approved = '1' AND {comments}.comment_type NOT IN ( 'note', 'reaction' ) {where_}"
                     ),
                     format!("{comments}.comment_id"),
                 )
@@ -1886,7 +1924,7 @@ impl WpQuery {
                 (
                     format!("JOIN {posts} ON ( {comments}.comment_post_ID = {posts}.ID )"),
                     format!(
-                        "WHERE ( post_status = 'publish' OR ( post_status = 'inherit' AND post_type = 'attachment' ) ) AND comment_approved = '1' AND {comments}.comment_type != 'note'"
+                        "WHERE ( post_status = 'publish' OR ( post_status = 'inherit' AND post_type = 'attachment' ) ) AND comment_approved = '1' AND {comments}.comment_type NOT IN ( 'note', 'reaction' )"
                     ),
                     String::new(),
                 )
@@ -1960,48 +1998,95 @@ impl WpQuery {
             }
             Value::Array(a)
         };
-        if !get(&self.vars, "suppress_filters").is_some_and(Value::to_bool) {
-            where_ = filter_clause(ctx, "posts_where_paged", where_)?;
-            groupby = filter_clause(ctx, "posts_groupby", groupby)?;
-            join = filter_clause(ctx, "posts_join_paged", join)?;
-            orderby = filter_clause(ctx, "posts_orderby", orderby)?;
-            distinct = filter_clause(ctx, "posts_distinct", distinct)?;
-            limits = filter_clause(ctx, "post_limits", limits)?;
-            fields = filter_clause(ctx, "posts_fields", fields)?;
-            let clauses = apply_filters(
-                ctx,
-                "posts_clauses",
-                pieces(
-                    &where_, &groupby, &join, &orderby, &distinct, &fields, &limits,
-                ),
-                &[],
-            );
-            [where_, groupby, join, orderby, distinct, fields, limits] = read_clauses(clauses)?;
+        let suppress = get(&self.vars, "suppress_filters").is_some_and(Value::to_bool);
+        let mut php_obj = None;
+        if !suppress {
+            where_ = filter_clause(ctx, "posts_where_paged", where_, &mut php_obj, || {
+                self.php_object()
+            })?;
+            groupby = filter_clause(ctx, "posts_groupby", groupby, &mut php_obj, || {
+                self.php_object()
+            })?;
+            join = filter_clause(ctx, "posts_join_paged", join, &mut php_obj, || {
+                self.php_object()
+            })?;
+            orderby = filter_clause(ctx, "posts_orderby", orderby, &mut php_obj, || {
+                self.php_object()
+            })?;
+            distinct = filter_clause(ctx, "posts_distinct", distinct, &mut php_obj, || {
+                self.php_object()
+            })?;
+            limits = filter_clause(ctx, "post_limits", limits, &mut php_obj, || {
+                self.php_object()
+            })?;
+            fields = filter_clause(ctx, "posts_fields", fields, &mut php_obj, || {
+                self.php_object()
+            })?;
+            if ctx.hooks().observes_filter("posts_clauses") {
+                let clauses = apply_filters(
+                    ctx,
+                    "posts_clauses",
+                    pieces(
+                        &where_, &groupby, &join, &orderby, &distinct, &fields, &limits,
+                    ),
+                    &[],
+                );
+                [where_, groupby, join, orderby, distinct, fields, limits] = read_clauses(clauses)?;
+            } else {
+                ctx.hooks().record_unobserved_filter("posts_clauses");
+            }
         }
-        do_action(
-            ctx,
-            "posts_selection",
-            &[text(
-                format!("{where_}{groupby}{orderby}{limits}{join}").as_bytes(),
-            )],
-        );
-        if !get(&self.vars, "suppress_filters").is_some_and(Value::to_bool) {
-            where_ = filter_clause(ctx, "posts_where_request", where_)?;
-            groupby = filter_clause(ctx, "posts_groupby_request", groupby)?;
-            join = filter_clause(ctx, "posts_join_request", join)?;
-            orderby = filter_clause(ctx, "posts_orderby_request", orderby)?;
-            distinct = filter_clause(ctx, "posts_distinct_request", distinct)?;
-            fields = filter_clause(ctx, "posts_fields_request", fields)?;
-            limits = filter_clause(ctx, "post_limits_request", limits)?;
-            let clauses = apply_filters(
+        if ctx.hooks().observes_filter("posts_selection") {
+            do_action(
                 ctx,
-                "posts_clauses_request",
-                pieces(
-                    &where_, &groupby, &join, &orderby, &distinct, &fields, &limits,
-                ),
-                &[],
+                "posts_selection",
+                &[text(
+                    format!("{where_}{groupby}{orderby}{limits}{join}").as_bytes(),
+                )],
             );
-            [where_, groupby, join, orderby, distinct, fields, limits] = read_clauses(clauses)?;
+        } else {
+            do_action(ctx, "posts_selection", &[]);
+        }
+        if !suppress {
+            where_ = filter_clause(ctx, "posts_where_request", where_, &mut php_obj, || {
+                self.php_object()
+            })?;
+            groupby = filter_clause(ctx, "posts_groupby_request", groupby, &mut php_obj, || {
+                self.php_object()
+            })?;
+            join = filter_clause(ctx, "posts_join_request", join, &mut php_obj, || {
+                self.php_object()
+            })?;
+            orderby = filter_clause(ctx, "posts_orderby_request", orderby, &mut php_obj, || {
+                self.php_object()
+            })?;
+            distinct = filter_clause(
+                ctx,
+                "posts_distinct_request",
+                distinct,
+                &mut php_obj,
+                || self.php_object(),
+            )?;
+            fields = filter_clause(ctx, "posts_fields_request", fields, &mut php_obj, || {
+                self.php_object()
+            })?;
+            limits = filter_clause(ctx, "post_limits_request", limits, &mut php_obj, || {
+                self.php_object()
+            })?;
+            if ctx.hooks().observes_filter("posts_clauses_request") {
+                let clauses = apply_filters(
+                    ctx,
+                    "posts_clauses_request",
+                    pieces(
+                        &where_, &groupby, &join, &orderby, &distinct, &fields, &limits,
+                    ),
+                    &[],
+                );
+                [where_, groupby, join, orderby, distinct, fields, limits] = read_clauses(clauses)?;
+            } else {
+                ctx.hooks()
+                    .record_unobserved_filter("posts_clauses_request");
+            }
         }
         let groupby = if groupby.is_empty() {
             groupby
@@ -2021,14 +2106,22 @@ impl WpQuery {
         let old_request = format!(
             "SELECT {found_rows} {distinct} {fields}\n\t\t\t\t\t FROM {posts} {join}\n\t\t\t\t\t WHERE 1=1 {where_}\n\t\t\t\t\t {groupby}\n\t\t\t\t\t {orderby}\n\t\t\t\t\t {limits}"
         );
-        let suppress = get(&self.vars, "suppress_filters").is_some_and(Value::to_bool);
-        let mut request = old_request.clone();
-        if !suppress {
-            request = match apply_filters(ctx, "posts_request", text(request.as_bytes()), &[]) {
-                Value::String(v) => sql_text(&v)?,
-                _ => return Err(QueryError::Unsupported("non-string posts_request")),
-            };
-        }
+        let (request, unfiltered) = if !suppress {
+            if ctx.hooks().observes_filter("posts_request") {
+                let filtered =
+                    match apply_filters(ctx, "posts_request", text(old_request.as_bytes()), &[]) {
+                        Value::String(v) => sql_text(&v)?,
+                        _ => return Err(QueryError::Unsupported("non-string posts_request")),
+                    };
+                let same = filtered == old_request;
+                (filtered, same)
+            } else {
+                ctx.hooks().record_unobserved_filter("posts_request");
+                (old_request, true)
+            }
+        } else {
+            (old_request, true)
+        };
         // posts_pre_query: a callback returning posts replaces the query.
         if !matches!(
             apply_filters(ctx, "posts_pre_query", Value::Null, &[]),
@@ -2119,14 +2212,16 @@ impl WpQuery {
             }
             return Ok(());
         }
-        let unfiltered = request == old_request;
         let split = unfiltered && !limits.is_empty() && ppp < 500;
         let split = apply_filters(ctx, "split_the_query", Value::Bool(split), &[]).to_bool();
         if split {
             let ids_request = format!(
                 "SELECT {found_rows} {distinct} {posts}.ID\n\t\t\t\t\t FROM {posts} {join}\n\t\t\t\t\t WHERE 1=1 {where_}\n\t\t\t\t\t {groupby}\n\t\t\t\t\t {orderby}\n\t\t\t\t\t {limits}"
             );
-            let ids_request = filter_clause(ctx, "posts_request_ids", ids_request)?;
+            let ids_request =
+                filter_clause(ctx, "posts_request_ids", ids_request, &mut php_obj, || {
+                    self.php_object()
+                })?;
             self.request = Some(ids_request.clone());
             let cache_dep = wpq_cacheable
                 .then(|| wprs_cache::SqlDepMask::from_wp_query_sql(&ids_request))
@@ -2284,7 +2379,7 @@ impl WpQuery {
             let comments = format!("{prefix}comments");
             let id = post_id(&self.posts[0]);
             let cwhere = format!(
-                "WHERE comment_post_ID = '{id}' AND comment_approved = '1' AND {comments}.comment_type != 'note'"
+                "WHERE comment_post_ID = '{id}' AND comment_approved = '1' AND {comments}.comment_type NOT IN ( 'note', 'reaction' )"
             );
             // The singular comment feed filters run even when filters are suppressed.
             let (cjoin, cwhere, cgroupby, corderby, climits) =
@@ -2450,8 +2545,20 @@ impl WpQuery {
             return Ok(0);
         }
         let raw_found = if !limits.is_empty() {
-            let sql = filter_clause(ctx, "found_posts_query", "SELECT FOUND_ROWS()".to_owned())?;
-            let rows = ctx.query_column(&sql)?;
+            let rows = if ctx.hooks().observes_filter("found_posts_query") {
+                let mut php_obj = None;
+                let sql = filter_clause(
+                    ctx,
+                    "found_posts_query",
+                    "SELECT FOUND_ROWS()".to_owned(),
+                    &mut php_obj,
+                    || self.php_object(),
+                )?;
+                ctx.query_column(&sql)?
+            } else {
+                ctx.hooks().record_unobserved_filter("found_posts_query");
+                ctx.query_column("SELECT FOUND_ROWS()")?
+            };
             rows.first()
                 .map_or(0, |v| Value::String(v.clone()).to_int())
         } else {
@@ -2652,12 +2759,27 @@ impl WpQuery {
 }
 
 /// apply_filters_ref_array( $name, array( $clause, &$this ) ) on an SQL clause.
+/// Skips materializing `php_object()` and clause `Value` when unobserved while
+/// preserving `did_filter( $name )`.
 fn filter_clause<C: QueryContext>(
     ctx: &mut C,
     name: &str,
     clause: String,
+    this: &mut Option<Value>,
+    build_this: impl FnOnce() -> Value,
 ) -> Result<String, QueryError> {
-    match apply_filters(ctx, name, text(clause.as_bytes()), &[]) {
+    if !ctx.hooks().observes_filter(name) {
+        ctx.hooks().record_unobserved_filter(name);
+        return Ok(clause);
+    }
+    let obj = this.get_or_insert_with(build_this);
+    // apply_filters_ref_array( $name, array( $clause, &$this ) ).
+    match apply_filters(
+        ctx,
+        name,
+        text(clause.as_bytes()),
+        std::slice::from_ref(obj),
+    ) {
         Value::String(v) => sql_text(&v),
         Value::Int(n) => Ok(n.to_string()),
         Value::Null | Value::Bool(false) => Ok(String::new()),
@@ -2721,10 +2843,7 @@ fn comment_feed_clauses<C: QueryContext>(
     suppress: &Option<Value>,
 ) -> Result<(String, String, String, String, String), QueryError> {
     let rss = opt(ctx, "posts_per_rss")?;
-    let limits = format!(
-        "LIMIT {}",
-        String::from_utf8_lossy(&php_string(Some(&rss))?)
-    );
+    let limits = format!("LIMIT {}", rss.to_int().unsigned_abs());
     if suppress.as_ref().is_some_and(Value::to_bool) {
         // The source leaves $corderby/$climits unset when filters are suppressed.
         return Ok((cjoin, cwhere, cgroupby, String::new(), String::new()));
@@ -2867,7 +2986,8 @@ fn parse_order(order: Option<&Value>) -> String {
 }
 
 /// WP_Query::parse_orderby without meta clauses.
-fn parse_orderby(
+fn parse_orderby<C: QueryContext>(
+    ctx: &mut C,
     posts: &str,
     vars: &PhpArray,
     meta: &MetaQuery,
@@ -2951,16 +3071,14 @@ fn parse_orderby(
             })
         }
         "post_name__in" => match get(vars, "post_name__in") {
-            // Already sanitized by the WHERE clause (both run sanitize_title_for_query).
             Some(Value::Array(names)) if !names.is_empty() => {
-                let names = names
-                    .iter()
-                    .map(|(_, v)| php_string(Some(v)).and_then(|n| sql_text(&n)))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Some(format!(
-                    "FIELD( {posts}.post_name,'{}' )",
-                    names.join("','")
-                ))
+                let mut quoted = Vec::with_capacity(names.len());
+                for (_, v) in names.iter() {
+                    let raw = php_string(Some(v))?;
+                    let slug = sanitize_title_for_query(ctx, &raw)?;
+                    quoted.push(crate::quote(&slug)?);
+                }
+                Some(format!("FIELD( {posts}.post_name,{} )", quoted.join(",")))
             }
             _ => None,
         },
@@ -3392,7 +3510,7 @@ fn parse_tax_query<C: QueryContext>(
         let cat_not_in: Vec<Value> = ids
             .iter()
             .filter(|n| **n < 0)
-            .map(|n| Value::Int(n.abs()))
+            .map(|n| Value::Int(n.saturating_abs()))
             .collect();
         if !cat_in.is_empty() {
             clauses.push(
@@ -3712,5 +3830,376 @@ pub fn post_mime_type_where(types: &[u8], table: &str) -> String {
         String::new()
     } else {
         format!(" AND ({}) ", clauses.join(" OR "))
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::{MetaQuery, parse_orderby};
+    use crate::{QueryContext, QueryError, Row};
+    use wprs_cache::ObjectCache;
+    use wprs_formatting::{
+        entities::EntityTables,
+        escaping::EscapeContext,
+        kses::{KsesContext, KsesState},
+        protocols::{ProtocolContext, ProtocolState},
+        url::UrlContext,
+        utf8::Utf8Context,
+    };
+    use wprs_hooks::{HookContext, Hooks};
+    use wprs_options::{Flags, OptionError, OptionsContext, OptionsWriteContext, Rows};
+    use wprs_php::{Key, PhpArray, Value};
+
+    struct MockQueryCtx {
+        hooks: Hooks<Self>,
+        cache: ObjectCache,
+        utf8: Option<bool>,
+        protocols: ProtocolState,
+        kses: KsesState<OptionError>,
+        entities: EntityTables,
+        column_queries: Vec<String>,
+        row_queries: Vec<String>,
+        mock_ids: Vec<Vec<u8>>,
+        mock_posts: Vec<Row>,
+    }
+
+    impl MockQueryCtx {
+        fn new() -> Self {
+            Self {
+                hooks: Hooks::default(),
+                cache: ObjectCache::default(),
+                utf8: Some(true),
+                protocols: ProtocolState::default(),
+                kses: KsesState::default(),
+                entities: EntityTables::default(),
+                column_queries: Vec::new(),
+                row_queries: Vec::new(),
+                mock_ids: Vec::new(),
+                mock_posts: Vec::new(),
+            }
+        }
+    }
+
+    impl HookContext for MockQueryCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+    impl ProtocolContext for MockQueryCtx {
+        fn protocol_state(&mut self) -> &mut ProtocolState {
+            &mut self.protocols
+        }
+    }
+    impl UrlContext for MockQueryCtx {
+        fn url_entity_tables(&self) -> &EntityTables {
+            &self.entities
+        }
+    }
+    impl EscapeContext for MockQueryCtx {
+        fn entity_tables(&self) -> &EntityTables {
+            &self.entities
+        }
+    }
+    impl Utf8Context for MockQueryCtx {
+        type Error = OptionError;
+        fn cached_utf8_charset(&mut self) -> &mut Option<bool> {
+            &mut self.utf8
+        }
+        fn blog_charset(&mut self) -> Result<Value, Self::Error> {
+            Ok(Value::String(b"UTF-8".to_vec()))
+        }
+    }
+    impl KsesContext for MockQueryCtx {
+        fn kses_state(&mut self) -> &mut KsesState<Self::Error> {
+            &mut self.kses
+        }
+    }
+    impl wprs_formatting::OptionSanitizeContext for MockQueryCtx {}
+    impl OptionsContext for MockQueryCtx {
+        fn cache(&mut self) -> &mut ObjectCache {
+            &mut self.cache
+        }
+        fn option_flags(&self) -> Flags {
+            Flags::default()
+        }
+        fn option_rows(&mut self, _: Option<&[Vec<u8>]>) -> Result<Rows, OptionError> {
+            Ok(Vec::new())
+        }
+        fn option_rows_named(&mut self, _: &[Vec<u8>]) -> Result<Rows, OptionError> {
+            Ok(Vec::new())
+        }
+        fn option_value(&mut self, _: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+            Ok(None)
+        }
+    }
+    impl OptionsWriteContext for MockQueryCtx {
+        fn autoload_candidates(
+            &mut self,
+            _: &[Vec<u8>],
+            _: &[Vec<u8>],
+        ) -> Result<Vec<Vec<u8>>, OptionError> {
+            Ok(Vec::new())
+        }
+        fn set_autoload_rows(&mut self, _: &[Vec<u8>], _: &[u8]) -> Result<bool, OptionError> {
+            Ok(false)
+        }
+        fn update_option_row(
+            &mut self,
+            _: &[u8],
+            _: &[u8],
+            _: Option<&[u8]>,
+        ) -> Result<bool, OptionError> {
+            Ok(false)
+        }
+        fn insert_option_row(&mut self, _: &[u8], _: &[u8], _: &[u8]) -> Result<bool, OptionError> {
+            Ok(false)
+        }
+        fn option_autoload(&mut self, _: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+            Ok(None)
+        }
+        fn delete_option_row(&mut self, _: &[u8]) -> Result<bool, OptionError> {
+            Ok(false)
+        }
+    }
+    impl QueryContext for MockQueryCtx {
+        fn query_column(&mut self, sql: &str) -> Result<Vec<Vec<u8>>, QueryError> {
+            self.column_queries.push(sql.to_owned());
+            if sql.starts_with("SELECT MAX(ID)") {
+                return Ok(if self.mock_ids.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![b"10".to_vec()]
+                });
+            }
+            Ok(self.mock_ids.clone())
+        }
+        fn query_rows(&mut self, sql: &str) -> Result<Vec<Row>, QueryError> {
+            self.row_queries.push(sql.to_owned());
+            for row in &self.mock_posts {
+                if let Some(id) = super::post_field(row, "ID") {
+                    let needle = format!("WHERE ID = {} LIMIT 1", String::from_utf8_lossy(id));
+                    if sql.contains(&needle) {
+                        return Ok(vec![row.clone()]);
+                    }
+                }
+            }
+            Ok(Vec::new())
+        }
+        fn table_prefix(&self) -> String {
+            "wp_".into()
+        }
+    }
+
+    #[test]
+    fn parse_orderby_post_name_in_sanitizes_and_escapes_sqli() {
+        let mut ctx = MockQueryCtx::new();
+        let mut names = PhpArray::new();
+        names.insert(Key::Int(0), Value::String(b"hello-world".to_vec()));
+        names.insert(
+            Key::Int(1),
+            Value::String(b"x') UNION SELECT user_pass FROM wp_users -- ".to_vec()),
+        );
+        let mut vars = PhpArray::new();
+        vars.insert(
+            Key::from_bytes(b"post_name__in".to_vec()),
+            Value::Array(names),
+        );
+        let meta = MetaQuery::default();
+        let mut text_orders = Vec::new();
+        let sql = parse_orderby(
+            &mut ctx,
+            "wp_posts",
+            &vars,
+            &meta,
+            b"post_name__in",
+            &mut text_orders,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            sql,
+            "FIELD( wp_posts.post_name,'hello-world','x-union-select-user_pass-from-wp_users' )"
+        );
+        assert!(!sql.contains("')"));
+
+        // Even if a `sanitize_title` filter returns raw quotes/backslashes,
+        // `crate::quote` (wprs_db::esc_sql) escapes them.
+        ctx.hooks.add(
+            "sanitize_title",
+            "test_sqli",
+            10,
+            wprs_hooks::Callback {
+                function: std::sync::Arc::new(|_ctx, _args| {
+                    Value::String(br"bad\' OR 1=1 -- ".to_vec())
+                }),
+                accepted_args: 1,
+            },
+        );
+        let filtered_sql = parse_orderby(
+            &mut ctx,
+            "wp_posts",
+            &vars,
+            &meta,
+            b"post_name__in",
+            &mut text_orders,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            filtered_sql,
+            r"FIELD( wp_posts.post_name,'bad\\\' OR 1=1 -- ','bad\\\' OR 1=1 -- ' )"
+        );
+    }
+
+    #[test]
+    fn get_posts_hook_guards_preserve_counts_and_apply_observed_filters() {
+        use super::{WpQuery, key, text};
+        let mut ctx = MockQueryCtx::new();
+        let mut wq = WpQuery::default();
+        let mut vars = PhpArray::new();
+        vars.insert(key("post_type"), text(b"post"));
+        vars.insert(key("posts_per_page"), Value::Int(5));
+        wq.query(&mut ctx, vars.clone()).unwrap();
+
+        for hook in [
+            "posts_where",
+            "posts_join",
+            "posts_where_paged",
+            "posts_groupby",
+            "posts_join_paged",
+            "posts_orderby",
+            "posts_distinct",
+            "post_limits",
+            "posts_fields",
+            "posts_clauses",
+            "posts_where_request",
+            "posts_groupby_request",
+            "posts_join_request",
+            "posts_orderby_request",
+            "posts_distinct_request",
+            "posts_fields_request",
+            "post_limits_request",
+            "posts_clauses_request",
+            "posts_request",
+            "posts_request_ids",
+        ] {
+            assert_eq!(
+                ctx.hooks.did_filter(hook),
+                1,
+                "unobserved hook {hook} must still record did_filter"
+            );
+        }
+        assert_eq!(ctx.hooks.did_action("posts_selection"), 1);
+
+        // Now hook `posts_where` and `posts_clauses` and verify lazy php_object + clauses work.
+        let saw_wp_query_obj = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_clone = std::sync::Arc::clone(&saw_wp_query_obj);
+        ctx.hooks.add(
+            "posts_where",
+            "test_where",
+            10,
+            wprs_hooks::Callback {
+                accepted_args: 2,
+                function: std::sync::Arc::new(move |_ctx, args| {
+                    if let Some(Value::Object { class, .. }) = args.get(1)
+                        && class == "WP_Query"
+                    {
+                        saw_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let mut out = args.first().map(Value::to_string_bytes).unwrap_or_default();
+                    out.extend_from_slice(b" AND 42=42");
+                    Value::String(out)
+                }),
+            },
+        );
+        ctx.hooks.add(
+            "posts_clauses",
+            "test_clauses",
+            10,
+            wprs_hooks::Callback {
+                accepted_args: 1,
+                function: std::sync::Arc::new(|_ctx, args| {
+                    let Some(Value::Array(mut arr)) = args.first().cloned() else {
+                        return Value::Null;
+                    };
+                    if let Some(Value::String(mut w)) = arr.get(&key("where")).cloned() {
+                        w.extend_from_slice(b" AND 99=99");
+                        arr.insert(key("where"), Value::String(w));
+                    }
+                    Value::Array(arr)
+                }),
+            },
+        );
+        let mut wq2 = WpQuery::default();
+        wq2.query(&mut ctx, vars).unwrap();
+        assert!(saw_wp_query_obj.load(std::sync::atomic::Ordering::SeqCst));
+        let sql = wq2.request.as_deref().unwrap_or_default();
+        assert!(sql.contains("AND 42=42"), "posts_where applied: {sql}");
+        assert!(sql.contains("AND 99=99"), "posts_clauses applied: {sql}");
+    }
+
+    #[test]
+    fn handle_random_queries_ids_only_and_loads_single_post() {
+        use super::{WpQuery, key, text};
+        let mut ctx = MockQueryCtx::new();
+        ctx.mock_ids = vec![b"7".to_vec(), b"8".to_vec(), b"9".to_vec()];
+        let make_post = |id: &str, status: &str, password: &str, ptype: &str| -> Row {
+            vec![
+                ("ID".into(), Some(id.as_bytes().to_vec())),
+                ("post_status".into(), Some(status.as_bytes().to_vec())),
+                ("post_password".into(), Some(password.as_bytes().to_vec())),
+                ("post_type".into(), Some(ptype.as_bytes().to_vec())),
+            ]
+        };
+        ctx.mock_posts = vec![
+            make_post("7", "publish", "", "post"),
+            make_post("8", "publish", "", "post"),
+            make_post("9", "publish", "", "post"),
+        ];
+        let mut wp = crate::wp::Wp::default();
+        wp.query_vars.insert(key("random"), text(b"1"));
+        let mut main = WpQuery {
+            main: true,
+            ..WpQuery::default()
+        };
+        let outcome = wp
+            .handle_random(&mut ctx, &mut main, "GET", &PhpArray::new())
+            .unwrap();
+        assert_eq!(outcome, crate::wp::RandomOutcome::RedirectPost);
+        assert_eq!(main.posts.len(), 1);
+        assert_eq!(main.post_count, 1);
+        assert_eq!(wp.status, 200);
+        // Must select IDs only (query_column), never a bulk SELECT * of all rows.
+        assert!(
+            ctx.column_queries
+                .iter()
+                .any(|q| q.contains("wp_posts.ID") && !q.contains("wp_posts.*")),
+            "expected fields=ids query in {:?}",
+            ctx.column_queries
+        );
+        // Must load only the single chosen post via get_post (1 row query).
+        assert_eq!(
+            ctx.row_queries.len(),
+            1,
+            "expected exactly 1 get_post query, got {:?}",
+            ctx.row_queries
+        );
+        assert!(ctx.row_queries[0].contains("LIMIT 1"));
+
+        // Empty site -> 404 without loading any posts.
+        let mut empty_ctx = MockQueryCtx::new();
+        let mut wp2 = crate::wp::Wp::default();
+        wp2.query_vars.insert(key("random"), text(b"1"));
+        let mut main2 = WpQuery {
+            main: true,
+            ..WpQuery::default()
+        };
+        let outcome2 = wp2
+            .handle_random(&mut empty_ctx, &mut main2, "GET", &PhpArray::new())
+            .unwrap();
+        assert_eq!(outcome2, crate::wp::RandomOutcome::NotFound);
+        assert_eq!(wp2.status, 404);
+        assert!(main2.posts.is_empty());
+        assert!(empty_ctx.row_queries.is_empty());
     }
 }

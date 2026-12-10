@@ -3,7 +3,7 @@
 //!
 //! All core WordPress runtime code lives in `wprs-runtime` with zero
 //! dependencies on compiled-in plugins or classic themes, so editing any
-//! plugin (`wprs-cf`, `wprs-security`, `wprs-woo`, etc.) only recompiles that
+//! plugin (`wprs-cf`, `wprs-security`, `wprs-smtp`, etc.) only recompiles that
 //! plugin and this thin binary instead of the core runtime.
 
 use std::sync::Arc;
@@ -26,8 +26,14 @@ fn compiled_plugins() -> Arc<wprs_sdk::PluginRegistry<Ctx>> {
         .register(Arc::new(wprs_plugin_cf::WprsCfPlugin))
         .expect("register WPRS Custom Fields plugin");
     registry
+        .register(Arc::new(wprs_plugin_commerce::WprsCommercePlugin))
+        .expect("register WPRS Commerce plugin");
+    registry
         .register(Arc::new(wprs_plugin_security::WprsSecurityPlugin))
         .expect("register WPRS Security plugin");
+    registry
+        .register(Arc::new(wprs_plugin_smtp::WprsSmtpPlugin))
+        .expect("register WPRS Mail SMTP plugin");
     Arc::new(registry)
 }
 

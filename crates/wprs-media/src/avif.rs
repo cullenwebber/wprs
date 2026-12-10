@@ -590,7 +590,9 @@ impl<'a> Parser<'a> {
             match &b.kind {
                 b"pitm" => {
                     let num_bytes_per_id: usize = if b.version == 0 { 2 } else { 4 };
-                    if (num_bytes_per_id as u64) > num_remaining_bytes {
+                    if b.content_size < num_bytes_per_id as u64
+                        || (num_bytes_per_id as u64) > num_remaining_bytes
+                    {
                         return Status::Invalid;
                     }
                     let Some(data) = self.cursor.read(num_bytes_per_id) else {

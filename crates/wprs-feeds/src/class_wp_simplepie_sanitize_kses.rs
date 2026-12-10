@@ -44,8 +44,10 @@ impl WpSimplePieSanitizeKses {
             s = String::from_utf8_lossy(&decoded).into_owned();
         }
         if (kind & (CONSTRUCT_HTML | CONSTRUCT_XHTML)) != 0 {
-            let cleaned =
-                kses::kses_post(ctx, s.as_bytes()).unwrap_or_else(|_| s.as_bytes().to_vec());
+            let cleaned = match kses::kses_post(ctx, s.as_bytes()) {
+                Ok(c) => c,
+                Err(_) => return html_specialchars(&s),
+            };
             return String::from_utf8_lossy(&cleaned).into_owned();
         }
         if (kind & CONSTRUCT_TEXT) != 0 {

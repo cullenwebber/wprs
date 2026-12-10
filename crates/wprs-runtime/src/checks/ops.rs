@@ -42,8 +42,12 @@ impl PidFileGuard {
 }
 
 impl Drop for PidFileGuard {
+    /// Remove the PID file only while it still names this process: after a
+    /// handoff restart (ADR 0020) the new server has already rewritten it.
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if read_pid_file(&self.path).ok().flatten() == Some(std::process::id()) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 

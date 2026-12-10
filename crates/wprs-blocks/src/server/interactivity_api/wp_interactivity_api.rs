@@ -84,7 +84,7 @@ fn end(stack: &[Value]) -> Value {
 }
 
 /// The directive processors, in `self::$directive_processors` order.
-const PROCESSORS: [&str; 8] = [
+const PROCESSORS: [&str; 9] = [
     "data-wp-interactive",
     "data-wp-router-region",
     "data-wp-context",
@@ -92,8 +92,179 @@ const PROCESSORS: [&str; 8] = [
     "data-wp-class",
     "data-wp-style",
     "data-wp-text",
+    "data-wp-html",
     "data-wp-each",
 ];
+
+/// Class name for `WP_Interactivity_Dangerous_HTML` tokens (WordPress 7.2).
+pub const DANGEROUS_HTML_CLASS: &str = "WP_Interactivity_Dangerous_HTML";
+
+/// `wp_interactivity_as_dangerous_html( string $html )` (WordPress 7.2).
+///
+/// Marks an HTML string as trusted for `data-wp-html` server directive processing.
+/// The HTML is stored inside a `WP_Interactivity_Dangerous_HTML` token object
+/// and is never emitted in JSON state (which instead encodes as `{"wpServerHtml":true}`).
+pub fn wp_interactivity_as_dangerous_html(html: &[u8]) -> Value {
+    let mut properties = PhpArray::new();
+    properties.insert(key("html"), Value::String(html.to_vec()));
+    Value::Object {
+        class: DANGEROUS_HTML_CLASS.to_string(),
+        properties,
+    }
+}
+
+/// `WP_Interactivity_Dangerous_HTML::get_html( $value )` (WordPress 7.2).
+///
+/// Returns `Some(html)` only when `$value` is a live `WP_Interactivity_Dangerous_HTML`
+/// token whose HTML string is present; returns `None` for any other value (including
+/// plain strings or inert unserialized tokens).
+pub fn wp_interactivity_dangerous_html_get_html(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::Object { class, properties } if class == DANGEROUS_HTML_CLASS => {
+            match properties.get(&key("html")) {
+                Some(Value::String(html)) => Some(html.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `WP_Interactivity_Dangerous_HTML::jsonSerialize()` marker: `{"wpServerHtml":true}`.
+pub fn wp_interactivity_dangerous_html_json_marker() -> PhpArray {
+    let mut marker = PhpArray::new();
+    marker.insert(key("wpServerHtml"), Value::Bool(true));
+    marker
+}
+
+/// Replaces any `WP_Interactivity_Dangerous_HTML` token objects with their
+/// `{"wpServerHtml":true}` marker before JSON serialization to the client.
+fn sanitize_dangerous_html_for_json(value: &Value) -> Value {
+    match value {
+        Value::Object { class, .. } if class == DANGEROUS_HTML_CLASS => {
+            Value::Array(wp_interactivity_dangerous_html_json_marker())
+        }
+        Value::Array(arr) => {
+            let mut out = PhpArray::new();
+            for (k, v) in arr.iter() {
+                out.insert(k.clone(), sanitize_dangerous_html_for_json(v));
+            }
+            Value::Array(out)
+        }
+        other => other.clone(),
+    }
+}
+
+/// `WP_Interactivity_API::is_reserved_word( string $name )` (WordPress 7.2).
+fn is_reserved_word(name: &[u8]) -> bool {
+    name == b"__proto__" || name == b"constructor" || name == b"prototype"
+}
+
+/// Matches `NAMESPACED_VALUE_REGEX` (`/^([\w\/-]+)::(.+)$/D`): returns `(namespace, rest)`.
+fn split_namespaced_value(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+    let sep = raw.windows(2).position(|w| w == b"::")?;
+    if sep == 0 || sep + 2 >= raw.len() {
+        return None;
+    }
+    let ns = &raw[..sep];
+    let rest = &raw[sep + 2..];
+    if !ns
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/'))
+    {
+        return None;
+    }
+    if rest.contains(&b'\n') {
+        return None;
+    }
+    Some((ns, rest))
+}
+
+/// Generate a per-render 128-bit CSPRNG marker for `data-wp-html` placeholders.
+fn generate_html_placeholder_marker() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG unavailable");
+    let mut marker = String::with_capacity("wp-interactivity-dangerous-html-".len() + 32);
+    marker.push_str("wp-interactivity-dangerous-html-");
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut marker, "{b:02x}");
+    }
+    marker
+}
+
+/// Non-recursive single-use multi-replacement mirroring PHP's `strtr( $str, $pairs )`.
+fn replace_placeholders(mut input: Vec<u8>, placeholders: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    if placeholders.is_empty() {
+        return input;
+    }
+    let mut used = vec![false; placeholders.len()];
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < input.len() {
+        let mut matched = None;
+        for (idx, (needle, replacement)) in placeholders.iter().enumerate() {
+            if !used[idx] && !needle.is_empty() && input[i..].starts_with(needle) {
+                used[idx] = true;
+                matched = Some((needle.len(), replacement.as_slice()));
+                break;
+            }
+        }
+        if let Some((len, repl)) = matched {
+            out.extend_from_slice(repl);
+            i += len;
+        } else {
+            out.push(input[i]);
+            i += 1;
+        }
+    }
+    input.clear();
+    out
+}
+
+fn sanitize_srcset_bytes<C: UrlContext>(ctx: &mut C, raw: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = Vec::new();
+    for candidate in text.split(',') {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(url_part) = parts.next() else {
+            continue;
+        };
+        let escaped = wprs_formatting::url::esc_url(
+            ctx,
+            Value::String(url_part.as_bytes().to_vec()),
+            Value::Null,
+            Value::String(b"display".to_vec()),
+        );
+        let safe_url = match escaped {
+            Ok(Value::String(s)) => s,
+            _ => Vec::new(),
+        };
+        if safe_url.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.extend_from_slice(b", ");
+        }
+        out.extend_from_slice(&safe_url);
+        for desc in parts {
+            out.push(b' ');
+            out.extend_from_slice(desc.as_bytes());
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone)]
+struct ClientDirectiveEntry {
+    suffix: Option<Vec<u8>>,
+    unique_id: Option<Vec<u8>>,
+    value: Value,
+}
 
 #[derive(Debug, Clone)]
 struct Entry {
@@ -136,8 +307,11 @@ pub struct InteractivityApi {
     pub has_processed_router_region: bool,
     pub script_modules_that_can_load_on_client_navigation: Vec<Vec<u8>>,
     namespace_stack: Option<Vec<Value>>,
+    island_namespace_stack: Option<Vec<Option<Vec<u8>>>>,
     context_stack: Option<Vec<Value>>,
     current_element: Option<Value>,
+    html_placeholder_marker: String,
+    html_placeholders: Vec<(Vec<u8>, Vec<u8>)>,
     pub notices: Vec<DoingItWrong>,
     /// `get_self_link()` for the router region state.
     pub self_link: Vec<u8>,
@@ -253,7 +427,8 @@ impl InteractivityApi {
         }
         let state = keep(&self.state_data);
         if !state.is_empty() {
-            data.insert(key("state"), Value::Array(state));
+            let sanitized = sanitize_dangerous_html_for_json(&Value::Array(state));
+            data.insert(key("state"), sanitized);
         }
         let derived = keep(&self.derived_state_closures);
         if !derived.is_empty() {
@@ -369,7 +544,7 @@ impl InteractivityApi {
         }
     }
 
-    /// `process_directives( string $html )`
+    /// `process_directives( string $html )` (WordPress 7.2: re-entrant & `data-wp-html` placeholders).
     pub fn process_directives<C: HookContext + EscapeContext + UrlContext>(
         &mut self,
         ctx: &mut C,
@@ -378,16 +553,34 @@ impl InteractivityApi {
         if !html.windows(8).any(|w| w == b"data-wp-") {
             return html.to_vec();
         }
-        self.namespace_stack = Some(Vec::new());
-        self.context_stack = Some(Vec::new());
+        let saved_ns = self.namespace_stack.replace(Vec::new());
+        let saved_island = self.island_namespace_stack.replace(Vec::new());
+        let saved_ctx = self.context_stack.replace(Vec::new());
+        let saved_el = self.current_element.take();
+        let saved_marker = std::mem::take(&mut self.html_placeholder_marker);
+        let saved_placeholders = std::mem::take(&mut self.html_placeholders);
+
         let result = self.process_inner(ctx, html);
-        self.namespace_stack = None;
-        self.context_stack = None;
-        result.unwrap_or_else(|| html.to_vec())
+        let placeholders = std::mem::replace(&mut self.html_placeholders, saved_placeholders);
+
+        self.namespace_stack = saved_ns;
+        self.island_namespace_stack = saved_island;
+        self.context_stack = saved_ctx;
+        self.current_element = saved_el;
+        self.html_placeholder_marker = saved_marker;
+
+        match result {
+            Some(processed) => replace_placeholders(processed, &placeholders),
+            None => html.to_vec(),
+        }
     }
 
     fn ns_stack(&mut self) -> &mut Vec<Value> {
         self.namespace_stack.get_or_insert_with(Vec::new)
+    }
+
+    fn island_ns_stack(&mut self) -> &mut Vec<Option<Vec<u8>>> {
+        self.island_namespace_stack.get_or_insert_with(Vec::new)
     }
 
     fn ctx_stack(&mut self) -> &mut Vec<Value> {
@@ -404,6 +597,7 @@ impl InteractivityApi {
         let mut tag_stack: TagStack = Vec::new();
         let mut unbalanced = false;
         let namespace_stack_size = self.ns_stack().len();
+        let island_namespace_stack_size = self.island_ns_stack().len();
         let context_stack_size = self.ctx_stack().len();
         let visit = Query {
             visit_closers: true,
@@ -491,7 +685,12 @@ impl InteractivityApi {
             let mut element = PhpArray::new();
             element.insert(key("attributes"), Value::Array(element_attrs));
             self.current_element = Some(Value::Array(element));
-            for (mode, should_run) in [("enter", enter), ("exit", exit)] {
+            let mut is_content_consumed = false;
+            for (mode, mut should_run) in [("enter", enter), ("exit", exit)] {
+                if mode == "exit" && is_content_consumed {
+                    tag_stack.pop();
+                    should_run = true;
+                }
                 if !should_run {
                     continue;
                 }
@@ -505,12 +704,17 @@ impl InteractivityApi {
                     .filter(|p| directives_prefixes.contains(p))
                 {
                     self.run_processor(ctx, prefix, &mut dp, mode, &mut tag_stack);
+                    if mode == "enter" && dp.p.is_tag_closer() {
+                        is_content_consumed = prefix != "data-wp-each";
+                        break;
+                    }
                 }
             }
             self.current_element = None;
         }
         if unbalanced {
             self.ns_stack().truncate(namespace_stack_size);
+            self.island_ns_stack().truncate(island_namespace_stack_size);
             self.ctx_stack().truncate(context_stack_size);
         }
         if unbalanced || !tag_stack.is_empty() {
@@ -535,6 +739,7 @@ impl InteractivityApi {
             "data-wp-class" => self.data_wp_class_processor(&mut dp.p, mode),
             "data-wp-style" => self.data_wp_style_processor(&mut dp.p, mode),
             "data-wp-text" => self.data_wp_text_processor(ctx, dp, mode),
+            "data-wp-html" => self.data_wp_html_processor(ctx, dp, mode),
             "data-wp-each" => self.data_wp_each_processor(ctx, dp, mode, tag_stack),
             _ => {}
         }
@@ -839,22 +1044,25 @@ impl InteractivityApi {
     fn data_wp_interactive_processor(&mut self, p: &mut TagProcessor, mode: &str) {
         if mode == "exit" {
             self.ns_stack().pop();
+            self.island_ns_stack().pop();
             return;
         }
         let attribute_value = p.get_attribute(b"data-wp-interactive");
         let mut new_namespace: Option<Vec<u8>> = None;
-        if let Some(Attribute::Value(text)) = attribute_value
+        let mut decoded_json: Option<PhpArray> = None;
+        if let Some(Attribute::Value(ref text)) = attribute_value
             && !text.is_empty()
             && text != b"0"
         {
-            match json_decode_bytes(&text, true) {
+            match json_decode_bytes(text, true) {
                 Ok(Value::Array(decoded)) => {
                     new_namespace = decoded
                         .get(&key("namespace"))
                         .filter(|v| **v != Value::Null)
                         .map(Value::to_string_bytes);
+                    decoded_json = Some(decoded);
                 }
-                _ => new_namespace = Some(text),
+                _ => new_namespace = Some(text.clone()),
             }
         }
         let valid = new_namespace.as_ref().is_some_and(|ns| {
@@ -870,6 +1078,36 @@ impl InteractivityApi {
             end(self.namespace_stack.as_deref().unwrap_or(&[]))
         };
         self.ns_stack().push(pushed);
+
+        // WordPress 7.2: track island_namespace_stack for `data-wp-html`.
+        let Some(attr) = attribute_value else {
+            let enclosing = self.island_ns_stack().last().cloned().flatten();
+            self.island_ns_stack().push(enclosing);
+            return;
+        };
+        let mut island_namespace: Option<Vec<u8>> = match attr {
+            Attribute::Value(text) => {
+                let starts_with_brace = text
+                    .iter()
+                    .find(|b| !b.is_ascii_whitespace())
+                    .is_some_and(|b| *b == b'{');
+                if starts_with_brace && let Some(ref decoded) = decoded_json {
+                    match decoded.get(&key("namespace")) {
+                        Some(Value::String(ns)) => Some(ns.clone()),
+                        _ => None,
+                    }
+                } else {
+                    Some(text)
+                }
+            }
+            Attribute::True => None,
+        };
+        if let Some(ref ns) = island_namespace
+            && (ns.is_empty() || is_reserved_word(ns))
+        {
+            island_namespace = None;
+        }
+        self.island_ns_stack().push(island_namespace);
     }
 
     /// `data_wp_context_processor( $p, $mode )`
@@ -934,7 +1172,30 @@ impl InteractivityApi {
         if mode != "enter" {
             return;
         }
+        let event_handler_prefix = b"data-wp-bind--on";
         for entry in self.get_directive_entries(p, "bind") {
+            // WordPress 7.2: remove event handler bind directives.
+            if entry.attribute_name.starts_with(event_handler_prefix) {
+                p.remove_attribute(&entry.attribute_name);
+                let instead = Self::escaped(
+                    ctx,
+                    &[
+                        b"data-wp-on--".as_slice(),
+                        &entry.attribute_name[event_handler_prefix.len()..],
+                    ]
+                    .concat(),
+                    true,
+                );
+                self.warn(
+                    "data_wp_bind_processor",
+                    format!(
+                        "Binding event handler attributes is not supported. Please use \"{}\" instead.",
+                        String::from_utf8_lossy(&instead)
+                    ),
+                    "6.9.2",
+                );
+                continue;
+            }
             let Some(suffix) = entry
                 .suffix
                 .clone()
@@ -957,22 +1218,6 @@ impl InteractivityApi {
                         String::from_utf8_lossy(&shown)
                     ),
                     "7.1.4",
-                );
-                continue;
-            }
-            if suffix.starts_with(b"on") {
-                let instead = Self::escaped(
-                    ctx,
-                    &[b"data-wp-on--".as_slice(), &suffix[2..]].concat(),
-                    true,
-                );
-                self.warn(
-                    "data_wp_bind_processor",
-                    format!(
-                        "Binding event handler attributes is not supported. Please use \"{}\" instead.",
-                        String::from_utf8_lossy(&instead)
-                    ),
-                    "6.9.2",
                 );
                 continue;
             }
@@ -1021,6 +1266,10 @@ impl InteractivityApi {
                 }
                 let _ = match &result {
                     Value::Bool(b) => set_attribute(ctx, p, &suffix, AttributeValue::Bool(*b)),
+                    other if suffix.eq_ignore_ascii_case(b"srcset") => {
+                        let safe = sanitize_srcset_bytes(ctx, &other.to_string_bytes());
+                        set_attribute(ctx, p, &suffix, AttributeValue::Text(safe))
+                    }
                     other => set_attribute(
                         ctx,
                         p,
@@ -1170,6 +1419,191 @@ impl InteractivityApi {
         }
     }
 
+    /// `data_wp_html_processor( $p, $mode )` (WordPress 7.2).
+    fn data_wp_html_processor<C: HookContext + EscapeContext + UrlContext>(
+        &mut self,
+        ctx: &mut C,
+        dp: &mut DirectivesProcessor,
+        mode: &str,
+    ) {
+        if mode != "enter" {
+            return;
+        }
+        let directives = self.get_client_directives(&mut dp.p);
+        let Some(html_entries) = directives.get(b"html".as_slice()) else {
+            return;
+        };
+        if html_entries.is_empty() {
+            return;
+        }
+        for conflicting in ["text", "each", "router-region"] {
+            if directives
+                .get(conflicting.as_bytes())
+                .is_some_and(|v| !v.is_empty())
+            {
+                let shown = Self::escaped(ctx, format!("data-wp-{conflicting}").as_bytes(), false);
+                self.warn(
+                    "data_wp_html_processor",
+                    format!(
+                        "The \"data-wp-html\" directive cannot be combined with the \"{}\" directive on the same element. The \"data-wp-html\" directive is ignored.",
+                        String::from_utf8_lossy(&shown)
+                    ),
+                    "7.2.0",
+                );
+                return;
+            }
+        }
+        let Some(host_entry) = html_entries
+            .iter()
+            .find(|e| e.suffix.is_none() && e.unique_id.is_none())
+        else {
+            return;
+        };
+        if !dp.has_and_visits_its_closer_tag() {
+            let tag_lower = dp.p.get_tag().unwrap_or_default().to_ascii_lowercase();
+            let shown = Self::escaped(ctx, &tag_lower, false);
+            self.warn(
+                "data_wp_html_processor",
+                format!(
+                    "The \"data-wp-html\" directive is not supported on <{}> elements. The directive is ignored.",
+                    String::from_utf8_lossy(&shown)
+                ),
+                "7.2.0",
+            );
+            return;
+        }
+        let result = self.resolve_html_reference(&host_entry.value);
+        let html = wp_interactivity_dangerous_html_get_html(&result);
+        if html.is_none() && result != Value::Null {
+            self.warn(
+                "data_wp_html_processor",
+                "The \"data-wp-html\" directive requires a reference that resolves to the value returned by wp_interactivity_as_dangerous_html(). Other values, such as strings of HTML, are not rendered and the content of the element is removed.".into(),
+                "7.2.0",
+            );
+        }
+        let Some(html) = html else {
+            dp.skip_to_balanced_tag_closer(b"");
+            return;
+        };
+        if self.html_placeholder_marker.is_empty() {
+            self.html_placeholder_marker = generate_html_placeholder_marker();
+        }
+        let placeholder = format!(
+            "<!--{}:{}-->",
+            self.html_placeholder_marker,
+            self.html_placeholders.len()
+        )
+        .into_bytes();
+        if dp.skip_to_balanced_tag_closer(&placeholder) {
+            self.html_placeholders.push((placeholder, html));
+        }
+    }
+
+    /// `get_client_directives( $p )` (WordPress 7.2).
+    fn get_client_directives(
+        &self,
+        p: &mut TagProcessor,
+    ) -> std::collections::HashMap<Vec<u8>, Vec<ClientDirectiveEntry>> {
+        let mut directives: std::collections::HashMap<Vec<u8>, Vec<ClientDirectiveEntry>> =
+            std::collections::HashMap::new();
+        for attr_name in p
+            .get_attribute_names_with_prefix(b"data-wp-")
+            .unwrap_or_default()
+        {
+            let Some(parsed) = Self::parse_directive_name(&attr_name) else {
+                continue;
+            };
+            let mut name_parts: Vec<&[u8]> = vec![parsed.prefix.as_slice()];
+            if let Some(ref suffix) = parsed.suffix {
+                let mut start = 0;
+                while let Some(pos) = suffix[start..].windows(2).position(|w| w == b"--") {
+                    name_parts.push(&suffix[start..start + pos]);
+                    start += pos + 2;
+                }
+                name_parts.push(&suffix[start..]);
+            }
+            if let Some(ref uid) = parsed.unique_id {
+                name_parts.push(uid.as_slice());
+            }
+            let has_reserved = name_parts.iter().any(|part| {
+                let trimmed = {
+                    let s = part.iter().position(|b| *b != b'-').unwrap_or(part.len());
+                    let e = part.iter().rposition(|b| *b != b'-').map_or(s, |i| i + 1);
+                    &part[s..e]
+                };
+                is_reserved_word(&trimmed.to_ascii_lowercase())
+            });
+            if has_reserved {
+                continue;
+            }
+            let value = match p.get_attribute(&attr_name) {
+                Some(Attribute::True) => Value::Bool(true),
+                Some(Attribute::Value(v)) => {
+                    if let Some((ns, _)) = split_namespaced_value(&v)
+                        && is_reserved_word(ns)
+                    {
+                        continue;
+                    }
+                    Value::String(v)
+                }
+                None => continue,
+            };
+            directives
+                .entry(parsed.prefix)
+                .or_default()
+                .push(ClientDirectiveEntry {
+                    suffix: parsed.suffix,
+                    unique_id: parsed.unique_id,
+                    value,
+                });
+        }
+        directives
+    }
+
+    /// `resolve_html_reference( $reference )` (WordPress 7.2).
+    fn resolve_html_reference(&mut self, reference: &Value) -> Value {
+        let Value::String(ref_bytes) = reference else {
+            return Value::Null;
+        };
+        let (namespace, mut path): (Option<Vec<u8>>, &[u8]) =
+            if let Some((ns, rest)) = split_namespaced_value(ref_bytes) {
+                (Some(ns.to_vec()), rest)
+            } else {
+                let ns = self
+                    .island_namespace_stack
+                    .as_ref()
+                    .and_then(|st| st.last())
+                    .cloned()
+                    .flatten();
+                (ns, ref_bytes.as_slice())
+            };
+        let mut should_negate = false;
+        if let Some(rest) = path.strip_prefix(b"!") {
+            path = rest;
+            should_negate = !path.is_empty();
+        }
+        let value = if path.is_empty()
+            || path.starts_with(b"!")
+            || path.split(|b| *b == b'.').any(is_reserved_word)
+        {
+            Value::Null
+        } else {
+            let entry = Entry {
+                namespace: namespace.map_or(Value::Null, Value::String),
+                value: Value::String(path.to_vec()),
+                suffix: None,
+                unique_id: None,
+                attribute_name: b"data-wp-html".to_vec(),
+            };
+            self.evaluate(&entry)
+        };
+        if should_negate {
+            Value::Bool(!value.to_bool())
+        } else {
+            value
+        }
+    }
+
     /// `data_wp_router_region_processor( $p, $mode )`: marks the region and records the router URL.
     fn data_wp_router_region_processor(&mut self, mode: &str) {
         if mode == "enter" && !self.has_processed_router_region {
@@ -1239,8 +1673,17 @@ impl InteractivityApi {
             tag_stack.pop();
             return;
         };
+        const MAX_EACH_DEPTH: usize = 16;
+        const MAX_EACH_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+        if self.ctx_stack().len() >= MAX_EACH_DEPTH {
+            tag_stack.pop();
+            return;
+        }
         let mut processed_content = Vec::new();
         for (_, item) in list.iter() {
+            if processed_content.len() >= MAX_EACH_OUTPUT_BYTES {
+                break;
+            }
             let top = end(self.context_stack.as_deref().unwrap_or(&[]));
             let base = if top == Value::Bool(false) {
                 PhpArray::new()
@@ -1343,7 +1786,16 @@ impl InteractivityApi {
 pub fn wp_interactivity_data_wp_context(context: &PhpArray, store_namespace: &[u8]) -> Vec<u8> {
     let mut out = b"data-wp-context='".to_vec();
     if !store_namespace.is_empty() && store_namespace != b"0" {
-        out.extend_from_slice(store_namespace);
+        for &b in store_namespace {
+            match b {
+                b'&' => out.extend_from_slice(b"&amp;"),
+                b'\'' => out.extend_from_slice(b"&#039;"),
+                b'"' => out.extend_from_slice(b"&quot;"),
+                b'<' => out.extend_from_slice(b"&lt;"),
+                b'>' => out.extend_from_slice(b"&gt;"),
+                _ => out.push(b),
+            }
+        }
         out.extend_from_slice(b"::");
     }
     if context.is_empty() {

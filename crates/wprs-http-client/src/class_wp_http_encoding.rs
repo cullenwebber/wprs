@@ -8,6 +8,9 @@ use std::io::{Read, Write};
 use wprs_hooks::{HookContext, apply_filters};
 use wprs_php::{Key, PhpArray, Value};
 
+/// Maximum number of decompressed bytes returned by [`WpHttpEncoding::decompress`].
+pub const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
 /// WordPress `WP_Http_Encoding` class.
 pub struct WpHttpEncoding;
 
@@ -21,19 +24,24 @@ impl WpHttpEncoding {
 
     /// `WP_Http_Encoding::decompress( $compressed, $length = null )`.
     pub fn decompress(compressed: &[u8]) -> Vec<u8> {
+        Self::decompress_limited(compressed, MAX_RESPONSE_BYTES)
+    }
+
+    /// Like [`Self::decompress`] with an explicit maximum decompressed byte cap.
+    pub fn decompress_limited(compressed: &[u8], max_bytes: usize) -> Vec<u8> {
         if compressed.is_empty() {
             return Vec::new();
         }
-        if let Some(out) = inflate_raw(compressed) {
+        if let Some(out) = inflate_raw_limited(compressed, max_bytes) {
             return out;
         }
-        if let Some(out) = Self::compatible_gzinflate(compressed) {
+        if let Some(out) = Self::compatible_gzinflate_limited(compressed, max_bytes) {
             return out;
         }
-        if let Some(out) = inflate_zlib(compressed) {
+        if let Some(out) = inflate_zlib_limited(compressed, max_bytes) {
             return out;
         }
-        if let Some(out) = inflate_gzip(compressed) {
+        if let Some(out) = inflate_gzip_limited(compressed, max_bytes) {
             return out;
         }
         compressed.to_vec()
@@ -41,6 +49,10 @@ impl WpHttpEncoding {
 
     /// `WP_Http_Encoding::compatible_gzinflate( $gz_data )`.
     pub fn compatible_gzinflate(gz_data: &[u8]) -> Option<Vec<u8>> {
+        Self::compatible_gzinflate_limited(gz_data, MAX_RESPONSE_BYTES)
+    }
+
+    fn compatible_gzinflate_limited(gz_data: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
         if gz_data.len() >= 18 && gz_data.starts_with(&[0x1f, 0x8b, 0x08]) {
             let mut i = 10usize;
             let flg = gz_data[3];
@@ -62,13 +74,13 @@ impl WpHttpEncoding {
                 }
             }
             if i <= gz_data.len().saturating_sub(8)
-                && let Some(out) = inflate_raw(&gz_data[i..gz_data.len() - 8])
+                && let Some(out) = inflate_raw_limited(&gz_data[i..gz_data.len() - 8], max_bytes)
             {
                 return Some(out);
             }
         }
         if gz_data.len() > 2
-            && let Some(out) = inflate_raw(&gz_data[2..])
+            && let Some(out) = inflate_raw_limited(&gz_data[2..], max_bytes)
         {
             return Some(out);
         }
@@ -141,23 +153,68 @@ impl WpHttpEncoding {
     }
 }
 
-fn inflate_raw(data: &[u8]) -> Option<Vec<u8>> {
-    let mut dec = DeflateDecoder::new(data);
+fn read_limited<R: Read>(decoder: R, max_bytes: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    dec.read_to_end(&mut out).ok()?;
-    Some(out)
+    let mut limited = decoder.take(max_bytes.saturating_add(1) as u64);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match limited.read(&mut chunk) {
+            Ok(0) => return Some(out),
+            Ok(n) => {
+                if out.len().saturating_add(n) > max_bytes {
+                    return None;
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
-fn inflate_zlib(data: &[u8]) -> Option<Vec<u8>> {
-    let mut dec = ZlibDecoder::new(data);
-    let mut out = Vec::new();
-    dec.read_to_end(&mut out).ok()?;
-    Some(out)
+fn inflate_raw_limited(data: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
+    read_limited(DeflateDecoder::new(data), max_bytes)
 }
 
-fn inflate_gzip(data: &[u8]) -> Option<Vec<u8>> {
-    let mut dec = GzDecoder::new(data);
-    let mut out = Vec::new();
-    dec.read_to_end(&mut out).ok()?;
-    Some(out)
+fn inflate_zlib_limited(data: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
+    read_limited(ZlibDecoder::new(data), max_bytes)
+}
+
+fn inflate_gzip_limited(data: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
+    read_limited(GzDecoder::new(data), max_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::{GzEncoder, ZlibEncoder};
+
+    #[test]
+    fn decompress_limited_enforces_byte_cap_on_all_codecs() {
+        let payload = vec![b'A'; 64 * 1024];
+
+        let raw_deflate = WpHttpEncoding::compress(&payload, 9).unwrap();
+        assert_eq!(WpHttpEncoding::decompress(&raw_deflate), payload);
+        assert_eq!(
+            WpHttpEncoding::decompress_limited(&raw_deflate, 1024),
+            raw_deflate
+        );
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+        gz.write_all(&payload).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        assert_eq!(WpHttpEncoding::decompress(&gz_bytes), payload);
+        assert_eq!(
+            WpHttpEncoding::decompress_limited(&gz_bytes, 1024),
+            gz_bytes
+        );
+
+        let mut zl = ZlibEncoder::new(Vec::new(), Compression::best());
+        zl.write_all(&payload).unwrap();
+        let zl_bytes = zl.finish().unwrap();
+        assert_eq!(WpHttpEncoding::decompress(&zl_bytes), payload);
+        assert_eq!(
+            WpHttpEncoding::decompress_limited(&zl_bytes, 1024),
+            zl_bytes
+        );
+    }
 }

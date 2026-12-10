@@ -14,8 +14,7 @@ use wprs_php::{Key, PhpArray, Value};
 use crate::{ThemeContext, ThemeError};
 
 fn wp_strip_all_tags(bytes: &[u8], remove_breaks: bool) -> Vec<u8> {
-    strip_all_tags::<()>(&Value::String(bytes.to_vec()), remove_breaks)
-        .unwrap_or_else(|_| bytes.to_vec())
+    strip_all_tags::<()>(&Value::String(bytes.to_vec()), remove_breaks).unwrap_or_default()
 }
 
 fn esc_url_display<C: ThemeContext>(ctx: &mut C, raw: &str) -> String {
@@ -367,10 +366,13 @@ pub fn rss_widget_render<C: ThemeContext>(
                 }
                 out.push_str("<ul>");
                 for item in feed.items.iter().take(limit as usize) {
-                    let mut ilink = item.link.clone();
-                    while !ilink.is_empty() && !ilink.to_ascii_lowercase().starts_with("http") {
-                        ilink.remove(0);
-                    }
+                    let ilink = item
+                        .link
+                        .as_bytes()
+                        .windows(4)
+                        .position(|w| w.eq_ignore_ascii_case(b"http"))
+                        .map(|idx| &item.link[idx..])
+                        .unwrap_or("");
                     let stripped_ilink =
                         String::from_utf8_lossy(&wp_strip_all_tags(ilink.as_bytes(), false))
                             .into_owned();

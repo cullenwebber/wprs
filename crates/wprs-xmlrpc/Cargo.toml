@@ -22,8 +22,12 @@ wprs-feeds = { path = "../wprs-feeds" }
 wprs-rest = { path = "../wprs-rest" }
 wprs-media = { path = "../wprs-media" }
 wprs-http-client = { path = "../wprs-http-client" }
+wprs-sdk = { path = "../wprs-sdk" }
 wprs-theme = { path = "../wprs-theme" }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 serde_json.workspace = true
 url = "2"
+
+[dev-dependencies]
+wprs-cache = { path = "../wprs-cache" }

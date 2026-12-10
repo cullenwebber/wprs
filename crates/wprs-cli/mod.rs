@@ -335,12 +335,17 @@ fn take_globals(assoc: &mut Assoc) -> Result<Globals, Halt> {
 fn dispatch(argv: Vec<String>) -> Result<(), Halt> {
     let (positional, mut assoc) = parse_args(argv);
     let globals = take_globals(&mut assoc)?;
+    {
+        let root = globals.path.clone().unwrap_or_else(|| PathBuf::from("."));
+        let resolved = root.canonicalize().unwrap_or(root);
+        let _ = wprs_runtime::login::INSTALL_ROOT.set(resolved);
+    }
     let Some(top) = positional.first() else {
         return help::run_help(&[]);
     };
     let all = || TABLES.iter().flat_map(|table| table.iter());
     if !all().any(|c| c.path.split(' ').next() == Some(top.as_str())) {
-        return Err(unsupported(format_args!("'wp {top}' yet")));
+        return run_plugin_command(&globals, top, &positional[1..], &assoc);
     }
     // Descend through composite commands: `parent` is the path so far.
     let mut parent = top.clone();
@@ -452,6 +457,85 @@ fn dispatch(argv: Vec<String>) -> Result<(), Halt> {
         wprs_rest::RestContext::set_current_user(&mut cli.ctx, uid as u64);
     }
     run(&mut cli, &args, &assoc)
+}
+
+/// `wprs wp <name> ...` for a command registered by an active compiled-in
+/// plugin (`WP_CLI::add_command` from the plugin's load hook).
+fn run_plugin_command(
+    globals: &Globals,
+    top: &str,
+    rest: &[String],
+    assoc: &Assoc,
+) -> Result<(), Halt> {
+    let (mut ctx, db_config) = boot(globals, top)?;
+    if let Some(user_arg) = &globals.user {
+        let mut cli = Cli {
+            ctx,
+            db_config,
+            quiet: globals.quiet,
+            server_name_set: false,
+            root: {
+                let root = globals.path.clone().unwrap_or_else(|| PathBuf::from("."));
+                root.canonicalize().unwrap_or(root)
+            },
+        };
+        let uid = user::fetch_check(&mut cli, user_arg)?;
+        wprs_rest::RestContext::set_current_user(&mut cli.ctx, uid as u64);
+        ctx = cli.ctx;
+    }
+    wprs_runtime::load_active_plugins(&mut ctx)
+        .map_err(|e| error(&format!("wprs: could not load plugins: {e}")))?;
+    if let Some(cmd) = ctx.plugin_extensions.find_cli_command(top) {
+        let mut flags = std::collections::HashMap::new();
+        for (k, v) in &assoc.0 {
+            let val = match v {
+                Arg::Str(s) => s.clone(),
+                Arg::Bool(true) => "true".to_string(),
+                Arg::Bool(false) => "false".to_string(),
+            };
+            flags.insert(k.clone(), val);
+        }
+        return match (cmd.handler)(&mut ctx, rest, &flags) {
+            Ok(out) => {
+                if !out.is_empty() && !globals.quiet {
+                    let mut stdout = std::io::stdout().lock();
+                    let _ = stdout.write_all(out.as_bytes());
+                    if !out.ends_with('\n') {
+                        let _ = stdout.write_all(b"\n");
+                    }
+                }
+                Ok(())
+            }
+            Err(msg) => Err(error(&msg)),
+        };
+    }
+    let Some(command) = ctx.plugin_extensions.find_structured_cli_command(top) else {
+        return Err(unsupported(format_args!("'wp {top}' yet")));
+    };
+    let mut argv: Vec<String> = rest.to_vec();
+    for (name, value) in assoc.iter() {
+        argv.push(match value {
+            Arg::Str(v) => format!("--{name}={v}"),
+            Arg::Bool(true) => format!("--{name}"),
+            Arg::Bool(false) => format!("--no-{name}"),
+        });
+    }
+    let outcome = (command.handler)(&mut ctx, &wprs_sdk::CliArgs::parse(&argv));
+    if !outcome.stdout.is_empty() && !globals.quiet {
+        let _ = std::io::stdout()
+            .lock()
+            .write_all(outcome.stdout.as_bytes());
+    }
+    if !outcome.stderr.is_empty() {
+        let _ = std::io::stderr()
+            .lock()
+            .write_all(outcome.stderr.as_bytes());
+    }
+    if outcome.exit_code == 0 {
+        Ok(())
+    } else {
+        Err(Halt(outcome.exit_code))
+    }
 }
 
 pub(crate) fn read_db_config(globals: &Globals) -> Result<wprs_db::DatabaseConfig, Halt> {

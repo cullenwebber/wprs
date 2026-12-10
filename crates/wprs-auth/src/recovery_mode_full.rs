@@ -147,11 +147,21 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 fn random_alnum(len: usize) -> String {
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut buf = vec![0u8; len];
-    let _ = getrandom::fill(&mut buf);
-    buf.into_iter()
-        .map(|b| ALPHABET[(b as usize) % ALPHABET.len()] as char)
-        .collect()
+    const LIMIT: u8 = 248;
+    let mut out = String::with_capacity(len);
+    let mut buf = [0u8; 32];
+    while out.len() < len {
+        getrandom::fill(&mut buf).expect("OS CSPRNG unavailable");
+        for &b in &buf {
+            if b < LIMIT {
+                out.push(ALPHABET[(b as usize) % ALPHABET.len()] as char);
+                if out.len() == len {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -618,7 +628,7 @@ impl WpRecoveryModeEmailService {
     pub fn new(link_service: WpRecoveryModeLinkService) -> Self {
         Self {
             link_service,
-            wp_version: "7.1.4".into(),
+            wp_version: "7.2".into(),
             active_theme_name: "Twenty Twenty-One".into(),
             active_theme_version: "2.0".into(),
             php_version: "8.4.0".into(),

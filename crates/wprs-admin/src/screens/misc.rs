@@ -395,7 +395,7 @@ pub(crate) fn upgrade(ctx: &mut Ctx, query: &str) -> Result<Response> {
         return unsupported("upgrade.php database upgrades");
     }
     let db_version = page::option(ctx, "db_version")?.to_int();
-    if db_version != 61833 {
+    if db_version != 64486 {
         return unsupported("upgrade.php with an older database");
     }
     for hook in [

@@ -152,24 +152,49 @@ pub fn wp_safe_redirect<C: HookContext>(
 
 fn validate_redirect_host(location: &str, fallback: &str, site_host: &str) -> String {
     let trimmed = location.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || trimmed.contains('\\')
+    {
         return fallback.to_string();
     }
-    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+    if trimmed.starts_with('/') {
+        // Reject scheme-relative `//host` or `/\host`.
+        if trimmed.starts_with("//") || trimmed.starts_with("/\\") {
+            return fallback.to_string();
+        }
         return trimmed.to_string();
     }
-    if let Some(rest) = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-    {
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest_offset) = if lower.starts_with("http://") {
+        Some(7)
+    } else if lower.starts_with("https://") {
+        Some(8)
+    } else {
+        None
+    } {
+        let rest = &trimmed[rest_offset..];
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let host = authority.split(':').next().unwrap_or("");
-        if host.eq_ignore_ascii_case(site_host) {
+        // Reject userinfo (`@`) to prevent `https://site_host:80@evil.com` host confusion.
+        if authority.is_empty() || authority.contains('@') {
+            return fallback.to_string();
+        }
+        let host = if authority.starts_with('[') {
+            let Some(close) = authority.find(']') else {
+                return fallback.to_string();
+            };
+            &authority[1..close]
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        if !host.is_empty() && host.eq_ignore_ascii_case(site_host) {
             return trimmed.to_string();
         }
         return fallback.to_string();
     }
-    if trimmed.contains("://") {
+    // Reject any other scheme (e.g. `javascript:`, `data:`, `https:evil.com`, `ftp://`).
+    let first_seg = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    if first_seg.contains(':') {
         return fallback.to_string();
     }
     trimmed.to_string()
@@ -342,4 +367,35 @@ pub fn wp_set_password<C: HookContext>(
         ],
     );
     Ok(hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_redirect_host_blocks_open_redirect_bypasses() {
+        let fb = "https://example.com/wp-admin/";
+        assert_eq!(
+            validate_redirect_host("https://example.com:80@evil.com/phish", fb, "example.com"),
+            fb
+        );
+        assert_eq!(validate_redirect_host("/\\evil.com", fb, "example.com"), fb);
+        assert_eq!(
+            validate_redirect_host("//evil.com/path", fb, "example.com"),
+            fb
+        );
+        assert_eq!(
+            validate_redirect_host("javascript:alert(1)", fb, "example.com"),
+            fb
+        );
+        assert_eq!(
+            validate_redirect_host("https://example.com/ok?a=1", fb, "example.com"),
+            "https://example.com/ok?a=1"
+        );
+        assert_eq!(
+            validate_redirect_host("/wp-admin/edit.php", fb, "example.com"),
+            "/wp-admin/edit.php"
+        );
+    }
 }

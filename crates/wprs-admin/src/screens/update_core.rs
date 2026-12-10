@@ -58,13 +58,118 @@ fn require_no_offers(ctx: &mut Ctx) -> Result<()> {
             return unsupported("stored theme or plugin update offers");
         }
     }
-    // wp_get_translation_updates().
+    Ok(())
+}
+
+fn collect_translation_updates(ctx: &mut Ctx) -> Result<Vec<(String, Value)>> {
+    let mut updates = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     for name in ["update_core", "update_plugins", "update_themes"] {
-        if property(&transient(ctx, name)?, "translations").is_some_and(|r| r.to_bool()) {
-            return unsupported("stored translation updates");
+        if let Some(Value::Array(list)) = property(&transient(ctx, name)?, "translations") {
+            for (_, item) in list.iter() {
+                if !matches!(item, Value::Array(_) | Value::Object { .. }) {
+                    continue;
+                }
+                let id = wprs_admin::update::wp_get_translation_update_id(item);
+                if seen.insert(id.clone()) {
+                    updates.push((id, item.clone()));
+                }
+            }
         }
     }
-    Ok(())
+    Ok(updates)
+}
+
+fn translation_field(item: &Value, name: &str) -> String {
+    match item {
+        Value::Object { properties, .. } => properties
+            .get(&Key::from_bytes(name.as_bytes().to_vec()))
+            .map(|v| String::from_utf8_lossy(&v.to_string_bytes()).into_owned())
+            .unwrap_or_default(),
+        Value::Array(arr) => property(item, name)
+            .or_else(|| arr.get(&Key::from_bytes(name.as_bytes().to_vec())).cloned())
+            .map(|v| String::from_utf8_lossy(&v.to_string_bytes()).into_owned())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn build_translation_rows(ctx: &mut Ctx) -> Result<Vec<wprs_admin::update::TranslationUpdateRow>> {
+    let available = collect_translation_updates(ctx)?;
+    if available.is_empty() {
+        return Ok(Vec::new());
+    }
+    let available_vals: Vec<Value> = available.iter().map(|(_, v)| v.clone()).collect();
+    let stored_deferred = wprs_options::site::get(
+        ctx,
+        "deferred_translation_updates",
+        Value::Array(wprs_php::PhpArray::new()),
+    )
+    .map_err(|e| e.to_string())?;
+    let deferred_map = wprs_admin::update::parse_deferred_translation_updates(
+        &stored_deferred,
+        Some(&available_vals),
+    );
+    let available_translations = transient(ctx, "available_translations")?;
+
+    let mut rows = Vec::with_capacity(available.len());
+    for (id, item) in available {
+        let update_type = translation_field(&item, "type");
+        let slug = translation_field(&item, "slug");
+        let language_code = translation_field(&item, "language");
+        let version = translation_field(&item, "version");
+        let deferred = deferred_map.contains_key(&id);
+        let name = match update_type.as_str() {
+            "core" => "WordPress".to_owned(),
+            _ => slug.clone(),
+        };
+        let language = wprs_admin::update::format_translation_update_language(
+            &available_translations,
+            &language_code,
+        );
+        rows.push(wprs_admin::update::TranslationUpdateRow {
+            checked: !deferred,
+            deferred,
+            id,
+            language,
+            language_code,
+            name,
+            slug,
+            update_type,
+            version,
+        });
+    }
+    Ok(rows)
+}
+
+fn extract_post_string_list(request: &Request, field: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(val) = request
+        .post
+        .get(&Key::from_bytes(field.as_bytes().to_vec()))
+    {
+        match val {
+            Value::Array(list) => {
+                for (_, v) in list.iter() {
+                    if let Value::String(s) = v {
+                        let clean = lossy(&super::options::unslash(s)).trim().to_owned();
+                        if !clean.is_empty() && seen.insert(clean.clone()) {
+                            out.push(clean);
+                        }
+                    }
+                }
+            }
+            Value::String(s) => {
+                let clean = lossy(&super::options::unslash(s)).trim().to_owned();
+                if !clean.is_empty() && seen.insert(clean.clone()) {
+                    out.push(clean);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The site timezone as wp_timezone() builds it, and gmt_offset in
@@ -277,7 +382,7 @@ pub(crate) const SCREENS: &[Screen] = &[Screen::get_post("update-core.php", |ctx
 })];
 
 pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
-    let request = Request::parse_with_lists(ctx, query, &["checked"])?;
+    let request = Request::parse_with_lists(ctx, query, &["checked", "translations"])?;
     let mut admin = match super::screens::bootstrap(ctx, "update-core.php", "")? {
         Ok(admin) => admin,
         Err(denied) => return Ok(denied),
@@ -326,7 +431,13 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
     admin.title = "WPRS Updates".into();
     admin.parent_file = "index.php".into();
     admin.screen.add_help(("overview".into(), "Overview".into(), "<p>On this screen, you can update to the latest version of WPRS, as well as update your themes, plugins, and translations.</p><p>If an update is available, you&#8127;ll see a notification appear in the Toolbar and navigation menu. Keeping your site updated is important for security. It also makes the internet a safer place for you and your readers.</p>".into()));
-    admin.screen.add_help(("how-to-update".into(), "How to Update".into(), "<p><strong>WPRS</strong> &mdash; Updating your WPRS installation is a simple one-click procedure: just <strong>click on the &#8220;Update now&#8221; button</strong> when you are notified that a new version is available. In most cases, WPRS will automatically apply maintenance and security updates in the background for you.</p><p><strong>Themes and Plugins</strong> &mdash; To update individual themes or plugins from this screen, use the checkboxes to make your selection, then <strong>click on the appropriate &#8220;Update&#8221; button</strong>. To update all of your themes or plugins at once, you can check the box at the top of the section to select all before clicking the update button.</p>".into()));
+    let mut howto = "<p><strong>WPRS</strong> &mdash; Updating your WPRS installation is a simple one-click procedure: just <strong>click on the &#8220;Update now&#8221; button</strong> when you are notified that a new version is available. In most cases, WPRS will automatically apply maintenance and security updates in the background for you.</p><p><strong>Themes and Plugins</strong> &mdash; To update individual themes or plugins from this screen, use the checkboxes to make your selection, then <strong>click on the appropriate &#8220;Update&#8221; button</strong>. To update all of your themes or plugins at once, you can check the box at the top of the section to select all before clicking the update button.</p>".to_string();
+    if update_languages {
+        howto.push_str("<p><strong>Translations</strong> &mdash; Translation updates are selected for installation by default. Leave any translation updates unchecked if you want to install them later, then <strong>click the &#8220;Update Translations&#8221;</strong> button. Translation updates you leave unchecked will remain available until you select them.</p>");
+    }
+    admin
+        .screen
+        .add_help(("how-to-update".into(), "How to Update".into(), howto));
     // wp_is_auto_update_enabled_for_type(): the updater is disabled.
     for hook in [
         "themes_auto_update_enabled",
@@ -343,6 +454,12 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
     admin.screen.set_help_sidebar(sidebar);
     match action.as_str() {
         "upgrade-core" => {}
+        "wprs-update-status" if super::wprs_update::active() => {
+            if !update_core {
+                return super::screens::die(ctx, &admin, DENIED, None, 500);
+            }
+            return super::wprs_update::status_response(ctx, &admin);
+        }
         "do-core-upgrade" | "do-core-reinstall" => {
             if !update_core {
                 return super::screens::die(ctx, &admin, DENIED, None, 500);
@@ -355,6 +472,19 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
                 "_wpnonce",
             )? {
                 return Ok(page);
+            }
+            // wprs's own release (ADR 0020); on multisite only from the
+            // network admin, as WordPress sends core updates there.
+            if action == "do-core-upgrade" && super::wprs_update::active() {
+                if ctx.is_multisite {
+                    return super::screens::die(ctx, &admin, DENIED, None, 500);
+                }
+                if let Some(content) =
+                    super::wprs_update::do_upgrade(ctx, &request, "update-core.php")?
+                {
+                    admin.title = "Update WPRS".into();
+                    return page_response(ctx, &mut admin, &content);
+                }
             }
             // (Un)dismissing and do_core_upgrade() all start with
             // find_core_update(), which finds no stored offer.
@@ -385,7 +515,95 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
             if !update_languages {
                 return super::screens::die(ctx, &admin, DENIED, None, 500);
             }
-            return unsupported("translation updates");
+            if let Some(page) = super::terms::check_admin_referer(
+                ctx,
+                &admin,
+                &request,
+                "upgrade-translations",
+                "_wpnonce",
+            )? {
+                return Ok(page);
+            }
+            let (form_ids, selected_ids) = if request
+                .post
+                .get(&Key::from_bytes(b"translations".to_vec()))
+                .is_some()
+            {
+                (
+                    extract_post_string_list(&request, "translations"),
+                    extract_post_string_list(&request, "checked"),
+                )
+            } else if let Some(raw_get) = get_value(&request, "translations")? {
+                let ids: Vec<String> = lossy(&raw_get)
+                    .split(',')
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                (ids.clone(), ids)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+
+            let available = collect_translation_updates(ctx)?;
+            let stored_deferred = wprs_options::site::get(
+                ctx,
+                "deferred_translation_updates",
+                Value::Array(wprs_php::PhpArray::new()),
+            )
+            .map_err(|e| e.to_string())?;
+            let current_deferred =
+                wprs_admin::update::parse_deferred_translation_updates(&stored_deferred, None);
+
+            let Some((selected, next_deferred)) =
+                wprs_admin::update::compute_translation_update_selection(
+                    &available,
+                    &current_deferred,
+                    &form_ids,
+                    &selected_ids,
+                )
+            else {
+                let location = crate::login::admin_url(ctx, "update-core.php", "admin")?;
+                return redirect(ctx, &admin, location);
+            };
+
+            let encoded_deferred =
+                wprs_admin::update::encode_deferred_translation_updates(&next_deferred);
+            if encoded_deferred.is_empty() {
+                let _ = wprs_options::site::delete(ctx, "deferred_translation_updates")
+                    .map_err(|e| e.to_string())?;
+            } else {
+                wprs_options::site::update(
+                    ctx,
+                    "deferred_translation_updates",
+                    Value::Array(encoded_deferred),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            if selected.is_empty() {
+                let mut location = crate::login::admin_url(ctx, "update-core.php", "admin")?;
+                location.extend(b"?translation_updates=deferred");
+                return redirect(ctx, &admin, location);
+            }
+
+            admin.title = "Update Translations".into();
+            let back = crate::login::admin_url(ctx, "update-core.php", "admin")?;
+            let back = esc_url(ctx, &back)?;
+            let mut html = String::from("<div class=\"wrap\"><h1>Update Translations</h1><ul>");
+            for (_, item) in &selected {
+                let slug = super::page::esc_html(ctx, translation_field(item, "slug").as_bytes())?;
+                let lang =
+                    super::page::esc_html(ctx, translation_field(item, "language").as_bytes())?;
+                let ver =
+                    super::page::esc_html(ctx, translation_field(item, "version").as_bytes())?;
+                html.push_str(&format!(
+                    "<li>Selected translation update: <strong>{slug}</strong> ({lang}, {ver})</li>"
+                ));
+            }
+            html.push_str(&format!(
+                "</ul><p><a href=\"{back}\">Go to WPRS Updates page</a></p></div>"
+            ));
+            return page_response(ctx, &mut admin, &html);
         }
         "core-major-auto-updates-settings" => {
             if !update_core {
@@ -432,6 +650,10 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
     }
     let force = get_value(&request, "force-check")?.is_some_and(|v| Value::String(v).to_bool());
     super::screens::wp_version_check(ctx, force)?;
+    let wprs = super::wprs_update::active();
+    if wprs {
+        super::wprs_update::maybe_check(ctx, force);
+    }
     require_no_offers(ctx)?;
     for hook in [
         "wp_admin_notice",
@@ -444,6 +666,12 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
     let mut out = String::from(
         "\t<div class=\"wrap\">\n\t<h1>WPRS Updates</h1>\n\t<p>Updates may take several minutes to complete. If there is no feedback after 5 minutes, or if there are errors please refer to the Help section above.</p>\n\n\t",
     );
+    if get_value(&request, "translation_updates")?.as_deref() == Some(b"deferred") {
+        out.push_str(&notice(
+            "notice-info is-dismissible",
+            "The unchecked translation updates will remain available until you select them.",
+        ));
+    }
     // An upgrade error notice needs pending updates, of which there are none.
     let _ = upgrade_error;
     let now = wprs_auth::cookie::AuthContext::now(ctx);
@@ -452,7 +680,18 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
         Some(Value::Int(t)) => t + offset,
         _ => return unsupported("update_core transients without a check time"),
     };
-    out.push_str("<h2 class=\"wp-current-version\">Current version: 7.1.4</h2>");
+    let last = match super::wprs_update::last_checked(ctx) {
+        Some(t) if wprs => t + offset,
+        _ => last,
+    };
+    if wprs {
+        out.push_str(&format!(
+            "<h2 class=\"wp-current-version\">Current version: {}</h2>",
+            super::wprs_update::current_version()
+        ));
+    } else {
+        out.push_str("<h2 class=\"wp-current-version\">Current version: 7.2</h2>");
+    }
     let date = date_i18n(ctx, &zone, "F j, Y", last)?;
     let time = date_i18n(ctx, &zone, "g:i a T", last)?;
     let check = crate::login::admin_url(ctx, "update-core.php?force-check=1", "admin")?;
@@ -480,13 +719,22 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
         ] {
             require_unhooked(ctx, hook)?;
         }
-        // WP_Automatic_Updater::is_vcs_checkout( ABSPATH ): wprs has no core
-        // files under version control (docs/DEVIATIONS.md, "Updates screen").
-        out.push_str("\n\t<p class=\"auto-update-status\">\n\t\tThis site will not receive automatic updates for new versions of WPRS.\t</p>\n\n\t");
-        // core_upgrade_preamble() with no offers.
-        let about = crate::login::admin_url(ctx, "about.php", "admin")?;
-        let about = esc_url(ctx, &about)?;
-        out.push_str(&format!("<h2 class=\"response\">You have the latest version of WPRS.</h2><ul class=\"core-updates\"></ul><p><a href=\"{about}\">Learn more about WPRS 1.0.0</a>.</p>"));
+        if wprs {
+            // wprs's own signed feed (ADR 0020).
+            out.push_str(&super::wprs_update::auto_update_status(
+                ctx,
+                "update-core.php",
+            )?);
+            out.push_str(&super::wprs_update::preamble(ctx, "update-core.php")?);
+        } else {
+            // WP_Automatic_Updater::is_vcs_checkout( ABSPATH ): wprs has no core
+            // files under version control (docs/DEVIATIONS.md, "Updates screen").
+            out.push_str("\n\t<p class=\"auto-update-status\">\n\t\tThis site will not receive automatic updates for new versions of WPRS.\t</p>\n\n\t");
+            // core_upgrade_preamble() with no offers.
+            let about = crate::login::admin_url(ctx, "about.php", "admin")?;
+            let about = esc_url(ctx, &about)?;
+            out.push_str(&format!("<h2 class=\"response\">You have the latest version of WPRS.</h2><ul class=\"core-updates\"></ul><p><a href=\"{about}\">Learn more about WPRS 1.0.0</a>.</p>"));
+        }
     }
     if update_plugins {
         out.push_str("<h2>Plugins</h2><p>Your plugins are all up to date.</p>");
@@ -494,7 +742,21 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
     if update_themes {
         out.push_str("<h2>Themes</h2><p>Your themes are all up to date.</p>");
     }
-    let _ = update_languages;
+    if update_languages {
+        let rows = build_translation_rows(ctx)?;
+        if !rows.is_empty() {
+            let token = super::page::nonce(ctx, "upgrade-translations")?;
+            let nonce_field = format!(
+                "<input type=\"hidden\" id=\"_wpnonce\" name=\"_wpnonce\" value=\"{token}\" />"
+            );
+            let locale_str = lossy(&locale);
+            out.push_str(&wprs_admin::update::render_translation_updates_section(
+                &rows,
+                &nonce_field,
+                &locale_str,
+            ));
+        }
+    }
     out.push_str("</div>");
     page_response(ctx, &mut admin, &out)
 }

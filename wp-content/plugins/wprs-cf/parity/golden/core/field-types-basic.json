@@ -1,0 +1,545 @@
+{
+    "id": "core/field-types-basic",
+    "results": [
+        {
+            "step": 0,
+            "call": "type:text->validate_field",
+            "ret": "a:6:{s:4:\"name\";s:1:\"t\";s:9:\"maxlength\";i:5;s:13:\"default_value\";s:0:\"\";s:11:\"placeholder\";s:0:\"\";s:7:\"prepend\";s:0:\"\";s:6:\"append\";s:0:\"\";}",
+            "json": {
+                "name": "t",
+                "maxlength": 5,
+                "default_value": "",
+                "placeholder": "",
+                "prepend": "",
+                "append": ""
+            },
+            "out": ""
+        },
+        {
+            "step": 1,
+            "call": "type:text->validate_value",
+            "ret": "s:34:\"Value must not exceed 5 characters\";",
+            "json": "Value must not exceed 5 characters",
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "type:text->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "type:text->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "type:textarea->format_value",
+            "ret": "s:25:\"<p>a<br />\nb<br />\nc</p>\n\";",
+            "json": "<p>a<br />\nb<br />\nc</p>\n",
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "type:textarea->format_value",
+            "ret": "s:18:\"a<br />\nb<br />\r\nc\";",
+            "json": "a<br />\nb<br />\r\nc",
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "type:textarea->format_value",
+            "ret": "s:0:\"\";",
+            "json": "",
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "type:textarea->validate_value",
+            "ret": "s:34:\"Value must not exceed 2 characters\";",
+            "json": "Value must not exceed 2 characters",
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "type:number->validate_value",
+            "ret": "s:41:\"Value must be equal to or lower than 1000\";",
+            "json": "Value must be equal to or lower than 1000",
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "type:number->validate_value",
+            "ret": "s:22:\"Value must be a number\";",
+            "json": "Value must be a number",
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "type:number->validate_value",
+            "ret": "s:39:\"Value must be equal to or higher than 0\";",
+            "json": "Value must be equal to or higher than 0",
+            "out": ""
+        },
+        {
+            "step": 11,
+            "call": "type:number->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 12,
+            "call": "type:number->update_value",
+            "ret": "s:4:\"9999\";",
+            "json": "9999",
+            "out": ""
+        },
+        {
+            "step": 13,
+            "call": "type:number->update_value",
+            "ret": "s:1:\"0\";",
+            "json": "0",
+            "out": ""
+        },
+        {
+            "step": 14,
+            "call": "type:range->update_value",
+            "ret": "s:2:\"12\";",
+            "json": "12",
+            "out": ""
+        },
+        {
+            "step": 15,
+            "call": "type:range->validate_value",
+            "ret": "s:40:\"Value must be equal to or lower than 100\";",
+            "json": "Value must be equal to or lower than 100",
+            "out": ""
+        },
+        {
+            "step": 16,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 17,
+            "call": "type:email->validate_value",
+            "ret": "s:51:\"'not an &lt;email&gt;' is not a valid email address\";",
+            "json": "'not an &lt;email&gt;' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 18,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 19,
+            "call": "type:url->validate_value",
+            "ret": "s:25:\"Value must be a valid URL\";",
+            "json": "Value must be a valid URL",
+            "out": ""
+        },
+        {
+            "step": 20,
+            "call": "type:url->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 21,
+            "call": "type:url->validate_value",
+            "ret": "s:25:\"Value must be a valid URL\";",
+            "json": "Value must be a valid URL",
+            "out": ""
+        },
+        {
+            "step": 22,
+            "call": "type:url->format_value",
+            "ret": "s:22:\"http://e.com/a%20b?x=1\";",
+            "json": "http://e.com/a%20b?x=1",
+            "out": ""
+        },
+        {
+            "step": 23,
+            "call": "type:url->format_value",
+            "ret": "s:0:\"\";",
+            "json": "",
+            "out": ""
+        },
+        {
+            "step": 24,
+            "call": "type:url->format_value",
+            "ret": "s:16:\"http://e.com/a b\";",
+            "json": "http://e.com/a b",
+            "out": ""
+        },
+        {
+            "step": 25,
+            "call": "type:select->update_field",
+            "ret": "a:3:{s:7:\"choices\";a:3:{s:1:\"a\";s:1:\"A\";s:1:\"b\";s:1:\"B\";s:1:\"c\";s:1:\"c\";}s:13:\"default_value\";s:1:\"a\";s:8:\"multiple\";i:0;}",
+            "json": {
+                "choices": {
+                    "a": "A",
+                    "b": "B",
+                    "c": "c"
+                },
+                "default_value": "a",
+                "multiple": 0
+            },
+            "out": ""
+        },
+        {
+            "step": 26,
+            "call": "type:select->update_field",
+            "ret": "a:3:{s:7:\"choices\";a:1:{s:1:\"a\";s:1:\"A\";}s:13:\"default_value\";a:2:{i:0;s:1:\"a\";i:1;s:1:\"b\";}s:8:\"multiple\";i:1;}",
+            "json": {
+                "choices": {
+                    "a": "A"
+                },
+                "default_value": [
+                    "a",
+                    "b"
+                ],
+                "multiple": 1
+            },
+            "out": ""
+        },
+        {
+            "step": 27,
+            "call": "type:select->load_value",
+            "ret": "s:1:\"x\";",
+            "json": "x",
+            "out": ""
+        },
+        {
+            "step": 28,
+            "call": "type:select->load_value",
+            "ret": "a:1:{i:0;s:1:\"x\";}",
+            "json": [
+                "x"
+            ],
+            "out": ""
+        },
+        {
+            "step": 29,
+            "call": "type:select->load_value",
+            "ret": "a:0:{}",
+            "json": [],
+            "out": ""
+        },
+        {
+            "step": 30,
+            "call": "type:select->load_value",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 31,
+            "call": "type:select->update_value",
+            "ret": "a:4:{i:0;s:1:\"1\";i:1;s:1:\"1\";i:2;s:0:\"\";i:3;s:1:\"s\";}",
+            "json": [
+                "1",
+                "1",
+                "",
+                "s"
+            ],
+            "out": ""
+        },
+        {
+            "step": 32,
+            "call": "type:select->format_value",
+            "ret": "a:3:{i:0;s:1:\"A\";i:1;s:2:\"zz\";i:2;s:1:\"0\";}",
+            "json": [
+                "A",
+                "zz",
+                "0"
+            ],
+            "out": ""
+        },
+        {
+            "step": 33,
+            "call": "type:select->format_value",
+            "ret": "a:2:{s:5:\"value\";s:1:\"a\";s:5:\"label\";s:1:\"A\";}",
+            "json": {
+                "value": "a",
+                "label": "A"
+            },
+            "out": ""
+        },
+        {
+            "step": 34,
+            "call": "type:select->format_value",
+            "ret": "s:4:\"Zero\";",
+            "json": "Zero",
+            "out": ""
+        },
+        {
+            "step": 35,
+            "call": "type:checkbox->format_value",
+            "ret": "a:0:{}",
+            "json": [],
+            "out": ""
+        },
+        {
+            "step": 36,
+            "call": "type:checkbox->format_value",
+            "ret": "a:1:{i:0;s:1:\"A\";}",
+            "json": [
+                "A"
+            ],
+            "out": ""
+        },
+        {
+            "step": 37,
+            "call": "type:checkbox->validate_value",
+            "ret": "s:65:\"Checkbox custom values cannot be empty. Uncheck any empty values.\";",
+            "json": "Checkbox custom values cannot be empty. Uncheck any empty values.",
+            "out": ""
+        },
+        {
+            "step": 38,
+            "call": "type:checkbox->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 39,
+            "call": "type:checkbox->update_field",
+            "ret": "a:2:{s:7:\"choices\";a:2:{s:1:\"x\";s:1:\"x\";s:1:\"y\";s:3:\"Why\";}s:13:\"default_value\";a:1:{i:0;s:1:\"x\";}}",
+            "json": {
+                "choices": {
+                    "x": "x",
+                    "y": "Why"
+                },
+                "default_value": [
+                    "x"
+                ]
+            },
+            "out": ""
+        },
+        {
+            "step": 40,
+            "call": "type:radio->load_value",
+            "ret": "s:1:\"b\";",
+            "json": "b",
+            "out": ""
+        },
+        {
+            "step": 41,
+            "call": "type:radio->update_value",
+            "ret": "s:2:\"zz\";",
+            "json": "zz",
+            "out": ""
+        },
+        {
+            "step": 42,
+            "call": "type:radio->update_value",
+            "ret": "s:1:\"0\";",
+            "json": "0",
+            "out": ""
+        },
+        {
+            "step": 43,
+            "call": "type:radio->format_value",
+            "ret": "s:3:\"Bee\";",
+            "json": "Bee",
+            "out": ""
+        },
+        {
+            "step": 44,
+            "call": "type:button_group->load_value",
+            "ret": "s:1:\"q\";",
+            "json": "q",
+            "out": ""
+        },
+        {
+            "step": 45,
+            "call": "type:button_group->update_field",
+            "ret": "a:1:{s:7:\"choices\";a:2:{s:1:\"l\";s:4:\"Left\";s:1:\"r\";s:5:\"Right\";}}",
+            "json": {
+                "choices": {
+                    "l": "Left",
+                    "r": "Right"
+                }
+            },
+            "out": ""
+        },
+        {
+            "step": 46,
+            "call": "type:button_group->format_value",
+            "ret": "a:2:{s:5:\"value\";s:1:\"l\";s:5:\"label\";s:4:\"Left\";}",
+            "json": {
+                "value": "l",
+                "label": "Left"
+            },
+            "out": ""
+        },
+        {
+            "step": 47,
+            "call": "type:true_false->format_value",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 48,
+            "call": "type:true_false->format_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 49,
+            "call": "type:true_false->validate_value",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 50,
+            "call": "type:true_false->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 51,
+            "call": "type:true_false->validate_field",
+            "ret": "a:5:{s:7:\"message\";s:1:\"m\";s:13:\"default_value\";i:0;s:2:\"ui\";i:0;s:10:\"ui_on_text\";s:0:\"\";s:11:\"ui_off_text\";s:0:\"\";}",
+            "json": {
+                "message": "m",
+                "default_value": 0,
+                "ui": 0,
+                "ui_on_text": "",
+                "ui_off_text": ""
+            },
+            "out": ""
+        },
+        {
+            "step": 52,
+            "call": "acf_decode_choices",
+            "ret": "a:1:{i:12;s:2:\"12\";}",
+            "json": {
+                "12": "12"
+            },
+            "out": ""
+        },
+        {
+            "step": 53,
+            "call": "acf_decode_choices",
+            "ret": "a:0:{}",
+            "json": [],
+            "out": ""
+        },
+        {
+            "step": 54,
+            "call": "acf_parse_types",
+            "ret": "a:5:{s:1:\"a\";i:12;s:1:\"b\";s:3:\"012\";s:1:\"c\";s:3:\"1.5\";s:1:\"d\";i:4;s:1:\"e\";i:-3;}",
+            "json": {
+                "a": 12,
+                "b": "012",
+                "c": "1.5",
+                "d": 4,
+                "e": -3
+            },
+            "out": ""
+        },
+        {
+            "step": 55,
+            "call": "acf_idify",
+            "ret": "s:15:\"acf-field_1-sub\";",
+            "json": "acf-field_1-sub",
+            "out": ""
+        },
+        {
+            "step": 56,
+            "call": "acf_get_numeric",
+            "ret": "a:2:{i:0;i:1;i:1;i:2;}",
+            "json": [
+                1,
+                2
+            ],
+            "out": ""
+        },
+        {
+            "step": 57,
+            "call": "acf_numval",
+            "ret": "d:2.5;",
+            "json": 2.5,
+            "out": ""
+        },
+        {
+            "step": 58,
+            "call": "acf_get_array",
+            "ret": "a:2:{i:0;s:1:\"a\";i:1;s:1:\"b\";}",
+            "json": [
+                "a",
+                "b"
+            ],
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [],
+        "termmeta": [],
+        "usermeta": [],
+        "commentmeta": [],
+        "terms": [],
+        "options": []
+    }
+}

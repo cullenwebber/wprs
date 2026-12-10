@@ -1,5 +1,5 @@
 {
-    "reference_version": "7.1.4",
+    "reference_version": "7.2",
     "namespaces": [
         "oembed/1.0",
         "wp/v2",
@@ -10718,9 +10718,14 @@
                                 "required": false
                             },
                             "status": {
-                                "default": "approve",
-                                "description": "Limit result set to comments assigned a specific status. Requires authorization.",
-                                "type": "string",
+                                "default": [
+                                    "approve"
+                                ],
+                                "description": "Limit result set to comments assigned one or more statuses. Requires authorization.",
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
                                 "required": false
                             },
                             "type": {
@@ -13120,6 +13125,66 @@
                             "name": {
                                 "description": "Entity name.",
                                 "type": "string",
+                                "required": true
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "route": "/wp/v2/entity-actions",
+            "data": {
+                "namespace": "wp/v2",
+                "methods": [
+                    "GET"
+                ],
+                "endpoints": [
+                    {
+                        "methods": [
+                            "GET"
+                        ],
+                        "args": {
+                            "kind": {
+                                "description": "Entity kind.",
+                                "type": "string",
+                                "minLength": 1,
+                                "required": true
+                            },
+                            "name": {
+                                "description": "Entity name.",
+                                "type": "string",
+                                "minLength": 1,
+                                "required": true
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "route": "/wp/v2/entity-fields",
+            "data": {
+                "namespace": "wp/v2",
+                "methods": [
+                    "GET"
+                ],
+                "endpoints": [
+                    {
+                        "methods": [
+                            "GET"
+                        ],
+                        "args": {
+                            "kind": {
+                                "description": "Entity kind.",
+                                "type": "string",
+                                "minLength": 1,
+                                "required": true
+                            },
+                            "name": {
+                                "description": "Entity name.",
+                                "type": "string",
+                                "minLength": 1,
                                 "required": true
                             }
                         }

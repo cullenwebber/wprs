@@ -59,3 +59,7 @@ wprs-scripts = { path = "../wprs-scripts" }
 wprs-theme = { path = "../wprs-theme" }
 wprs-i18n = { path = "../wprs-i18n" }
 wprs-sdk = { path = "../wprs-sdk" }
+wprs-wasm = { path = "../wprs-wasm" }
+wprs-update = { path = "../wprs-update" }
+# SO_REUSEPORT for the zero-downtime handoff after an update (ADR 0020).
+socket2 = { version = "0.6", features = ["all"] }

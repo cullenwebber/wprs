@@ -221,6 +221,7 @@ fn hash_host_ci<H: Hasher>(host: &str, state: &mut H) {
 #[derive(Clone, Debug, Eq)]
 pub struct PageCacheKey {
     pub host: String,
+    pub is_ssl: bool,
     pub path: String,
     pub query: String,
     pub mobile: bool,
@@ -231,7 +232,8 @@ pub struct PageCacheKey {
 
 impl PartialEq for PageCacheKey {
     fn eq(&self, other: &Self) -> bool {
-        self.mobile == other.mobile
+        self.is_ssl == other.is_ssl
+            && self.mobile == other.mobile
             && self.ie == other.ie
             && self.path == other.path
             && self.query == other.query
@@ -244,6 +246,7 @@ impl PartialEq for PageCacheKey {
 impl Hash for PageCacheKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         hash_host_ci(&self.host, state);
+        self.is_ssl.hash(state);
         self.path.hash(state);
         self.query.hash(state);
         self.mobile.hash(state);
@@ -258,6 +261,7 @@ impl PageCacheKey {
     pub fn as_ref(&self) -> PageCacheKeyRef<'_> {
         PageCacheKeyRef {
             host: &self.host,
+            is_ssl: self.is_ssl,
             path: &self.path,
             query: &self.query,
             mobile: self.mobile,
@@ -272,6 +276,7 @@ impl PageCacheKey {
 #[derive(Clone, Copy, Debug)]
 pub struct PageCacheKeyRef<'a> {
     pub host: &'a str,
+    pub is_ssl: bool,
     pub path: &'a str,
     pub query: &'a str,
     pub mobile: bool,
@@ -284,6 +289,7 @@ impl PageCacheKeyRef<'_> {
     pub fn to_owned_key(self) -> PageCacheKey {
         PageCacheKey {
             host: self.host.to_ascii_lowercase(),
+            is_ssl: self.is_ssl,
             path: self.path.to_owned(),
             query: self.query.to_owned(),
             mobile: self.mobile,
@@ -297,6 +303,7 @@ impl PageCacheKeyRef<'_> {
 impl Hash for PageCacheKeyRef<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         hash_host_ci(self.host, state);
+        self.is_ssl.hash(state);
         self.path.hash(state);
         self.query.hash(state);
         self.mobile.hash(state);
@@ -309,7 +316,8 @@ impl Hash for PageCacheKeyRef<'_> {
 impl Equivalent<PageCacheKey> for PageCacheKeyRef<'_> {
     #[inline]
     fn equivalent(&self, key: &PageCacheKey) -> bool {
-        self.mobile == key.mobile
+        self.is_ssl == key.is_ssl
+            && self.mobile == key.mobile
             && self.ie == key.ie
             && self.path == key.path
             && self.query == key.query
@@ -320,13 +328,18 @@ impl Equivalent<PageCacheKey> for PageCacheKeyRef<'_> {
 }
 
 /// Cached immutable HTTP response payload shared zero-copy across concurrent readers.
+///
+/// Gzip and Brotli representations are compressed lazily on first demand for
+/// each encoding via per-variant [`OnceLock`]s, so cache fills, single-flight
+/// leaders, and `identity` clients pay zero compression CPU.
 #[derive(Clone)]
 pub struct CachedHttpResponse {
     pub status: u16,
     pub headers: Arc<Vec<(String, String)>>,
     pub body: Bytes,
-    pub gzip: Option<Bytes>,
-    pub brotli: Option<Bytes>,
+    compressible: bool,
+    gzip: Arc<OnceLock<Option<Bytes>>>,
+    brotli: Arc<OnceLock<Option<Bytes>>>,
     pub etag: Arc<str>,
     prebuilt: Arc<OnceLock<Arc<dyn Any + Send + Sync>>>,
 }
@@ -337,14 +350,62 @@ impl fmt::Debug for CachedHttpResponse {
             .field("status", &self.status)
             .field("headers", &self.headers)
             .field("body_len", &self.body.len())
-            .field("gzip_len", &self.gzip.as_ref().map(Bytes::len))
-            .field("brotli_len", &self.brotli.as_ref().map(Bytes::len))
+            .field("compressible", &self.compressible)
+            .field(
+                "gzip_len",
+                &self.gzip.get().and_then(Option::as_ref).map(Bytes::len),
+            )
+            .field(
+                "brotli_len",
+                &self.brotli.get().and_then(Option::as_ref).map(Bytes::len),
+            )
             .field("etag", &self.etag)
             .finish()
     }
 }
 
 impl CachedHttpResponse {
+    /// Returns true when the response headers and body size allow on-demand
+    /// gzip / Brotli compression.
+    #[inline]
+    pub fn is_compressible(&self) -> bool {
+        self.compressible
+    }
+
+    /// Returns the lazily-computed gzip representation of [`Self::body`],
+    /// compressing at most once across all concurrent readers.
+    pub fn get_or_init_gzip(&self) -> Option<&Bytes> {
+        if !self.compressible {
+            return None;
+        }
+        self.gzip
+            .get_or_init(|| gzip_compress_bytes(&self.body, Compression::new(4)))
+            .as_ref()
+    }
+
+    /// Returns the lazily-computed Brotli representation of [`Self::body`],
+    /// compressing at most once across all concurrent readers.
+    pub fn get_or_init_brotli(&self) -> Option<&Bytes> {
+        if !self.compressible {
+            return None;
+        }
+        self.brotli
+            .get_or_init(|| brotli_compress_bytes(&self.body, PAGE_CACHE_BROTLI_QUALITY))
+            .as_ref()
+    }
+
+    /// Returns true if the gzip variant has already been materialized.
+    #[inline]
+    pub fn is_gzip_cached(&self) -> bool {
+        self.gzip.get().is_some()
+    }
+
+    /// Returns true if the Brotli variant has already been materialized.
+    #[inline]
+    pub fn is_brotli_cached(&self) -> bool {
+        self.brotli.get().is_some()
+    }
+
     /// Lazily attach and share a pre-parsed edge representation (e.g. pre-built
     /// `http::HeaderName` / `http::HeaderValue` lists) across all readers of
     /// this cached entry.
@@ -730,35 +791,27 @@ pub fn brotli_compress_bytes(body: &[u8], quality: u32) -> Option<Bytes> {
     }
 }
 
-/// Pre-compress a cacheable HTTP response into `(gzip, brotli)` when its headers
-/// indicate an uncompressed, transformable, compressible content type.
-fn precompress_response(
-    headers: &[(String, String)],
-    body: &[u8],
-) -> (Option<Bytes>, Option<Bytes>) {
+/// Returns true when a cacheable HTTP response is eligible for on-demand
+/// gzip / Brotli compression (uncompressed, transformable, compressible MIME,
+/// and at least [`MIN_COMPRESS_BYTES`] bytes).
+fn is_response_compressible(headers: &[(String, String)], body: &[u8]) -> bool {
     if body.len() < MIN_COMPRESS_BYTES {
-        return (None, None);
+        return false;
     }
     let mut compressible = false;
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("content-encoding") {
-            return (None, None);
+            return false;
         }
         if name.eq_ignore_ascii_case("cache-control") && contains_ascii_icase(value, "no-transform")
         {
-            return (None, None);
+            return false;
         }
         if name.eq_ignore_ascii_case("content-type") && is_compressible_content_type(value) {
             compressible = true;
         }
     }
-    if !compressible {
-        return (None, None);
-    }
-    (
-        gzip_compress_bytes(body, Compression::new(4)),
-        brotli_compress_bytes(body, PAGE_CACHE_BROTLI_QUALITY),
-    )
+    compressible
 }
 
 fn decode_rest_route_param(raw: &str) -> String {
@@ -896,13 +949,17 @@ pub fn classify_page_dep_mask(path: &str, query: &str) -> PageDepMask {
 /// request that must bypass anonymous full-page caching.
 #[inline]
 pub fn is_uncacheable_cookie_name(name: &[u8]) -> bool {
-    name.starts_with(b"wordpress_logged_in_")
-        || name.starts_with(b"wordpress_sec_")
+    (name.starts_with(b"wordpress_") && name != b"wordpress_test_cookie")
         || name.starts_with(b"comment_author_")
         || name.starts_with(b"wp-postpass_")
         || name.starts_with(b"wp-settings-")
         || name.starts_with(b"wordpressuser_")
         || name.starts_with(b"wordpresspass_")
+        || name.starts_with(b"wprs_cart")
+        || name.starts_with(b"wprs_commerce_")
+        || name.starts_with(b"woocommerce_items_in_cart")
+        || name.starts_with(b"woocommerce_cart_hash")
+        || name.starts_with(b"wp_woocommerce_session_")
 }
 
 /// Allocation-free request eligibility check (caller supplies whether any
@@ -922,19 +979,32 @@ pub fn is_request_cacheable_parts(
     if has_uncacheable_cookie || authorization || wp_nonce || method_override {
         return false;
     }
-    if path.starts_with("/wp-admin")
-        || path.starts_with("/__wprs/")
-        || matches!(
-            path,
-            "/wp-login.php"
-                | "/wp-cron.php"
-                | "/xmlrpc.php"
-                | "/wp-comments-post.php"
-                | "/wp-signup.php"
-                | "/wp-activate.php"
-                | "/wp-trackback.php"
-        )
+    // Reject uncacheable core entry points at root, with duplicate leading slashes,
+    // or under subdirectory multisite prefixes (e.g. `/site2/wp-admin`, `/site2/wp-cron.php`).
+    let mut segs = path.split('/').filter(|s| !s.is_empty());
+    let first = segs.next();
+    let second = segs.next();
+    let is_uncacheable_seg = |seg: &str| {
+        seg.eq_ignore_ascii_case("wp-admin")
+            || seg.eq_ignore_ascii_case("__wprs")
+            || seg.eq_ignore_ascii_case("wp-login.php")
+            || seg.eq_ignore_ascii_case("wp-cron.php")
+            || seg.eq_ignore_ascii_case("xmlrpc.php")
+            || seg.eq_ignore_ascii_case("wp-comments-post.php")
+            || seg.eq_ignore_ascii_case("wp-signup.php")
+            || seg.eq_ignore_ascii_case("wp-activate.php")
+            || seg.eq_ignore_ascii_case("wp-trackback.php")
+            || seg.eq_ignore_ascii_case("cart")
+            || seg.eq_ignore_ascii_case("checkout")
+            || seg.eq_ignore_ascii_case("my-account")
+    };
+    if query
+        .split('&')
+        .any(|kv| kv.starts_with("add-to-cart=") || kv.starts_with("remove_item="))
     {
+        return false;
+    }
+    if first.is_some_and(is_uncacheable_seg) || second.is_some_and(is_uncacheable_seg) {
         return false;
     }
     // Bypass preview, customizer, and nonce-bearing URLs.
@@ -949,6 +1019,7 @@ pub fn is_request_cacheable_parts(
                     | "customize_changeset_uuid"
                     | "customize_theme"
                     | "_wpnonce"
+                    | "_method"
             ) {
                 return false;
             }
@@ -995,7 +1066,13 @@ pub fn is_response_cacheable(status: u16, headers: &[(String, String)], body_len
             return false;
         }
         if name.eq_ignore_ascii_case("cache-control")
-            && (contains_ascii_icase(value, "private") || contains_ascii_icase(value, "no-store"))
+            && (contains_ascii_icase(value, "private")
+                || contains_ascii_icase(value, "no-store")
+                || contains_ascii_icase(value, "no-cache")
+                || value.split(',').any(|dir| {
+                    let d = dir.trim();
+                    d.eq_ignore_ascii_case("max-age=0") || d.eq_ignore_ascii_case("s-maxage=0")
+                }))
         {
             return false;
         }
@@ -1260,13 +1337,14 @@ impl PageCache {
                 tag
             }
         };
-        let (gzip, brotli) = precompress_response(&headers, &body);
+        let compressible = is_response_compressible(&headers, &body);
         let response = CachedHttpResponse {
             status,
             headers: Arc::new(headers),
             body,
-            gzip,
-            brotli,
+            compressible,
+            gzip: Arc::new(OnceLock::new()),
+            brotli: Arc::new(OnceLock::new()),
             etag: Arc::from(etag_str),
             prebuilt: Arc::new(OnceLock::new()),
         };
@@ -1418,5 +1496,43 @@ impl PageCache {
             evictions: self.counters.evictions.load(Ordering::Relaxed),
             write_epoch: self.current_epoch(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uncacheable_cookie_names_cover_wordpress_auth_prefixes_except_test_cookie() {
+        assert!(is_uncacheable_cookie_name(
+            b"wordpress_0123456789abcdef0123456789abcdef"
+        ));
+        assert!(is_uncacheable_cookie_name(b"wordpress_sec_abcdef"));
+        assert!(is_uncacheable_cookie_name(b"wordpress_logged_in_abcdef"));
+        assert!(!is_uncacheable_cookie_name(b"wordpress_test_cookie"));
+        assert!(!is_uncacheable_cookie_name(b"unrelated_cookie"));
+    }
+
+    #[test]
+    fn request_cacheability_bypasses_method_override_query_param() {
+        assert!(!is_request_cacheable_parts(
+            "GET",
+            "/wp-json/wp/v2/posts",
+            "_method=POST",
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(is_request_cacheable_parts(
+            "GET",
+            "/wp-json/wp/v2/posts",
+            "per_page=10",
+            false,
+            false,
+            false,
+            false
+        ));
     }
 }

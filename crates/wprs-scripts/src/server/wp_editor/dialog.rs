@@ -1,4 +1,4 @@
-//! Generated from the output of `_WP_Editors::wp_link_dialog()` of the pinned WordPress 7.1.4
+//! Generated from the output of `_WP_Editors::wp_link_dialog()` of the pinned WordPress 7.2
 //! (en_US); `{NONCE}` stands for the `_ajax_linking_nonce` value.
 
 pub(crate) const LINK_DIALOG_HTML: &str = r#"		<div id="wp-link-backdrop" style="display: none"></div>

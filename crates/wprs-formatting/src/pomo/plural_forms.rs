@@ -155,7 +155,11 @@ impl PluralForms {
                     pos = end;
                 }
                 _ => {
-                    let sym = &expr[pos..pos + 1];
+                    let sym = expr[pos..]
+                        .chars()
+                        .next()
+                        .map(|c| c.to_string())
+                        .unwrap_or_default();
                     return Err(format!("Unknown symbol \"{sym}\""));
                 }
             }
@@ -254,5 +258,18 @@ impl PluralForms {
             return Err("Too many values remaining on the stack".to_string());
         }
         Ok(stack[0].as_int())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plural_forms_handles_deep_nesting_and_multibyte_without_panic() {
+        let deep = format!("{}n{}", "(".repeat(200), ")".repeat(200));
+        let _ = PluralForms::new(&deep);
+        let err = PluralForms::new("é").unwrap_err();
+        assert!(err.contains("Unknown symbol"));
     }
 }

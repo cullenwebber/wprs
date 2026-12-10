@@ -201,7 +201,7 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
         // A cached copy of wordpress.org's list would be used instead.
         let key = format!(
             "popular_importers_{}",
-            wprs_feeds::rss2::md5_hex(b"en_US7.1.4")
+            wprs_feeds::rss2::md5_hex(b"en_US7.2")
         );
         if wprs_options::site_transients::get(ctx, &key)
             .map_err(|e| e.to_string())?

@@ -15,6 +15,24 @@ impl wprs_theme::ThemeContext for Ctx {
             Ok(url)
         }
     }
+    fn public_icon_svg(&self, name: &str, class: &str, label: &str) -> Option<String> {
+        let registry = wprs_admin::icons::default_icons_registry();
+        let def = registry.get_registered_icon(name)?;
+        if let Some(col) = registry.get_icon_collection(&def.collection)
+            && !col.public
+        {
+            return None;
+        }
+        let svg = registry.render_icon(
+            name,
+            &wprs_admin::icons::IconRenderArgs {
+                size: None,
+                class: class.to_owned(),
+                label: label.to_owned(),
+            },
+        );
+        (!svg.is_empty()).then_some(svg)
+    }
     fn navigation_fallback(&mut self) -> Result<Option<i64>, wprs_theme::ThemeError> {
         wprs_rest::navigation_fallback::get_fallback(self).map_err(|error| match error {
             wprs_rest::RestError::Unsupported(part) => wprs_theme::ThemeError::Unsupported(part),
@@ -94,6 +112,26 @@ impl wprs_theme::ThemeContext for Ctx {
         wprs_auth::cookie::wp_hash(self, data, "auth")
             .map(String::into_bytes)
             .map_err(|e| wprs_theme::ThemeError::Unsupported(e.to_string()))
+    }
+    fn styles_for_blocks_verified(&mut self, hash: &str) -> bool {
+        self.runtime_cache.options_cache_enabled()
+            && !self.installing
+            && !self.local_option_writes
+            && !self.connection.is_dirty_session()
+            && self
+                .runtime_cache
+                .is_styles_for_blocks_verified(self.blog_id, hash)
+    }
+    fn mark_styles_for_blocks_verified(&mut self, hash: &str) {
+        if self.runtime_cache.options_cache_enabled()
+            && !self.installing
+            && !self.local_option_writes
+            && !self.connection.is_dirty_session()
+        {
+            let epoch = self.runtime_cache.options_gen();
+            self.runtime_cache
+                .mark_styles_for_blocks_verified(self.blog_id, epoch, hash);
+        }
     }
 }
 

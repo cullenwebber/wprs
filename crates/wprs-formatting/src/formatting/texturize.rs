@@ -55,6 +55,10 @@ pub trait TexturizeContext: HookContext {
     fn texturize_state(&mut self) -> &mut TexturizeState;
     /// `array_keys($shortcode_tags)` in registration order.
     fn shortcode_tags(&self) -> Vec<Vec<u8>>;
+    /// O(1) membership probe for a candidate shortcode tag name.
+    fn has_shortcode_tag(&self, tag: &[u8]) -> bool {
+        self.shortcode_tags().iter().any(|t| t.as_slice() == tag)
+    }
     /// Optional localized `wptexturize` tokens (`None` uses English defaults).
     fn texturize_locale(&mut self) -> Option<Arc<TexturizeLocale>> {
         None
@@ -349,13 +353,13 @@ impl<'a> Iterator for HtmlSplitIter<'a> {
                     None => rem.len(),
                 }
             } else {
-                match rem[1..].iter().position(|&b| b == b'>') {
+                match wprs_php::find_byte(&rem[1..], b'>') {
                     Some(rel) => 1 + rel + 1,
                     None => rem.len(),
                 }
             }
         } else {
-            rem.iter().position(|&b| b == b'<').unwrap_or(rem.len())
+            wprs_php::find_byte(rem, b'<').unwrap_or(rem.len())
         };
         self.pos += end;
         Some((start, &rem[..end]))
@@ -364,43 +368,43 @@ impl<'a> Iterator for HtmlSplitIter<'a> {
 
 /// Equivalent to `preg_replace('/&(?!#(?:\d+|x[a-f0-9]+);|[a-z1-4]{1,8};)/i', '&#038;', $s)`.
 fn replace_amp(s: &[u8]) -> Cow<'_, [u8]> {
-    let Some(first) = s.iter().position(|&b| b == b'&') else {
+    let Some(mut i) = wprs_php::find_byte(s, b'&') else {
         return Cow::Borrowed(s);
     };
     let mut out: Option<Vec<u8>> = None;
     let mut last = 0;
-    let mut i = first;
-    while i < s.len() {
-        if s[i] == b'&' {
-            let rest = &s[i + 1..];
-            let is_entity = if rest.first() == Some(&b'#') {
-                let after = &rest[1..];
-                if matches!(after.first(), Some(b'x' | b'X')) {
-                    let n = after[1..]
-                        .iter()
-                        .take_while(|b| b.is_ascii_hexdigit())
-                        .count();
-                    n >= 1 && after.get(1 + n) == Some(&b';')
-                } else {
-                    let n = after.iter().take_while(|b| b.is_ascii_digit()).count();
-                    n >= 1 && after.get(n) == Some(&b';')
-                }
-            } else {
-                let n = rest
+    loop {
+        let rest = &s[i + 1..];
+        let is_entity = if rest.first() == Some(&b'#') {
+            let after = &rest[1..];
+            if matches!(after.first(), Some(b'x' | b'X')) {
+                let n = after[1..]
                     .iter()
-                    .take(8)
-                    .take_while(|&&b| b.is_ascii_alphabetic() || matches!(b, b'1'..=b'4'))
+                    .take_while(|b| b.is_ascii_hexdigit())
                     .count();
-                n >= 1 && rest.get(n) == Some(&b';')
-            };
-            if !is_entity {
-                let buf = out.get_or_insert_with(|| Vec::with_capacity(s.len() + 8));
-                buf.extend_from_slice(&s[last..i]);
-                buf.extend_from_slice(b"&#038;");
-                last = i + 1;
+                n >= 1 && after.get(1 + n) == Some(&b';')
+            } else {
+                let n = after.iter().take_while(|b| b.is_ascii_digit()).count();
+                n >= 1 && after.get(n) == Some(&b';')
             }
+        } else {
+            let n = rest
+                .iter()
+                .take(8)
+                .take_while(|&&b| b.is_ascii_alphabetic() || matches!(b, b'1'..=b'4'))
+                .count();
+            n >= 1 && rest.get(n) == Some(&b';')
+        };
+        if !is_entity {
+            let buf = out.get_or_insert_with(|| Vec::with_capacity(s.len() + 8));
+            buf.extend_from_slice(&s[last..i]);
+            buf.extend_from_slice(b"&#038;");
+            last = i + 1;
         }
-        i += 1;
+        match wprs_php::find_byte(&s[i + 1..], b'&') {
+            Some(rel) => i = i + 1 + rel,
+            None => break,
+        }
     }
     match out {
         Some(mut buf) => {
@@ -618,23 +622,37 @@ pub fn wptexturize<C: TexturizeContext>(ctx: &mut C, text: &[u8]) -> Result<Vec<
     let mut tags_stack: Vec<Vec<u8>> = Vec::new();
     let mut shortcodes_stack: Vec<Vec<u8>> = Vec::new();
 
-    let tagnames: Vec<Vec<u8>> = if text.contains(&b'[') {
-        let names: Vec<Vec<u8>> =
-            pcre::preg_match_all(b"@\\[/?([^<>&/\\[\\]\\x00-\\x20=]++)@", text)?
-                .into_iter()
-                .filter_map(|g| {
-                    g.get(1)
-                        .copied()
-                        .flatten()
-                        .map(|(s, e)| text[s..e].to_vec())
-                })
-                .collect();
-        if names.is_empty() {
+    let tagnames: Vec<Vec<u8>> = if wprs_php::find_byte(text, b'[').is_some() {
+        // Zero-allocation SIMD equivalent of `@\[/?([^<>&/\[\]\x00-\x20=]++)@`.
+        let mut candidates: Vec<&[u8]> = Vec::new();
+        let mut pos = 0;
+        while let Some(rel) = wprs_php::find_byte(&text[pos..], b'[') {
+            let after_bracket = pos + rel + 1;
+            let start = if after_bracket < text.len() && text[after_bracket] == b'/' {
+                after_bracket + 1
+            } else {
+                after_bracket
+            };
+            let mut end = start;
+            while end < text.len()
+                && text[end] > 0x20
+                && !matches!(text[end], b'<' | b'>' | b'&' | b'/' | b'[' | b']' | b'=')
+            {
+                end += 1;
+            }
+            if end > start {
+                candidates.push(&text[start..end]);
+                pos = end;
+            } else {
+                pos = after_bracket;
+            }
+        }
+        if candidates.is_empty() || !candidates.iter().any(|c| ctx.has_shortcode_tag(c)) {
             Vec::new()
         } else {
             ctx.shortcode_tags()
                 .into_iter()
-                .filter(|t| names.contains(t))
+                .filter(|t| candidates.contains(&t.as_slice()))
                 .collect()
         }
     } else {

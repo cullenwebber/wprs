@@ -25,8 +25,8 @@ fn int(bytes: &[u8]) -> i64 {
 
 /// A registered dashboard meta box.
 pub struct Widget {
-    id: &'static str,
-    title: &'static str,
+    id: String,
+    title: String,
     side: bool,
 }
 
@@ -96,33 +96,45 @@ fn setup(ctx: &mut Ctx, admin: &mut Admin) -> Result<Vec<Widget>> {
         admin.enqueue_style("site-health")?;
         admin.enqueue_script("site-health")?;
         widgets.push(Widget {
-            id: "dashboard_site_health",
-            title: "Site Health Status",
+            id: "dashboard_site_health".into(),
+            title: "Site Health Status".into(),
             side: false,
         });
     }
     if admin.can(ctx, "edit_posts")? {
         widgets.push(Widget {
-            id: "dashboard_right_now",
-            title: "At a Glance",
+            id: "dashboard_right_now".into(),
+            title: "At a Glance".into(),
             side: false,
         });
     }
     widgets.push(Widget {
-        id: "dashboard_activity",
-        title: "Activity",
+        id: "dashboard_activity".into(),
+        title: "Activity".into(),
         side: false,
     });
     if admin.can(ctx, "edit_posts")? {
         widgets.push(Widget {
-            id: "dashboard_quick_press",
-            title: "<span class=\"hide-if-no-js\">Quick Draft</span> <span class=\"hide-if-js\">Your Recent Drafts</span>",
+            id: "dashboard_quick_press".into(),
+            title: "<span class=\"hide-if-no-js\">Quick Draft</span> <span class=\"hide-if-js\">Your Recent Drafts</span>".into(),
             side: true,
         });
     }
+    // wp_dashboard_setup: widgets added by active compiled-in plugins
+    // (wp_add_dashboard_widget) land in the normal column after the core ones.
+    let plugin_widgets = ctx.plugin_extensions.dashboard_widgets.clone();
+    for widget in plugin_widgets {
+        if admin.can(ctx, &widget.capability)? {
+            widgets.push(Widget {
+                id: widget.id.clone(),
+                title: widget.title.clone(),
+                side: false,
+            });
+        }
+    }
     widgets.push(Widget {
-        id: "dashboard_primary",
-        title: "WPRS Events and News",
+        id: "dashboard_primary".into(),
+        title: "WPRS Events and News".into(),
         side: true,
     });
     admin.enqueue_script("dashboard")?;
@@ -162,7 +174,7 @@ fn setup(ctx: &mut Ctx, admin: &mut Admin) -> Result<Vec<Widget>> {
     admin
         .screen
         .add_help(("help-content".into(), "Content".into(), help));
-    admin.screen.set_help_sidebar("<p><strong>For more information:</strong></p><p><a href=\"https://wprs.dev/\">Documentation on Dashboard</a></p><p><a href=\"https://wprs.dev/\">Support forums</a></p><p><a href=\"https://wprs.dev/\">Version 7.1.4</a></p>".into());
+    admin.screen.set_help_sidebar("<p><strong>For more information:</strong></p><p><a href=\"https://wprs.dev/\">Documentation on Dashboard</a></p><p><a href=\"https://wprs.dev/\">Support forums</a></p><p><a href=\"https://wprs.dev/\">Version 7.2</a></p>".into());
     Ok(widgets)
 }
 
@@ -296,7 +308,7 @@ pub fn render(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
             "welcome-panel"
         };
         let nonce = nonce(ctx, "welcome-panel-nonce")?;
-        let close = esc_url_admin(ctx, "?welcome=0")?;
+        let close = esc_url_admin(ctx, &format!("?welcome=0&welcomepanelnonce={nonce}"))?;
         out.push_str(&format!("\t<div id=\"welcome-panel\" class=\"{classes}\">\n\t\t<input type=\"hidden\" id=\"welcomepanelnonce\" name=\"welcomepanelnonce\" value=\"{nonce}\" />\t\t<a class=\"welcome-panel-close\" href=\"{close}\" aria-label=\"Dismiss the welcome panel\">Dismiss</a>\n\t\t\t"));
         let mut panel = fill(ctx, WELCOME_PANEL)?;
         if wprs_theme::classic::loaded(ctx).is_some() {
@@ -332,7 +344,7 @@ pub fn render(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
             // A box moved without a known title is skipped.
             for widget in ids.into_iter().flatten() {
                 let widget = &widgets[widget];
-                let content = match widget.id {
+                let content = match widget.id.as_str() {
                     "dashboard_site_health" => site_health(ctx)?,
                     "dashboard_right_now" => right_now(ctx, admin)?,
                     "dashboard_activity" => activity(ctx, admin)?,
@@ -342,12 +354,21 @@ pub fn render(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
                         let feeds = primary_feeds(ctx, false)?;
                         fill(ctx, EVENTS)?.replace(loading, &feeds)
                     }
-                    _ => String::new(),
+                    other => match ctx
+                        .plugin_extensions
+                        .dashboard_widgets
+                        .iter()
+                        .find(|w| w.id == other)
+                        .cloned()
+                    {
+                        Some(plugin) => (plugin.render)(ctx),
+                        None => String::new(),
+                    },
                 };
                 out.push_str(&postbox(
                     widget,
-                    hidden.iter().any(|h| h == widget.id),
-                    closed.iter().any(|c| c == widget.id),
+                    hidden.contains(&widget.id),
+                    closed.contains(&widget.id),
                     &content,
                 ));
             }
@@ -443,7 +464,7 @@ fn esc_url_admin(ctx: &mut Ctx, path: &str) -> Result<String> {
 
 /// do_meta_boxes() markup for one box.
 fn postbox(widget: &Widget, hidden: bool, closed: bool, content: &str) -> String {
-    postbox_markup(widget.id, widget.title, hidden, closed, content)
+    postbox_markup(&widget.id, &widget.title, hidden, closed, content)
 }
 
 /// do_meta_boxes() markup for one box with this id and title.
@@ -611,7 +632,7 @@ pub fn post_comment_counts(ctx: &mut Ctx, post_id: i64) -> Result<(i64, i64, i64
     };
     let rows = ctx
         .query_rows(&format!(
-            "SELECT comment_approved, COUNT(*) AS total FROM {p}comments WHERE comment_type != 'note'{post} GROUP BY comment_approved"
+            "SELECT comment_approved, COUNT(*) AS total FROM {p}comments WHERE comment_type NOT IN ('note', 'reaction'){post} GROUP BY comment_approved"
         ))
         .map_err(|e| e.to_string())?;
     let (mut approved, mut moderated, mut spam, mut trash) = (0, 0, 0, 0);
@@ -867,7 +888,7 @@ fn recent_comments(ctx: &mut Ctx, admin: &mut Admin) -> Result<Option<String>> {
     'pages: loop {
         let rows = ctx
             .query_rows(&format!(
-                "SELECT {p}comments.* FROM {p}comments WHERE ( {status} ) AND comment_type NOT IN ('note') ORDER BY {p}comments.comment_date_gmt DESC LIMIT {offset},{number}"
+                "SELECT {p}comments.* FROM {p}comments WHERE ( {status} ) AND comment_type NOT IN ('note', 'reaction') ORDER BY {p}comments.comment_date_gmt DESC LIMIT {offset},{number}"
             ))
             .map_err(|e| e.to_string())?;
         if rows.is_empty() {
@@ -941,7 +962,7 @@ fn comment_views(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
     let uid = admin.user_id;
     let mine = ctx
         .query_column(&format!(
-            "SELECT COUNT(*) FROM {p}comments WHERE ( ( comment_approved = '0' OR comment_approved = '1' ) ) AND user_id IN ({uid}) AND comment_type NOT IN ('note')"
+            "SELECT COUNT(*) FROM {p}comments WHERE ( ( comment_approved = '0' OR comment_approved = '1' ) ) AND user_id IN ({uid}) AND comment_type NOT IN ('note', 'reaction')"
         ))
         .map_err(|e| e.to_string())?
         .first()
@@ -1349,95 +1370,35 @@ fn quick_press_with(
     Ok(out)
 }
 
-/// get_default_post_to_edit( 'post', true ): wp_insert_post() of an
-/// auto-draft titled "Auto Draft" by the current user, the guid update, the
-/// auto-draft cleanup event, then update_user_option(
-/// 'dashboard_quick_press_last_post_id' ).
 /// get_default_post_to_edit( $post_type, true ): wp_insert_post() of an
 /// auto-draft titled "Auto Draft" by the user, its guid update, and the
 /// auto-draft cleanup event. Returns the new post ID.
 pub fn insert_auto_draft(ctx: &mut Ctx, uid: u64, post_type: &str) -> Result<i64> {
-    let post_type_sql = super::customize::sql_escape(post_type);
-    for hook in [
-        "wp_insert_post_empty_content",
-        "wp_insert_post_data",
-        "wp_insert_post_parent",
-        "pre_post_title",
-        "title_save_pre",
-        "pre_post_content",
-        "content_save_pre",
-        "pre_post_excerpt",
-        "excerpt_save_pre",
-        "pre_post_status",
-        "pre_post_type",
-        "pre_comment_status",
-        "pre_ping_status",
-        "post_type_link",
-        "post_link",
-        "pre_post_link",
-        "save_post",
-        "save_post_post",
-        "save_post_page",
-        "wp_insert_post",
-        "wp_after_insert_post",
-        "edit_post",
-        "edit_post_post",
-        "edit_post_page",
-        "transition_post_status",
-        "new_post",
-        "auto-draft_to_auto-draft",
-        "new_to_auto-draft",
-        "auto-draft_post",
-        "auto-draft_page",
-        "clean_post_cache",
-        "update_user_metadata",
-        "add_user_metadata",
-        "added_user_meta",
-        "updated_user_meta",
-        "get_default_comment_status",
-    ] {
-        require_unhooked(ctx, hook)?;
-    }
-    let now = local_now(ctx)?;
-    let date = now.format("%Y-%m-%d %H:%M:%S").to_string();
-    // get_default_comment_status(): pages are closed; posts support both.
-    let (comment_status, ping_status) = if post_type == "page" {
-        ("closed", "closed")
-    } else {
-        let cs = lossy(&option_bytes(ctx, "default_comment_status")?);
-        let ps = lossy(&option_bytes(ctx, "default_ping_status")?);
-        (
-            if cs == "open" { "open" } else { "closed" },
-            if ps == "open" { "open" } else { "closed" },
-        )
+    let mut postarr = wprs_php::PhpArray::new();
+    postarr.insert(
+        wprs_php::Key::from_bytes(b"post_title".to_vec()),
+        Value::String(b"Auto Draft".to_vec()),
+    );
+    postarr.insert(
+        wprs_php::Key::from_bytes(b"post_type".to_vec()),
+        Value::String(post_type.as_bytes().to_vec()),
+    );
+    postarr.insert(
+        wprs_php::Key::from_bytes(b"post_status".to_vec()),
+        Value::String(b"auto-draft".to_vec()),
+    );
+    postarr.insert(
+        wprs_php::Key::from_bytes(b"post_author".to_vec()),
+        Value::Int(uid as i64),
+    );
+    let id = match wprs_rest::wp_save_post_array(ctx, &postarr, false) {
+        Ok(Ok(id)) => id,
+        Ok(Err(message)) => return Err(message.to_string()),
+        Err(error) => return Err(error.to_string()),
     };
-    let p = ctx.table_prefix();
-    let zero = "0000-00-00 00:00:00";
-    ctx.query_rows(&format!(
-        "INSERT INTO {p}posts (post_author, post_date, post_date_gmt, post_content, post_content_filtered, post_title, post_excerpt, post_status, post_type, comment_status, ping_status, post_password, post_name, to_ping, pinged, post_modified, post_modified_gmt, post_parent, menu_order, post_mime_type, guid) VALUES ({uid}, '{date}', '{zero}', '', '', 'Auto Draft', '', 'auto-draft', '{post_type_sql}', '{comment_status}', '{ping_status}', '', '', '', '', '{date}', '{zero}', 0, 0, '', '')"
-    ))
-    .map_err(|e| e.to_string())?;
-    let id = ctx
-        .query_column("SELECT LAST_INSERT_ID()")
-        .map_err(|e| e.to_string())?
-        .first()
-        .map_or(0, |n| int(n));
     if id <= 0 {
         return Err("auto-draft insert returned no ID".into());
     }
-    // The guid is the permalink, which for an auto-draft is ?p=ID (pages:
-    // ?page_id=ID).
-    let home = lossy(&option_bytes(ctx, "home")?);
-    let guid = match post_type {
-        "page" => format!("{home}/?page_id={id}"),
-        "post" => format!("{home}/?p={id}"),
-        other => format!("{home}/?post_type={other}&p={id}"),
-    };
-    let guid_sql = super::customize::sql_escape(&guid);
-    ctx.query_rows(&format!(
-        "UPDATE {p}posts SET guid = '{guid_sql}' WHERE ID = {id}"
-    ))
-    .map_err(|e| e.to_string())?;
     if post_type == "post"
         && wprs_theme::theme_info::current_theme_supports(ctx, "post-formats")
             .map_err(|e| e.to_string())?

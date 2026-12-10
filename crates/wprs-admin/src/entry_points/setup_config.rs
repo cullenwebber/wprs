@@ -465,7 +465,7 @@ fn respond(front: &Front, setup: &SetupConfig, path: &str, input: &Input) -> Res
     }
     let mut ctx = SetupCtx::new();
     let base_url = input.guess_url()?;
-    let version = "7.1.4".to_string();
+    let version = "7.2".to_string();
     let scripts = wprs_scripts::defaults::scripts(&wprs_scripts::defaults::ScriptData {
         base_url: base_url.clone(),
         version: version.clone(),

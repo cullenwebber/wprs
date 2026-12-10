@@ -38,48 +38,42 @@ pub struct TinymceEnv<'a> {
     pub concatenate_scripts: bool,
 }
 
-/// `wp_register_tinymce_scripts( $scripts, $force_uncompressed = false )`
+/// `wp_register_tinymce_scripts( $scripts, $deprecated = false )`
+///
+/// Since WordPress 7.2.0, the `wp-tinymce.js` bundle is no longer registered
+/// regardless of `$compress_scripts`, `$concatenate_scripts`, or the deprecated
+/// `$force_uncompressed` parameter. TinyMCE core (`wp-tinymce-root`) and the
+/// compat3x plugin (`wp-tinymce`) are always registered as separate files.
 pub fn wp_register_tinymce_scripts(
     deps: &mut WpDeps,
-    force_uncompressed: bool,
+    _deprecated: bool,
     env: &TinymceEnv,
     includes_url: impl Fn(&str) -> String,
 ) {
     let version = s(env.tinymce_version);
-    let compressed = env.compress_scripts && env.concatenate_scripts && !force_uncompressed;
     let none = || Value::Array(PhpArray::new());
-    if compressed {
-        deps.add(
-            "wp-tinymce",
-            s(&format!("{}wp-tinymce.js", includes_url("js/tinymce/"))),
-            none(),
-            version.clone(),
-            Value::Null,
-        );
-    } else {
-        deps.add(
-            "wp-tinymce-root",
-            s(&format!(
-                "{}tinymce{}.js",
-                includes_url("js/tinymce/"),
-                env.dev_suffix
-            )),
-            none(),
-            version.clone(),
-            Value::Null,
-        );
-        deps.add(
-            "wp-tinymce",
-            s(&format!(
-                "{}plugins/compat3x/plugin{}.js",
-                includes_url("js/tinymce/"),
-                env.dev_suffix
-            )),
-            list(&["wp-tinymce-root"]),
-            version.clone(),
-            Value::Null,
-        );
-    }
+    deps.add(
+        "wp-tinymce-root",
+        s(&format!(
+            "{}tinymce{}.js",
+            includes_url("js/tinymce/"),
+            env.dev_suffix
+        )),
+        none(),
+        version.clone(),
+        Value::Null,
+    );
+    deps.add(
+        "wp-tinymce",
+        s(&format!(
+            "{}plugins/compat3x/plugin{}.js",
+            includes_url("js/tinymce/"),
+            env.dev_suffix
+        )),
+        list(&["wp-tinymce-root"]),
+        version.clone(),
+        Value::Null,
+    );
     deps.add(
         "wp-tinymce-lists",
         s(&includes_url(&format!(

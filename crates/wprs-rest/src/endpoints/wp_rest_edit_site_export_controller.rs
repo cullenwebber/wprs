@@ -8,8 +8,8 @@ use std::path::Path;
 use wprs_php::{Key, PhpArray, Value};
 use wprs_query::wp_query::post_field;
 
-/// Directories ignored when copying the active theme directory into an export ZIP
-/// (`wp_is_theme_directory_ignored()`).
+/// Directories and files ignored when copying the active theme directory into
+/// an export ZIP (`wp_is_theme_directory_ignored()`).
 const IGNORED_THEME_DIRECTORIES: &[&str] = &[
     ".DS_Store",
     ".svn",
@@ -18,13 +18,26 @@ const IGNORED_THEME_DIRECTORIES: &[&str] = &[
     ".bzr",
     "node_modules",
     "vendor",
+    ".env",
 ];
 
 /// `wp_is_theme_directory_ignored( $path )`.
+///
+/// Checks every path component at any nesting depth so nested `.git`, `.svn`,
+/// `.hg`, `node_modules`, `.env*`, or SQLite files cannot leak into theme exports.
 pub fn wp_is_theme_directory_ignored(path: &str) -> bool {
-    IGNORED_THEME_DIRECTORIES
-        .iter()
-        .any(|dir| path.starts_with(dir))
+    path.split(['/', '\\']).any(|component| {
+        if component.is_empty() {
+            return false;
+        }
+        IGNORED_THEME_DIRECTORIES.contains(&component)
+            || component.eq_ignore_ascii_case(".env")
+            || component
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case(".env."))
+            || component.ends_with(".sqlite")
+            || component.ends_with(".sqlite3")
+    })
 }
 
 /// `_remove_theme_attribute_from_template_part_block()` applied via
@@ -279,6 +292,18 @@ fn collect_theme_files(
     dir: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), RestError> {
+    let Ok(canonical_root) = std::fs::canonicalize(root) else {
+        return Ok(());
+    };
+    collect_theme_files_inner(root, &canonical_root, dir, out)
+}
+
+fn collect_theme_files_inner(
+    root: &Path,
+    canonical_root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), RestError> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return Ok(()),
@@ -286,20 +311,35 @@ fn collect_theme_files(
     let mut paths: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     paths.sort();
     for path in paths {
-        if path.is_dir() {
-            collect_theme_files(root, &path, out)?;
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .map_err(|e| RestError::Unsupported(format!("theme path prefix: {e}")))?;
-            let rel_str = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            if !wp_is_theme_directory_ignored(&rel_str)
-                && let Ok(bytes) = std::fs::read(&path)
-            {
+        // Inspect with symlink_metadata so symlinks are never followed out of
+        // the active theme root.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| RestError::Unsupported(format!("theme path prefix: {e}")))?;
+        let rel_str = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        if wp_is_theme_directory_ignored(&rel_str) {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_theme_files_inner(root, canonical_root, &path, out)?;
+        } else if meta.is_file() {
+            let Ok(canonical_path) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !canonical_path.starts_with(canonical_root) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&canonical_path) {
                 out.push((rel_str, bytes));
             }
         }
@@ -421,11 +461,63 @@ mod tests {
     #[test]
     fn ignored_theme_directories() {
         assert!(wp_is_theme_directory_ignored(".git/config"));
+        assert!(wp_is_theme_directory_ignored("sub/.git/config"));
+        assert!(wp_is_theme_directory_ignored("assets/sub/.svn/entries"));
+        assert!(wp_is_theme_directory_ignored("assets/.hg/store"));
         assert!(wp_is_theme_directory_ignored(".DS_Store"));
+        assert!(wp_is_theme_directory_ignored("sub/.DS_Store"));
         assert!(wp_is_theme_directory_ignored("node_modules/pkg/index.js"));
+        assert!(wp_is_theme_directory_ignored(
+            "assets/node_modules/pkg/index.js"
+        ));
         assert!(wp_is_theme_directory_ignored("vendor/autoload.php"));
+        assert!(wp_is_theme_directory_ignored(".env"));
+        assert!(wp_is_theme_directory_ignored("sub/.env.local"));
+        assert!(wp_is_theme_directory_ignored("data/app.sqlite"));
         assert!(!wp_is_theme_directory_ignored("templates/home.html"));
         assert!(!wp_is_theme_directory_ignored("theme.json"));
+        assert!(!wp_is_theme_directory_ignored("vendor-assets/style.css"));
+    }
+
+    #[test]
+    fn collect_theme_files_skips_symlinks_and_nested_ignored_dirs() {
+        let base = std::env::temp_dir().join(format!(
+            "wprs-export-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let theme_dir = base.join("theme");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(theme_dir.join("sub/.git")).unwrap();
+        std::fs::create_dir_all(theme_dir.join("assets/node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        std::fs::write(theme_dir.join("style.css"), b"/* ok */").unwrap();
+        std::fs::write(theme_dir.join("sub/.git/config"), b"secret-git").unwrap();
+        std::fs::write(theme_dir.join("sub/.env"), b"DB_PASS=secret").unwrap();
+        std::fs::write(
+            theme_dir.join("assets/node_modules/pkg/index.js"),
+            b"module.exports = 1;",
+        )
+        .unwrap();
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&outside_file, b"outside-secret").unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_file, theme_dir.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside_dir, theme_dir.join("link_dir")).unwrap();
+        }
+
+        let mut collected = Vec::new();
+        collect_theme_files(&theme_dir, &theme_dir, &mut collected).unwrap();
+        let names: Vec<&str> = collected.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["style.css"]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

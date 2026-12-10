@@ -63,6 +63,10 @@ mod abilities;
 #[path = "default_filters.rs"]
 mod cron_core_hooks;
 mod discovery;
+#[path = "endpoints/wp_rest_entity_actions_controller.rs"]
+mod entity_actions;
+#[path = "endpoints/wp_rest_entity_fields_controller.rs"]
+mod entity_fields;
 mod font_families;
 mod gated;
 #[path = "endpoints/wp_rest_global_styles_controller.rs"]
@@ -75,7 +79,8 @@ pub use global_styles::get_or_create_user_global_styles_post_id;
 mod index;
 pub use post_deletes::{
     wp_delete_post, wp_delete_post_for_ajax, wp_delete_post_unforced,
-    wp_delete_post_unforced_check, wp_trash_post, wp_untrash_post,
+    wp_delete_post_unforced_check, wp_trash_post, wp_trash_post_api, wp_untrash_post,
+    wp_untrash_post_api,
 };
 pub use post_save::{
     gmt_from_date, set_post_format, update_term_count, wp_insert_draft_page, wp_save_post_array,
@@ -259,6 +264,20 @@ impl From<wprs_php::pcre::PcreError> for RestError {
     }
 }
 
+/// The registration facts of a plugin-registered post type that the post
+/// write paths read (`get_post_type_object()` and `post_type_supports()`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RegisteredPostType {
+    pub name: String,
+    pub hierarchical: bool,
+    /// is_post_type_viewable().
+    pub viewable: bool,
+    /// The `$_wp_post_type_features` keys.
+    pub supports: Vec<String>,
+    /// get_object_taxonomies( $post_type ).
+    pub taxonomies: Vec<String>,
+}
+
 pub trait RestContext:
     FeedContext
     + wprs_theme::ThemeContext
@@ -273,6 +292,11 @@ pub trait RestContext:
 {
     /// wp_set_current_user.
     fn set_current_user(&mut self, user_id: u64);
+    /// A post type a plugin registered this request (`register_post_type`),
+    /// for the post write paths; None for core types and unknown names.
+    fn registered_post_type(&mut self, _name: &[u8]) -> Option<RegisteredPostType> {
+        None
+    }
     /// get_http_origin(): the request's Origin header, if any.
     fn http_origin(&self) -> Option<Vec<u8>>;
     /// `$_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE']`, if sent.
@@ -363,12 +387,35 @@ pub trait RestContext:
     fn has_compiled_plugins(&self) -> bool {
         false
     }
+    /// Dynamic Gutenberg block types registered by active compiled-in plugins: `(name, title)`.
+    fn plugin_dynamic_blocks(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// Routes registered by active compiled-in plugins (`register_rest_pattern_route`).
+    /// `None` falls through to the core route table.
+    fn plugin_rest_dispatch(
+        &mut self,
+        _route: &[u8],
+        _method: &str,
+        _get: &PhpArray,
+    ) -> Result<Option<PluginRestResponse>, RestError> {
+        Ok(None)
+    }
     /// Extra top-level JSON fields registered by active compiled-in plugins
     /// (`register_rest_field`) for `/wp/v2/posts` & `/wp/v2/pages`.
     fn plugin_rest_post_fields(
         &mut self,
         _post_id: i64,
         _post_type: &str,
+    ) -> Result<Vec<(String, Value)>, RestError> {
+        Ok(Vec::new())
+    }
+    /// Extra top-level JSON fields registered by active compiled-in plugins
+    /// (`register_rest_field('type', ...)`) for `/wp/v2/types`.
+    fn plugin_rest_type_fields(
+        &mut self,
+        _post_type: &str,
+        _edit: bool,
     ) -> Result<Vec<(String, Value)>, RestError> {
         Ok(Vec::new())
     }
@@ -521,6 +568,14 @@ pub(crate) fn add_link(
         .push((href, attributes));
 }
 
+/// A response produced by a compiled-in plugin REST route.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginRestResponse {
+    pub status: u16,
+    pub data: Value,
+    pub headers: Vec<(String, String)>,
+}
+
 /// WP_REST_Response state carried through dispatch.
 pub(crate) struct RestResponse {
     pub status: u16,
@@ -529,6 +584,8 @@ pub(crate) struct RestResponse {
     pub data: Value,
     pub links: Links,
     pub matched_route: Option<usize>,
+    pub matched_state: Option<Matched>,
+    pub matched_query: Option<params::Query>,
     /// The handler already applied the `_fields` link check itself
     /// (WP_REST_Server::get_index), so every link it added is output.
     pub links_checked: bool,
@@ -545,6 +602,8 @@ impl RestResponse {
             data,
             links: Links::new(),
             matched_route: None,
+            matched_state: None,
+            matched_query: None,
             links_checked: false,
             raw_body: None,
         }
@@ -829,6 +888,7 @@ pub(crate) fn match_route<C: RestContext>(
 
 /// The permission_callback of each ported route handler, for an anonymous
 /// request with only URL parameters (used by dispatch and rest_send_allow_header).
+#[allow(clippy::too_many_arguments)]
 fn permission<C: RestContext>(
     ctx: &mut C,
     matched: &Matched,
@@ -836,6 +896,7 @@ fn permission<C: RestContext>(
     q: &params::Query,
     args: &PhpArray,
     upload_type: Option<&[u8]>,
+    for_allow_header: bool,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
     let route = routes::ROUTES[matched.index].0;
     if method == "GET" && (route == "/" || index::NAMESPACE_ROUTES.contains(&route)) {
@@ -847,12 +908,109 @@ fn permission<C: RestContext>(
     };
     let check = handlers::Check {
         route,
+        request_method: method,
+        for_allow_header,
         matched,
         query: q,
         args,
         upload_type,
     };
     callback(ctx, &check)
+}
+
+fn anon_no_cap_hooks<C: RestContext>(ctx: &mut C) -> bool {
+    wprs_auth::capabilities::CapabilityContext::current_user_id(ctx) == 0
+        && !ctx.hooks().observes_filter("all")
+        && !ctx.hooks().observes_filter("user_has_cap")
+        && !ctx.hooks().observes_filter("map_meta_cap")
+}
+
+fn is_anon_readonly_item_route(route: &str) -> bool {
+    matches!(
+        route,
+        r"/wp/v2/posts/(?P<id>[\d]+)"
+            | r"/wp/v2/pages/(?P<id>[\d]+)"
+            | r"/wp/v2/media/(?P<id>[\d]+)"
+            | r"/wp/v2/categories/(?P<id>[\d]+)"
+            | r"/wp/v2/tags/(?P<id>[\d]+)"
+            | r"/wp/v2/comments/(?P<id>[\d]+)"
+            | r"/wp/v2/users/(?P<id>[\d]+)"
+    )
+}
+
+fn allow_get_hint() -> Value {
+    assoc(vec![("allow", list(vec![text(b"GET")]))])
+}
+
+fn parse_positive_item_id(suffix: &[u8]) -> Option<i64> {
+    if suffix.is_empty() || !suffix.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let id = std::str::from_utf8(suffix).ok()?.parse::<i64>().ok()?;
+    (id > 0).then_some(id)
+}
+
+fn strip_ascii_prefix_ci<'a>(slice: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    if slice.len() > prefix.len() && slice[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&slice[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn anon_item_target_hints<C: RestContext>(
+    ctx: &mut C,
+    route: &[u8],
+) -> Result<Option<Value>, RestError> {
+    if let Some(id) =
+        strip_ascii_prefix_ci(route, b"/wp/v2/posts/").and_then(parse_positive_item_id)
+    {
+        if let Some(post) = wprs_query::cache::get_post(ctx, id)?
+            && wprs_query::wp_query::post_field(&post, "post_type") == Some(b"post")
+            && wprs_query::wp_query::post_field(&post, "post_status") == Some(b"publish")
+        {
+            return Ok(Some(allow_get_hint()));
+        }
+        return Ok(None);
+    }
+    if let Some(id) =
+        strip_ascii_prefix_ci(route, b"/wp/v2/pages/").and_then(parse_positive_item_id)
+    {
+        if let Some(post) = wprs_query::cache::get_post(ctx, id)?
+            && wprs_query::wp_query::post_field(&post, "post_type") == Some(b"page")
+            && wprs_query::wp_query::post_field(&post, "post_status") == Some(b"publish")
+        {
+            return Ok(Some(allow_get_hint()));
+        }
+        return Ok(None);
+    }
+    if let Some(id) =
+        strip_ascii_prefix_ci(route, b"/wp/v2/media/").and_then(parse_positive_item_id)
+    {
+        if let Some(post) = wprs_query::cache::get_post(ctx, id)?
+            && wprs_query::wp_query::post_field(&post, "post_type") == Some(b"attachment")
+            && wprs_query::wp_query::post_field(&post, "post_status") == Some(b"publish")
+        {
+            return Ok(Some(allow_get_hint()));
+        }
+        return Ok(None);
+    }
+    if let Some(id) =
+        strip_ascii_prefix_ci(route, b"/wp/v2/categories/").and_then(parse_positive_item_id)
+    {
+        if terms::get_term(ctx, &terms::CATEGORY, id)?.is_some() {
+            return Ok(Some(allow_get_hint()));
+        }
+        return Ok(None);
+    }
+    if let Some(id) = strip_ascii_prefix_ci(route, b"/wp/v2/tags/").and_then(parse_positive_item_id)
+    {
+        if terms::get_term(ctx, &terms::POST_TAG, id)?.is_some() {
+            return Ok(Some(allow_get_hint()));
+        }
+        return Ok(None);
+    }
+    Ok(None)
 }
 
 /// rest_send_allow_header's method list for a matched route.
@@ -872,7 +1030,7 @@ pub(crate) fn allowed_methods<C: RestContext>(
             .find(|m| **m == request_method)
             .unwrap_or(&"GET");
         return Ok(
-            if permission(ctx, matched, method, q, args, None)?.is_ok() {
+            if permission(ctx, matched, method, q, args, None, true)?.is_ok() {
                 methods.to_vec()
             } else {
                 Vec::new()
@@ -882,16 +1040,24 @@ pub(crate) fn allowed_methods<C: RestContext>(
     let dedup = !ctx.hooks().observes_filter("all")
         && !ctx.hooks().observes_filter("user_has_cap")
         && !ctx.hooks().observes_filter("map_meta_cap");
+    let skip_anon_writes = dedup
+        && wprs_auth::capabilities::CapabilityContext::current_user_id(ctx) == 0
+        && is_anon_readonly_item_route(route);
     let mut seen: Vec<(usize, bool)> = Vec::new();
     let mut allowed = Vec::with_capacity(methods.len());
     let check = handlers::Check {
         route,
+        request_method,
+        for_allow_header: true,
         matched,
         query: q,
         args,
         upload_type: None,
     };
     for method in methods {
+        if skip_anon_writes && *method != "GET" {
+            continue;
+        }
         if *method == "GET" && (route == "/" || index::NAMESPACE_ROUTES.contains(&route)) {
             allowed.push(*method);
             continue;
@@ -934,13 +1100,23 @@ pub(crate) fn target_hints<C: RestContext>(
         .iter()
         .position(|c| *c == b'#')
         .map_or(query, |at| &query[..at]);
-    let mut parsed = wprs_php::functions::parse_str(query).unwrap_or_default();
-    let api_root = url::rest_url(ctx, b"")?;
-    let route = if wprs_options::get(ctx, "permalink_structure", None)?.to_bool()
-        && href.starts_with(&api_root)
+    let mut parsed = if query.is_empty() {
+        PhpArray::new()
+    } else {
+        wprs_php::functions::parse_str(query).unwrap_or_default()
+    };
+    let has_permalinks = wprs_options::get(ctx, "permalink_structure", None)?.to_bool();
+    let api_root = if has_permalinks || ctx.hooks().observes_filter("rest_url") {
+        Some(url::rest_url(ctx, b"")?)
+    } else {
+        None
+    };
+    let route = if has_permalinks
+        && let Some(api_root) = api_root.as_deref()
+        && href.starts_with(api_root)
     {
         // Pretty permalinks on, and URL is under the API root.
-        let mut root = api_root.as_slice();
+        let mut root = api_root;
         while let [rest @ .., b'/' | b'\\'] = root {
             root = rest;
         }
@@ -973,6 +1149,12 @@ pub(crate) fn target_hints<C: RestContext>(
         return Ok(None);
     }
     require_unhooked(ctx, "rest_request_from_url")?;
+    if parsed.is_empty() && anon_no_cap_hooks(ctx) {
+        require_unhooked(ctx, "wp_client_side_media_processing_enabled")?;
+        if let Some(hint) = anon_item_target_hints(ctx, &route)? {
+            return Ok(Some(hint));
+        }
+    }
     let Some(matched) = match_route(ctx, &route, "GET")? else {
         return Ok(None);
     };
@@ -1354,38 +1536,53 @@ fn dispatch_with_query<C: RestContext + 'static>(
     }
     // has_valid_params and sanitize_params run before the permission check.
     let route_pattern = routes::ROUTES[matched.index].0;
-    let mut validation_args = get.clone();
-    if !plugins::is_route(route_pattern) {
-        for name in handlers::handler_validated_args(route_pattern, method) {
-            validation_args.remove(&Key::from_bytes(name.as_bytes().to_vec()));
+    let mut query = if method == "GET" {
+        match params::validate(ctx, route_pattern, method, get, &matched)? {
+            Ok(query) => query,
+            Err(mut response) => {
+                response.matched_route = Some(matched.index);
+                response.matched_state = Some(matched);
+                return Ok(Some(response));
+            }
         }
-    }
-    // User writes validate their editable arguments like users/me.
-    let creating_user = method == "POST" && route_pattern == "/wp/v2/users";
-    let updating_user = matches!(method, "POST" | "PUT" | "PATCH")
-        && matches!(
-            route_pattern,
-            r"/wp/v2/users/(?P<id>[\d]+)" | "/wp/v2/users/me"
-        );
-    let validation_route = if creating_user || updating_user {
-        validation_args.remove(&Key::from_bytes(b"context".to_vec()));
-        "/wp/v2/users/me"
     } else {
-        route_pattern
-    };
-    let mut query =
+        let mut validation_args = get.clone();
+        if !plugins::is_route(route_pattern) {
+            for name in handlers::handler_validated_args(route_pattern, method) {
+                validation_args.remove(&Key::from_bytes(name.as_bytes().to_vec()));
+            }
+        }
+        // User writes validate their editable arguments like users/me.
+        let creating_user = method == "POST" && route_pattern == "/wp/v2/users";
+        let updating_user = matches!(method, "POST" | "PUT" | "PATCH")
+            && matches!(
+                route_pattern,
+                r"/wp/v2/users/(?P<id>[\d]+)" | "/wp/v2/users/me"
+            );
+        let validation_route = if creating_user || updating_user {
+            validation_args.remove(&Key::from_bytes(b"context".to_vec()));
+            "/wp/v2/users/me"
+        } else {
+            route_pattern
+        };
         match params::validate(ctx, validation_route, method, &validation_args, &matched)? {
             Ok(query) => query,
             Err(mut response) => {
                 response.matched_route = Some(matched.index);
+                response.matched_state = Some(matched);
                 return Ok(Some(response));
             }
-        };
+        }
+    };
     // sanitize_params sanitizes each parameter type on its own; links read
     // the GET type only.
+    let mut url_validated: Option<params::Query> = None;
     if let Some(url) = query_params {
         match params::validate(ctx, routes::ROUTES[matched.index].0, method, url, &matched)? {
-            Ok(url_query) => query.raw = url_query.raw,
+            Ok(url_query) => {
+                query.raw = url_query.raw.clone();
+                url_validated = Some(url_query);
+            }
             Err(_) => return unsupported("invalid URL parameters under a GET JSON body"),
         }
     }
@@ -1403,6 +1600,7 @@ fn dispatch_with_query<C: RestContext + 'static>(
     {
         let mut response = handlers::missing_params_response(&missing);
         response.matched_route = Some(matched.index);
+        response.matched_state = Some(matched);
         return Ok(Some(response));
     }
     if matches!(method, "POST" | "PUT" | "PATCH")
@@ -1413,6 +1611,7 @@ fn dispatch_with_query<C: RestContext + 'static>(
         && let Some(mut response) = comment_note_meta::validate_params(get)
     {
         response.matched_route = Some(matched.index);
+        response.matched_state = Some(matched);
         return Ok(Some(response));
     }
     let files: &[(Vec<u8>, media_writes::UploadedFile)] =
@@ -1427,6 +1626,10 @@ fn dispatch_with_query<C: RestContext + 'static>(
         };
         if let Some(mut response) = check(ctx, &request)? {
             response.matched_route = Some(matched.index);
+            response.matched_state = Some(matched);
+            if method == "GET" {
+                response.matched_query = Some(url_validated.unwrap_or(query));
+            }
             return Ok(Some(response));
         }
     }
@@ -1436,7 +1639,15 @@ fn dispatch_with_query<C: RestContext + 'static>(
     let upload_type = multipart
         .and_then(|m| m.file.as_ref())
         .map(|f| f.mime.clone());
-    let allowed = permission(ctx, &matched, method, &query, get, upload_type.as_deref())?;
+    let allowed = permission(
+        ctx,
+        &matched,
+        method,
+        &query,
+        get,
+        upload_type.as_deref(),
+        false,
+    )?;
     let outcome: Outcome = match allowed {
         Err(error) => Ok(Err(error)),
         Ok(()) => {
@@ -1469,6 +1680,10 @@ fn dispatch_with_query<C: RestContext + 'static>(
         Err(error) => error.into_response_localized(ctx),
     };
     response.matched_route = Some(matched.index);
+    response.matched_state = Some(matched);
+    if method == "GET" {
+        response.matched_query = Some(url_validated.unwrap_or(query));
+    }
     Ok(Some(response))
 }
 
@@ -1578,7 +1793,8 @@ fn embed_request<C: RestContext + 'static>(ctx: &mut C, href: &[u8]) -> Result<V
     {
         get.insert(per_page, Value::Int(100));
     }
-    let response = dispatch(ctx, &route, "GET", &get)?;
+    let response = dispatch_request(ctx, &route, "GET", &get, None, false)?
+        .ok_or_else(|| RestError::Unsupported("REST embed dispatch without a response".into()))?;
     require_unhooked(ctx, "rest_post_dispatch")?;
     // response_to_data($response, false).
     let mut data = response.data;
@@ -1601,48 +1817,58 @@ pub(crate) fn send_allow_header<C: RestContext + 'static>(
     result: &mut RestResponse,
 ) -> Result<(), RestError> {
     if let Some(index) = result.matched_route {
-        let matched = match_route(ctx, route, if method == "OPTIONS" { "*" } else { method })?
-            .filter(|m| m.index == index)
-            .ok_or_else(|| RestError::Unsupported("rematching REST route".into()))?;
-        // Successful post writes and term creates/updates set the request's
-        // context to 'edit' before rest_send_allow_header runs.
-        let mut allow_get = get.clone();
-        let route_pattern = routes::ROUTES[matched.index].0;
-        let term_route = route_pattern.starts_with("/wp/v2/categories")
-            || route_pattern.starts_with("/wp/v2/tags");
-        // A comment create sets 'edit' only for moderators.
-        let comment_view = route_pattern == "/wp/v2/comments"
-            && method == "POST"
-            && !can(ctx, b"moderate_comments", &[])?;
-        if !matches!(method, "GET" | "OPTIONS")
-            && result.status < 300
-            && !(term_route && method == "DELETE")
-            && !(method == "DELETE"
-                && matches!(
-                    route_pattern,
-                    r"/wp/v2/users/(?P<id>[\d]+)"
-                        | "/wp/v2/users/me"
-                        | r"/wp/v2/posts/(?P<parent>[\d]+)/revisions/(?P<id>[\d]+)"
-                        | r"/wp/v2/pages/(?P<parent>[\d]+)/revisions/(?P<id>[\d]+)"
-                ))
-        {
-            allow_get.insert(
-                Key::from_bytes(b"context".to_vec()),
-                text(if comment_view { b"view" } else { b"edit" }),
-            );
-        }
-        // User updates validate their editable arguments like users/me.
-        let validate_route = if route_pattern == r"/wp/v2/users/(?P<id>[\d]+)"
-            && matches!(method, "POST" | "PUT" | "PATCH")
-        {
-            "/wp/v2/users/me"
-        } else {
-            route_pattern
+        let matched = match result.matched_state.take().filter(|m| m.index == index) {
+            Some(m) => m,
+            None => match_route(ctx, route, if method == "OPTIONS" { "*" } else { method })?
+                .filter(|m| m.index == index)
+                .ok_or_else(|| RestError::Unsupported("rematching REST route".into()))?,
         };
-        let q = match params::validate(ctx, validate_route, method, &allow_get, &matched)? {
-            Ok(q) => q,
-            // Invalid parameters: permission callbacks still see the request.
-            Err(_) => params::Query::defaults(&allow_get),
+        let route_pattern = routes::ROUTES[matched.index].0;
+        let q = if matches!(method, "GET" | "OPTIONS")
+            && arguments.is_none()
+            && let Some(q) = result.matched_query.take()
+        {
+            q
+        } else {
+            // Successful post writes and term creates/updates set the request's
+            // context to 'edit' before rest_send_allow_header runs.
+            let mut allow_get = get.clone();
+            let term_route = route_pattern.starts_with("/wp/v2/categories")
+                || route_pattern.starts_with("/wp/v2/tags");
+            // A comment create sets 'edit' only for moderators.
+            let comment_view = route_pattern == "/wp/v2/comments"
+                && method == "POST"
+                && !can(ctx, b"moderate_comments", &[])?;
+            if !matches!(method, "GET" | "OPTIONS")
+                && result.status < 300
+                && !(term_route && method == "DELETE")
+                && !(method == "DELETE"
+                    && matches!(
+                        route_pattern,
+                        r"/wp/v2/users/(?P<id>[\d]+)"
+                            | "/wp/v2/users/me"
+                            | r"/wp/v2/posts/(?P<parent>[\d]+)/revisions/(?P<id>[\d]+)"
+                            | r"/wp/v2/pages/(?P<parent>[\d]+)/revisions/(?P<id>[\d]+)"
+                    ))
+            {
+                allow_get.insert(
+                    Key::from_bytes(b"context".to_vec()),
+                    text(if comment_view { b"view" } else { b"edit" }),
+                );
+            }
+            // User updates validate their editable arguments like users/me.
+            let validate_route = if route_pattern == r"/wp/v2/users/(?P<id>[\d]+)"
+                && matches!(method, "POST" | "PUT" | "PATCH")
+            {
+                "/wp/v2/users/me"
+            } else {
+                route_pattern
+            };
+            match params::validate(ctx, validate_route, method, &allow_get, &matched)? {
+                Ok(q) => q,
+                // Invalid parameters: permission callbacks still see the request.
+                Err(_) => params::Query::defaults(&allow_get),
+            }
         };
         // The permission callbacks see the request's own arguments; GET
         // requests keep the URL-parameter-only checks of the ported reads.
@@ -1725,6 +1951,18 @@ struct Auth {
 
 /// wp_get_current_user over the request cookies (HTTP or HTTPS).
 fn authenticate<C: RestContext>(ctx: &mut C) -> Result<Auth, RestError> {
+    if !ctx.hooks().observes_filter("determine_current_user")
+        && !ctx.hooks().observes_filter("auth_cookie_malformed")
+        && !ctx
+            .cookie_names()
+            .iter()
+            .any(|name| name.starts_with(b"wordpress_"))
+    {
+        return Ok(Auth {
+            user_id: 0,
+            token: Vec::new(),
+        });
+    }
     let siteurl = string_of(wprs_options::get(ctx, "siteurl", None)?, "siteurl")?;
     let names = wprs_auth::cookie::CookieNames::new(&siteurl);
     let is_https = ctx.is_ssl() || siteurl.starts_with(b"https://");
@@ -1788,20 +2026,11 @@ pub fn serve<C: RestContext + 'static>(
         .filter(|callback| callback.to_bool())
         .cloned();
     // HTTP method override for clients that can't use PUT/PATCH/DELETE:
-    // $_GET['_method'] first, then X-HTTP-Method-Override
-    // (WP_REST_Request::set_method upper-cases it).
-    let mut method_overridden = false;
-    let method = match get.get(&Key::from_bytes(b"_method".to_vec())) {
-        Some(Value::String(m)) => String::from_utf8_lossy(m).to_ascii_uppercase(),
-        Some(_) => return unsupported("non-string _method"),
-        None => match ctx.method_override() {
-            Some(m) => {
-                method_overridden = true;
-                String::from_utf8_lossy(&m).to_ascii_uppercase()
-            }
-            None => ctx.request_method().to_string(),
-        },
-    };
+    // $_GET['_method'] first, then X-HTTP-Method-Override — ONLY on HTTP POST
+    // requests so GET cannot masquerade as a write.
+    let header_override = ctx.method_override();
+    let (method, method_overridden) =
+        resolve_rest_method(ctx.request_method(), get, header_override.as_deref())?;
     if !matches!(
         method.as_str(),
         "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
@@ -1965,9 +2194,25 @@ pub fn serve<C: RestContext + 'static>(
             }
         }
     }
+    let mut plugin_handled = false;
     let mut result = match auth_error {
         Some(error) => error.into_response_localized(ctx),
-        None => dispatch(ctx, &route, &method, get)?,
+        None => {
+            let handler_method = if head { "GET" } else { method.as_str() };
+            match ctx.plugin_rest_dispatch(&route, handler_method, get)? {
+                Some(plugin) => {
+                    plugin_handled = true;
+                    let mut response = RestResponse::new(plugin.data);
+                    response.status = plugin.status;
+                    for (name, value) in plugin.headers {
+                        response.header(&name, value, true);
+                    }
+                    response.links_checked = true;
+                    response
+                }
+                None => dispatch(ctx, &route, &method, get)?,
+            }
+        }
     };
     if let Some(raw_body) = result.raw_body.take() {
         for (name, value) in &result.headers {
@@ -1983,7 +2228,9 @@ pub fn serve<C: RestContext + 'static>(
     // (a no-op without `_fields`).
     require_unhooked(ctx, "rest_post_dispatch")?;
     let handler_method = if head { "GET" } else { &method };
-    send_allow_header(ctx, &route, handler_method, get, None, &mut result)?;
+    if !plugin_handled {
+        send_allow_header(ctx, &route, handler_method, get, None, &mut result)?;
+    }
     let enveloped = get.get(&Key::from_bytes(b"_envelope".to_vec())).is_some();
     if enveloped {
         if route == oembed::EMBED.as_bytes() {
@@ -2065,11 +2312,52 @@ pub fn serve<C: RestContext + 'static>(
                 "Access-Control-Allow-Origin",
                 String::from_utf8_lossy(&origin).into_owned(),
             );
-            send_header(
-                &mut headers,
-                "Access-Control-Allow-Methods",
-                "OPTIONS, GET, POST, PUT, PATCH, DELETE".into(),
-            );
+            let existing_methods = headers
+                .iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case("Access-Control-Allow-Methods"))
+                .map(|(_, v)| v.as_str());
+            let mut allow_methods = existing_methods
+                .map(parse_cors_methods_str)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| {
+                    vec![
+                        "OPTIONS".to_string(),
+                        "GET".to_string(),
+                        "POST".to_string(),
+                        "PUT".to_string(),
+                        "PATCH".to_string(),
+                        "DELETE".to_string(),
+                    ]
+                });
+            let default_val = list(allow_methods.iter().map(|m| text(m.as_bytes())).collect());
+            let filtered = apply_filters(ctx, "rest_allowed_cors_methods", default_val, &[]);
+            match filtered {
+                Value::Array(arr) => {
+                    let joined: Vec<String> = arr
+                        .iter()
+                        .filter_map(|(_, v)| match v {
+                            Value::String(s) => Some(String::from_utf8_lossy(s).into_owned()),
+                            _ => None,
+                        })
+                        .collect();
+                    allow_methods = parse_cors_methods_str(&joined.join(","));
+                }
+                Value::String(s) => {
+                    allow_methods = parse_cors_methods_str(&String::from_utf8_lossy(&s));
+                }
+                _ => {}
+            }
+            if !allow_methods.is_empty() {
+                send_header(
+                    &mut headers,
+                    "Access-Control-Allow-Methods",
+                    allow_methods.join(", "),
+                );
+            } else {
+                headers
+                    .retain(|(name, _)| !name.eq_ignore_ascii_case("Access-Control-Allow-Methods"));
+            }
             send_header(
                 &mut headers,
                 "Access-Control-Allow-Credentials",
@@ -2232,4 +2520,172 @@ pub fn preload<C: RestContext + 'static>(
         }
     }
     Ok(Value::Array(memo))
+}
+
+/// Parses a comma- or whitespace-separated list of HTTP method tokens
+/// matching RFC 9110 §9.1 (`^[!#$%&'*+.^_`|~0-9A-Za-z-]+$`), preserving order
+/// and dropping duplicates and invalid entries (`rest_send_cors_headers`, `@since 7.2.0`).
+pub(crate) fn parse_cors_methods_str(raw: &str) -> Vec<String> {
+    let is_token = |s: &str| {
+        !s.is_empty()
+            && s.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                            | b'-'
+                    )
+            })
+    };
+    let mut out = Vec::new();
+    for part in raw.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+        if is_token(part) && !out.iter().any(|existing: &String| existing == part) {
+            out.push(part.to_owned());
+        }
+    }
+    out
+}
+
+/// Resolve the effective REST HTTP method and whether an override was applied.
+///
+/// `_method` and `X-HTTP-Method-Override` are ONLY honored on HTTP `POST`
+/// requests (matching `resolve_plugin_rest_method` and preventing write-via-GET
+/// or permission-callback desynchronization).
+pub(crate) fn resolve_rest_method(
+    raw_method: &str,
+    get: &PhpArray,
+    header_override: Option<&[u8]>,
+) -> Result<(String, bool), RestError> {
+    if !raw_method.eq_ignore_ascii_case("POST") {
+        return Ok((raw_method.to_ascii_uppercase(), false));
+    }
+    match get.get(&Key::from_bytes(b"_method".to_vec())) {
+        Some(Value::String(m)) if !m.is_empty() => {
+            Ok((String::from_utf8_lossy(m).to_ascii_uppercase(), true))
+        }
+        Some(Value::String(_)) => match header_override.filter(|m| !m.is_empty()) {
+            Some(m) => Ok((String::from_utf8_lossy(m).to_ascii_uppercase(), true)),
+            None => Ok((raw_method.to_ascii_uppercase(), false)),
+        },
+        Some(_) => unsupported("non-string _method"),
+        None => match header_override.filter(|m| !m.is_empty()) {
+            Some(m) => Ok((String::from_utf8_lossy(m).to_ascii_uppercase(), true)),
+            None => Ok((raw_method.to_ascii_uppercase(), false)),
+        },
+    }
+}
+
+#[cfg(test)]
+mod cors_methods_tests {
+    use super::parse_cors_methods_str;
+
+    #[test]
+    fn parses_valid_unique_http_method_tokens() {
+        assert_eq!(
+            parse_cors_methods_str("GET, POST, GET, PUT, invalid method, BAD/TOKEN, MKCOL"),
+            vec!["GET", "POST", "PUT", "invalid", "method", "MKCOL"]
+        );
+        assert!(parse_cors_methods_str("  , /bad, (nope) ").is_empty());
+    }
+
+    #[test]
+    fn anon_target_hints_route_parsing_and_readonly_classification() {
+        use super::{
+            allow_get_hint, is_anon_readonly_item_route, parse_positive_item_id,
+            strip_ascii_prefix_ci,
+        };
+        assert_eq!(
+            strip_ascii_prefix_ci(b"/wp/v2/posts/42", b"/wp/v2/posts/")
+                .and_then(parse_positive_item_id),
+            Some(42)
+        );
+        assert_eq!(
+            strip_ascii_prefix_ci(b"/WP/V2/POSTS/7", b"/wp/v2/posts/")
+                .and_then(parse_positive_item_id),
+            Some(7)
+        );
+        assert_eq!(
+            strip_ascii_prefix_ci(b"/wp/v2/posts/0", b"/wp/v2/posts/")
+                .and_then(parse_positive_item_id),
+            None
+        );
+        assert_eq!(
+            strip_ascii_prefix_ci(b"/wp/v2/posts/42/revisions", b"/wp/v2/posts/")
+                .and_then(parse_positive_item_id),
+            None
+        );
+        assert!(is_anon_readonly_item_route(r"/wp/v2/posts/(?P<id>[\d]+)"));
+        assert!(is_anon_readonly_item_route(
+            r"/wp/v2/comments/(?P<id>[\d]+)"
+        ));
+        // Collection comment route allows anonymous POST when comments are open.
+        assert!(!is_anon_readonly_item_route("/wp/v2/comments"));
+        let hint = allow_get_hint();
+        let super::Value::Array(map) = hint else {
+            panic!("expected assoc array");
+        };
+        let Some(super::Value::Array(allow)) = map.get(&super::Key::from_bytes(b"allow".to_vec()))
+        else {
+            panic!("expected allow list");
+        };
+        assert_eq!(
+            allow.get(&super::Key::Int(0)),
+            Some(&super::Value::String(b"GET".to_vec()))
+        );
+    }
+
+    #[test]
+    fn method_override_only_applies_to_post_and_marks_overridden() {
+        use super::{Key, PhpArray, Value, resolve_rest_method};
+
+        let mut get_with_method = PhpArray::new();
+        get_with_method.insert(
+            Key::from_bytes(b"_method".to_vec()),
+            Value::String(b"DELETE".to_vec()),
+        );
+
+        // HTTP GET must NEVER honor _method or X-HTTP-Method-Override.
+        assert_eq!(
+            resolve_rest_method("GET", &get_with_method, Some(b"POST")).unwrap(),
+            ("GET".to_string(), false)
+        );
+        assert_eq!(
+            resolve_rest_method("GET", &PhpArray::new(), Some(b"PUT")).unwrap(),
+            ("GET".to_string(), false)
+        );
+        assert_eq!(
+            resolve_rest_method("HEAD", &get_with_method, Some(b"POST")).unwrap(),
+            ("HEAD".to_string(), false)
+        );
+
+        // HTTP POST honors $_GET['_method'] first and sets method_overridden = true.
+        assert_eq!(
+            resolve_rest_method("POST", &get_with_method, Some(b"PUT")).unwrap(),
+            ("DELETE".to_string(), true)
+        );
+
+        // HTTP POST honors X-HTTP-Method-Override when $_GET['_method'] is absent.
+        assert_eq!(
+            resolve_rest_method("POST", &PhpArray::new(), Some(b"patch")).unwrap(),
+            ("PATCH".to_string(), true)
+        );
+
+        // Plain POST without override stays POST with method_overridden = false.
+        assert_eq!(
+            resolve_rest_method("POST", &PhpArray::new(), None).unwrap(),
+            ("POST".to_string(), false)
+        );
+    }
 }
