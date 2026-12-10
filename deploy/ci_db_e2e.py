@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live WPRS end-to-end smoke test for SQLite and PostgreSQL backends."""
+"""Live WPRS end-to-end smoke test for SQLite, PostgreSQL and MySQL backends."""
 
 import argparse
 import http.client
@@ -37,7 +37,7 @@ def http_req(port, path, method='GET', body=b'', cookie='', headers=None):
     return resp.status, raw_hdrs, data
 
 
-def run_suite(root: Path, binary: Path, driver: str, postgres_url: str = ''):
+def run_suite(root: Path, binary: Path, driver: str, postgres_url: str = '', mysql_url: str = ''):
     td = Path(tempfile.mkdtemp(prefix=f'wprs-{driver}-e2e-'))
     try:
         port = free_port()
@@ -49,6 +49,9 @@ def run_suite(root: Path, binary: Path, driver: str, postgres_url: str = ''):
         elif driver == 'postgres':
             db_block = f'[database]\ndriver = "postgres"\nurl = "{postgres_url}"\nprefix = "wp_"\n'
             title = 'Postgres WPRS'
+        elif driver == 'mysql':
+            db_block = f'[database]\ndriver = "mysql"\nurl = "{mysql_url}"\nprefix = "wp_"\n'
+            title = 'MySQL WPRS'
         else:
             raise ValueError(f'Unsupported driver: {driver}')
 
@@ -116,9 +119,15 @@ NONCE_SALT = "{'2'*64}"
         )
 
         print(f'[{driver}] 3. Serving WPRS on {url}...', flush=True)
+        site_root = td / 'site'
+        content = site_root / 'wp-content'
+        content.mkdir(parents=True)
+        for folder in ('themes', 'plugins'):
+            (content / folder).symlink_to(root / 'wp-content' / folder, target_is_directory=True)
+        (site_root / 'assets').symlink_to(root / 'assets', target_is_directory=True)
         log = (td / 'serve.log').open('w')
         proc = subprocess.Popen(
-            [str(binary), 'serve', '--config', str(cfg), '--root', str(root), '--listen', f'127.0.0.1:{port}', '--workers', '4'],
+            [str(binary), 'serve', '--config', str(cfg), '--root', str(site_root), '--listen', f'127.0.0.1:{port}', '--workers', '4'],
             cwd=root,
             stdout=log,
             stderr=log,
@@ -234,6 +243,43 @@ NONCE_SALT = "{'2'*64}"
             assert pos != -1
             end = post_html.find(b'"', pos + 9)
             nonce = post_html[pos + 9:end].decode()
+
+            st, headers, _ = http_req(port, '/favicon.ico')
+            assert st == 302
+            assert {k.lower(): v for k, v in headers}['location'].endswith(
+                '/wp-includes/images/w-logo-gray-white-bg.png'
+            )
+            st, _, media = http_req(
+                port, '/wp-json/wp/v2/media', method='POST',
+                body=(root / 'wp-content/themes/twentytwentythree/screenshot.png').read_bytes(),
+                cookie=auth_cookie,
+                headers={
+                    'Content-Type': 'image/png',
+                    'Content-Disposition': 'attachment; filename="site-icon.png"',
+                    'X-WP-Nonce': nonce,
+                },
+            )
+            assert st == 201, f'[{driver}] upload site icon failed: {st} {media[:300]}'
+            icon_id = json.loads(media)['id']
+            st, _, settings = http_req(
+                port, '/wp-json/wp/v2/settings', method='POST',
+                body=json.dumps({'site_icon': icon_id}).encode(),
+                cookie=auth_cookie,
+                headers={'Content-Type': 'application/json', 'X-WP-Nonce': nonce},
+            )
+            assert st == 200 and json.loads(settings)['site_icon'] == icon_id, settings[:300]
+            st, headers, _ = http_req(port, '/favicon.ico')
+            assert st == 302
+            icon_url = {k.lower(): v for k, v in headers}['location']
+            assert '/wp-content/uploads/' in icon_url and 'site-icon' in icon_url, icon_url
+            st, _, icon = http_req(port, icon_url.removeprefix(url))
+            assert st == 200 and icon.startswith(b'\x89PNG\r\n\x1a\n')
+            st, _, home = http_req(port, '/')
+            assert st == 200
+            assert f'<link rel="icon" href="{icon_url}" sizes="32x32" />'.encode() in home
+            assert b'sizes="192x192"' in home
+            assert b'<link rel="apple-touch-icon"' in home
+            assert b'<meta name="msapplication-TileImage"' in home
 
             st, _, created = http_req(
                 port, '/wp-json/wp/v2/posts', method='POST',
@@ -396,6 +442,51 @@ NONCE_SALT = "{'2'*64}"
                 headers={'X-WP-Nonce': nonce},
             )
             assert st == 200
+
+            st, _, media = http_req(
+                port, '/wp-json/wp/v2/media', method='POST',
+                body=(root / 'wp-content/themes/twentytwentythree/screenshot.png').read_bytes(),
+                cookie=auth_cookie,
+                headers={
+                    'Content-Type': 'image/png',
+                    'Content-Disposition': 'attachment; filename="site-icon.png"',
+                    'X-WP-Nonce': nonce,
+                },
+            )
+            assert st == 201, f'[{driver}] upload site icon failed: {st} {media[:300]}'
+            icon = json.loads(media)
+            settings_path = '/wp-admin/options-general.php'
+            for value in (icon['id'], 'false'):
+                st, _, settings = http_req(port, settings_path, cookie=auth_cookie)
+                assert st == 200, settings[:300]
+                settings_nonce = re.search(rb'name="_wpnonce" value="([^"]+)"', settings)
+                assert settings_nonce
+                st, _, response = http_req(
+                    port, '/wp-admin/options.php', method='POST',
+                    body=urlencode({
+                        'action': 'update', 'option_page': 'general',
+                        '_wpnonce': settings_nonce[1].decode(),
+                        '_wp_http_referer': settings_path,
+                        'blogname': title, 'home': url, 'siteurl': url,
+                        'admin_email': 'admin@example.test',
+                        'site_icon': value,
+                    }).encode(),
+                    cookie=auth_cookie,
+                    headers={'Content-Type': 'application/x-www-form-urlencoded'},
+                )
+                assert st == 302, f'[{driver}] save site icon failed: {st} {response[:300]}'
+                st, _, settings = http_req(port, settings_path, cookie=auth_cookie)
+                assert st == 200, settings[:300]
+                if value == icon['id']:
+                    assert b'site-icon-preview settings has-site-icon' in settings
+                    for preview in ('app', 'browser'):
+                        assert f'id="{preview}-icon-preview" src="{icon["source_url"]}"'.encode() in settings
+                    assert b'data-state="1"' in settings
+                    assert b'remove-site-icon hidden' not in settings
+                else:
+                    assert b'site-icon-preview settings hidden' in settings
+                    assert b'id="app-icon-preview" src=""' in settings
+                    assert b'remove-site-icon hidden' in settings
             print(f'[{driver}] ALL LIVE WPRS E2E CHECKS PASSED!', flush=True)
         finally:
             proc.terminate()
@@ -408,11 +499,12 @@ NONCE_SALT = "{'2'*64}"
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', required=True)
-    parser.add_argument('--driver', choices=['sqlite', 'postgres'], required=True)
+    parser.add_argument('--driver', choices=['sqlite', 'postgres', 'mysql'], required=True)
     parser.add_argument('--postgres-url', default='')
+    parser.add_argument('--mysql-url', default='')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    run_suite(root, Path(args.binary).resolve(), args.driver, args.postgres_url)
+    run_suite(root, Path(args.binary).resolve(), args.driver, args.postgres_url, args.mysql_url)
 
 
 if __name__ == '__main__':

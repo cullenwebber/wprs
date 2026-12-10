@@ -66,13 +66,12 @@ fn php_gettype(v: &Value) -> &'static str {
 
 fn random_hex_16() -> String {
     let mut seed = [0u8; 16];
-    let mut got_os_rand = false;
     #[cfg(unix)]
-    if let Ok(mut f) = File::open("/dev/urandom")
-        && f.read_exact(&mut seed).is_ok()
-    {
-        got_os_rand = true;
-    }
+    let got_os_rand = File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut seed))
+        .is_ok();
+    #[cfg(not(unix))]
+    let got_os_rand = false;
     if !got_os_rand {
         use sha2::{Digest, Sha256};
         use std::collections::hash_map::RandomState;
