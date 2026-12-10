@@ -242,8 +242,8 @@ fn php_basename(path: &str) -> String {
 }
 
 fn php_dirname(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    match trimmed.rfind('/') {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
         Some(0) => "/".to_owned(),
         Some(pos) => trimmed[..pos].to_owned(),
         None => ".".to_owned(),
@@ -1236,9 +1236,9 @@ impl PclZipArchive {
                     }
                 }
             } else {
-                let dir_to_check = if is_folder || fname.ends_with('/') {
+                let dir_to_check = if is_folder || fname.ends_with(['/', '\\']) {
                     fname.clone()
-                } else if !fname.contains('/') {
+                } else if !fname.contains(['/', '\\']) {
                     String::new()
                 } else {
                     php_dirname(&fname)
@@ -1371,14 +1371,14 @@ impl PclZipArchive {
         self.priv_disable_magic_quotes();
 
         let mut p_path = path.to_owned();
-        let is_win_drive = p_path.len() >= 3 && &p_path[1..3] == ":/";
+        let is_win_drive = p_path.len() >= 3 && matches!(&p_path[1..3], ":/" | ":\\");
         if p_path.is_empty()
             || (!p_path.starts_with('/') && !p_path.starts_with("../") && !is_win_drive)
         {
             p_path = format!("./{p_path}");
         }
         if p_path != "./" && p_path != "/" {
-            while p_path.ends_with('/') {
+            while p_path.ends_with(['/', '\\']) {
                 p_path.pop();
             }
         }
