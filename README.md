@@ -25,7 +25,7 @@ Compiled directly into the binary — zero external dependencies, enable from **
 | **`wprs-smtp`** | WP Mail SMTP parity (Cloudflare Email, Resend, SES, Postmark, Brevo, Mailgun, SendGrid, Gmail/M365 OAuth, failover, smart routing, encrypted secrets, email logs) |
 | **`wprs-security`** | Custom login URL, XML-RPC toggle, user enumeration blocking, security headers, and IPv4/IPv6 brute-force lockouts |
 
-### Write Plugins & Themes in Any Language
+### Write Plugins & Themes in 12 Languages
 
 Build sandboxed WASM drop-in plugins and themes in **12 languages** — **TypeScript, JavaScript, Python, PHP 8.x, Ruby, Lua, Go, Rust, C#, C/C++, Zig, or AssemblyScript** — with full access to WordPress hooks, filters, REST routes, shortcodes, blocks, SCF, and Commerce:
 
@@ -181,7 +181,7 @@ cargo test -p wprs-e2e --test e2e -- --nocapture
 ## Documentation
 
 - [Writing Plugins (12 Languages)](docs/writing-plugins.md)
-- [Writing Themes (Any Language)](docs/writing-themes.md)
+- [Writing Themes (12 Languages)](docs/writing-themes.md)
 - [Extensions & `wp-content/` Layout](docs/EXTENSIONS.md)
 - [Built-in Updates](docs/updates.md)
 - [Deployment Guide](docs/DEPLOY.md)
