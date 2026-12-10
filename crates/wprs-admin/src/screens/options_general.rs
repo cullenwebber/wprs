@@ -249,7 +249,6 @@ pub(crate) fn prepare(ctx: &mut Ctx, admin: &mut Admin) -> Result<std::result::R
         "default_role_dropdown_excluded_roles",
         "date_formats",
         "time_formats",
-        "get_site_icon_url",
     ] {
         require_unhooked(ctx, hook)?;
     }
@@ -278,14 +277,81 @@ pub(crate) fn render(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
     if admin.can(ctx, "upload_files")? {
         super::media_enqueue::wp_enqueue_media(ctx, admin, None)?;
         admin.enqueue_script("site-icon")?;
-        // has_site_icon() is false: the site icon is unset (refused above).
-        out.push_str("<tr class=\"hide-if-no-js site-icon-section\">\n<th scope=\"row\">Site Icon</th>\n<td>\n\t\n\t<style>\n\t:root {\n\t\t--site-icon-url: url( '' );\n\t}\n\t</style>\n\n\t<div id=\"site-icon-preview\" class=\"site-icon-preview settings  hidden\">\n\t\t<div class=\"direction-wrap\">\n\t\t\t<img id=\"app-icon-preview\" src=\"\" class=\"app-icon-preview\" alt=\"\" />\n\t\t\t<div class=\"site-icon-preview-browser\">\n\t\t\t\t<svg role=\"img\" aria-hidden=\"true\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\" class=\"browser-buttons\"><path fill-rule=\"evenodd\" clip-rule=\"evenodd\" d=\"M0 20a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm18 0a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm24-6a6 6 0 1 0 0 12 6 6 0 0 0 0-12Z\" /></svg>\n\t\t\t\t<div class=\"site-icon-preview-tab\">\n\t\t\t\t\t<img id=\"browser-icon-preview\" src=\"\" class=\"browser-icon-preview\" alt=\"\" />\n\t\t\t\t\t<div class=\"site-icon-preview-site-title\" id=\"site-icon-preview-site-title\" aria-hidden=\"true\">");
+        let icon_id = option(ctx, "site_icon")?.to_int();
+        let icon_url = wprs_theme::page::site_icon_url(ctx, 512).map_err(|e| e.to_string())?;
+        let icon_src = esc_url(ctx, &icon_url)?;
+        let has_icon = !icon_src.is_empty();
+        let (
+            preview_class,
+            button_class,
+            alternate_class,
+            button_state,
+            button_label,
+            remove_hidden,
+        ) = if has_icon {
+            (
+                "has-site-icon",
+                "button",
+                "upload-button button-hero button",
+                "1",
+                "Change Site Icon",
+                "",
+            )
+        } else {
+            (
+                "hidden",
+                "upload-button button-hero button",
+                "button",
+                "",
+                "Choose a Site Icon",
+                " hidden",
+            )
+        };
+        let (app_alt, browser_alt, css_url) = if has_icon {
+            let alt = super::edit_form_attachment::attachment_alt(ctx, icon_id)?;
+            let description = if alt.is_empty() {
+                let path = icon_url
+                    .split(|b| matches!(b, b'?' | b'#'))
+                    .next()
+                    .unwrap_or_default();
+                let filename = path.rsplit(|b| *b == b'/').next().unwrap_or_default();
+                format!(
+                    "The current image has no alternative text. The file name is: {}",
+                    lossy(filename)
+                )
+            } else {
+                format!("Current image: {}", lossy(&alt))
+            };
+            let css_url =
+                wprs_formatting::url::sanitize_url(ctx, Value::String(icon_url), Value::Null)
+                    .map_err(|e| e.to_string())?
+                    .to_string_bytes();
+            // A quoted CSS string in a raw HTML style element.
+            let css_url = lossy(&css_url)
+                .replace('\\', "\\5c ")
+                .replace('\'', "\\27 ")
+                .replace('<', "\\3c ")
+                .replace('\n', "\\a ")
+                .replace('\r', "\\d ")
+                .replace('\x0c', "\\c ");
+            (
+                esc_attr(ctx, format!("App icon preview: {description}").as_bytes())?,
+                esc_attr(
+                    ctx,
+                    format!("Browser icon preview: {description}").as_bytes(),
+                )?,
+                css_url,
+            )
+        } else {
+            (String::new(), String::new(), String::new())
+        };
+        out.push_str(&format!("<tr class=\"hide-if-no-js site-icon-section\">\n<th scope=\"row\">Site Icon</th>\n<td>\n\t\n\t<style>\n\t:root {{\n\t\t--site-icon-url: url( '{css_url}' );\n\t}}\n\t</style>\n\n\t<div id=\"site-icon-preview\" class=\"site-icon-preview settings {preview_class}\">\n\t\t<div class=\"direction-wrap\">\n\t\t\t<img id=\"app-icon-preview\" src=\"{icon_src}\" class=\"app-icon-preview\" alt=\"{app_alt}\" />\n\t\t\t<div class=\"site-icon-preview-browser\">\n\t\t\t\t<svg role=\"img\" aria-hidden=\"true\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\" class=\"browser-buttons\"><path fill-rule=\"evenodd\" clip-rule=\"evenodd\" d=\"M0 20a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm18 0a6 6 0 1 1 12 0 6 6 0 0 1-12 0Zm24-6a6 6 0 1 0 0 12 6 6 0 0 0 0-12Z\" /></svg>\n\t\t\t\t<div class=\"site-icon-preview-tab\">\n\t\t\t\t\t<img id=\"browser-icon-preview\" src=\"{icon_src}\" class=\"browser-icon-preview\" alt=\"{browser_alt}\" />\n\t\t\t\t\t<div class=\"site-icon-preview-site-title\" id=\"site-icon-preview-site-title\" aria-hidden=\"true\">"));
         out.push_str(&lossy(&crate::login::bloginfo_display(
             ctx, "name", "blogname",
         )?));
         out.push_str("</div>\n\t\t\t\t\t\t<svg role=\"img\" aria-hidden=\"true\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\" class=\"close-button\">\n\t\t\t\t\t\t\t<path d=\"M12 13.0607L15.7123 16.773L16.773 15.7123L13.0607 12L16.773 8.28772L15.7123 7.22706L12 10.9394L8.28771 7.22705L7.22705 8.28771L10.9394 12L7.22706 15.7123L8.28772 16.773L12 13.0607Z\" />\n\t\t\t\t\t\t</svg>\n\t\t\t\t\t</div>\n\t\t\t\t</div>\n\t\t\t</div>\n\t\t</div>\n\t</div>\n\n\t<input type=\"hidden\" name=\"site_icon\" id=\"site_icon_hidden_field\" value=\"");
         out.push_str(&form_option(ctx, "site_icon")?);
-        out.push_str("\" />\n\t<div class=\"site-icon-action-buttons\">\n\t\t<button type=\"button\"\n\t\t\tid=\"choose-from-library-button\"\n\t\t\tclass=\"upload-button button-hero button\"\n\t\t\tdata-alt-classes=\"button\"\n\t\t\tdata-size=\"512\"\n\t\t\tdata-choose-text=\"Choose a Site Icon\"\n\t\t\tdata-update-text=\"Change Site Icon\"\n\t\t\tdata-update=\"Set as Site Icon\"\n\t\t\tdata-state=\"\"\n\n\t\t>\n\t\t\t\t\t\t\tChoose a Site Icon\t\t\t\t\t</button>\n\t\t<button\n\t\t\tid=\"js-remove-site-icon\"\n\t\t\ttype=\"button\"\n\t\t\tclass=\"button button-secondary reset remove-site-icon hidden\"\t\t>\n\t\t\tRemove Site Icon\t\t</button>\n\t</div>\n\n\t<p class=\"description\">\n\t\tThe Site Icon is what you see in browser tabs, bookmark bars, and within the WPRS mobile apps. It should be square and at least <strong>512 by 512</strong> pixels.\t</p>\n\n</td>\n</tr>\n\n\t");
+        out.push_str(&format!("\" />\n\t<div class=\"site-icon-action-buttons\">\n\t\t<button type=\"button\"\n\t\t\tid=\"choose-from-library-button\"\n\t\t\tclass=\"{button_class}\"\n\t\t\tdata-alt-classes=\"{alternate_class}\"\n\t\t\tdata-size=\"512\"\n\t\t\tdata-choose-text=\"Choose a Site Icon\"\n\t\t\tdata-update-text=\"Change Site Icon\"\n\t\t\tdata-update=\"Set as Site Icon\"\n\t\t\tdata-state=\"{button_state}\"\n\n\t\t>\n\t\t\t\t\t\t\t{button_label}\t\t\t\t\t</button>\n\t\t<button\n\t\t\tid=\"js-remove-site-icon\"\n\t\t\ttype=\"button\"\n\t\t\tclass=\"button button-secondary reset remove-site-icon{remove_hidden}\"\t\t>\n\t\t\tRemove Site Icon\t\t</button>\n\t</div>\n\n\t<p class=\"description\">\n\t\tThe Site Icon is what you see in browser tabs, bookmark bars, and within the WPRS mobile apps. It should be square and at least <strong>512 by 512</strong> pixels.\t</p>\n\n</td>\n</tr>\n\n\t"));
     }
     let site_url_constant = ctx.wp_constants.contains_key("WP_SITEURL");
     let home_constant = ctx.wp_constants.contains_key("WP_HOME");

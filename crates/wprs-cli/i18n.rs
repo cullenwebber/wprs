@@ -286,18 +286,18 @@ fn parse_po(content: &str) -> PoCatalog {
             field = Field::None;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("#~") {
-            let rest = rest.trim();
+        let obsolete = trimmed.strip_prefix("#~");
+        let trimmed = obsolete.map_or(trimmed, str::trim_start);
+        if matches!(field, Field::Translation | Field::PluralTranslation(_))
+            && !trimmed.starts_with('"')
+            && !trimmed.starts_with("msgstr[")
+        {
+            flush(&mut catalog, &mut cur, &mut has_data);
+            field = Field::None;
+        }
+        if obsolete.is_some() {
             cur.disabled = true;
             has_data = true;
-            if let Some(q) = rest.strip_prefix("msgid ").and_then(parse_quoted_po) {
-                cur.original = q;
-                field = Field::Original;
-            } else if let Some(q) = rest.strip_prefix("msgstr ").and_then(parse_quoted_po) {
-                cur.translation = q;
-                field = Field::Translation;
-            }
-            continue;
         }
         if let Some(comment) = trimmed.strip_prefix("#.") {
             cur.extracted_comments.push(comment.trim().to_string());
@@ -1005,6 +1005,7 @@ fn make_json(quiet: bool, args: &[String], assoc: &Assoc) -> Result<(), Halt> {
             }
         }
 
+        let mut all_json_written = true;
         for src in order {
             let idxs = &grouped[&src];
             let entries: Vec<&PoEntry> = idxs.iter().map(|&i| &catalog.entries[i]).collect();
@@ -1012,6 +1013,7 @@ fn make_json(quiet: bool, args: &[String], assoc: &Assoc) -> Result<(), Halt> {
             let dest_file = destination.join(format!("{base}-{hash}.json"));
             let json = generate_jed_json(&catalog, &entries, &src, pretty);
             if fs::write(&dest_file, json).is_err() {
+                all_json_written = false;
                 let name = dest_file
                     .file_stem()
                     .map(|s| s.to_string_lossy())
@@ -1022,7 +1024,7 @@ fn make_json(quiet: bool, args: &[String], assoc: &Assoc) -> Result<(), Halt> {
             result_count += 1;
         }
 
-        if purge {
+        if purge && all_json_written {
             catalog.entries.retain(|entry| {
                 if entry.references.is_empty() {
                     return true;
@@ -1846,6 +1848,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_adjacent_po_entries() {
+        let entries = [
+            "msgid \"\"\nmsgstr \"\"\n\"Language: fr\\n\"",
+            "msgid \"Save\"\nmsgstr \"Enregistrer\"",
+            "msgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Ouvrir\"",
+            "#: cart.js:8\nmsgid \"Item\"\nmsgid_plural \"Items\"\nmsgstr[0] \"Article\"\nmsgstr[1] \"Arti\"\n\"cles\"",
+            "#~ msgid \"Old\"\n#~ msgstr \"Ancien\"",
+            "msgid \"New\"\nmsgstr \"Nouveau\"",
+        ];
+        let compact = parse_po(&entries.join("\n"));
+        let spaced = parse_po(&entries.join("\n\n"));
+
+        assert_eq!(compact.language(), Some("fr"));
+        assert_eq!(compact.entries.len(), 5);
+        assert_eq!(serialize_po(&compact, true), serialize_po(&spaced, true));
+        assert_eq!(generate_mo(&compact), generate_mo(&spaced));
+    }
+
+    #[test]
     fn po_roundtrip_and_mo_php_jed_generation() {
         let po_src = r#"msgid ""
 msgstr ""
@@ -1895,5 +1916,48 @@ msgstr[1] "%d elements"
         let jed = generate_jed_json(&cat, &js_entries, "build/app.js", false);
         assert!(jed.contains("\"Save\":[\"Enregistrer\"]"));
         assert!(jed.contains("\"source\":\"build\\/app.js\""));
+    }
+
+    #[test]
+    fn make_json_preserves_catalog_on_partial_write_failure() {
+        let dir = std::env::temp_dir().join(format!("wprs-make-json-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let po = dir.join("fr.po");
+        let mo = dir.join("fr.mo");
+        let json_path = |source: &str| {
+            let hash = wprs_admin::admin_extras::md5_hex(source.as_bytes());
+            dir.join(format!("fr-{hash}.json"))
+        };
+        let blocked = json_path("b.js");
+        let original = r#"#: a.js:1
+msgid "Save"
+msgstr "Enregistrer"
+
+#: b.js:2
+msgid "Open"
+msgstr "Ouvrir"
+"#;
+        let original_mo = generate_mo(&parse_po(original));
+        fs::write(&po, original).unwrap();
+        fs::write(&mo, &original_mo).unwrap();
+        fs::create_dir(&blocked).unwrap();
+        let args = [po.to_str().unwrap().to_owned()];
+
+        make_json(true, &args, &Assoc::default()).unwrap();
+        assert!(
+            fs::read_to_string(json_path("a.js"))
+                .unwrap()
+                .contains("Enregistrer")
+        );
+        assert_eq!(fs::read_to_string(&po).unwrap(), original);
+        assert_eq!(fs::read(&mo).unwrap(), original_mo);
+
+        fs::remove_dir(&blocked).unwrap();
+        make_json(true, &args, &Assoc::default()).unwrap();
+        assert!(fs::read_to_string(&blocked).unwrap().contains("Ouvrir"));
+        let purged = parse_po(&fs::read_to_string(&po).unwrap());
+        assert!(purged.entries.is_empty());
+        assert_eq!(fs::read(&mo).unwrap(), generate_mo(&purged));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -4,6 +4,17 @@ impl wprs_theme::ThemeContext for Ctx {
     fn theme_state(&mut self) -> &mut wprs_theme::ThemeState {
         &mut self.theme
     }
+    fn site_icon_attachment_url(
+        &mut self,
+        url: Vec<u8>,
+    ) -> Result<Vec<u8>, wprs_theme::ThemeError> {
+        if self.is_ssl() {
+            login::set_url_scheme(self, &url, Some("https"))
+                .map_err(wprs_theme::ThemeError::Unsupported)
+        } else {
+            Ok(url)
+        }
+    }
     fn public_icon_svg(&self, name: &str, class: &str, label: &str) -> Option<String> {
         let registry = wprs_admin::icons::default_icons_registry();
         let def = registry.get_registered_icon(name)?;
