@@ -634,7 +634,22 @@ fn transform<C: QueryContext>(
                 .collect::<Vec<_>>()
                 .join(",")
         ),
-        "name" => return Err(QueryError::Unsupported("tax query by term name")),
+        "name" => {
+            let mut names = Vec::new();
+            for term in &filtered {
+                let san = wprs_model::taxonomy_api::sanitize_term_field(
+                    ctx,
+                    b"name",
+                    Value::String(term_text(term)?),
+                    0,
+                    taxonomy.name.as_bytes(),
+                    b"db",
+                )?;
+                let unslashed = crate::term_query::stripslashes(&san.to_string_bytes());
+                names.push(sql_text(&wprs_db::esc_sql(&unslashed))?);
+            }
+            format!("t.name IN ('{}')", names.join("', '"))
+        }
         _ => format!(
             "t.term_id IN ( {} )",
             parse_id_list(&filtered)

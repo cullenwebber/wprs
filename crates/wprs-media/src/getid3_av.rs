@@ -3415,6 +3415,21 @@ impl GetId3Riff {
 
     /// `getid3_riff::ParseRIFF( $startoffset, $maxoffset )`
     pub fn parse_riff(&mut self, g: &mut GetId3, startoffset: i64, maxoffset: i64) -> Value {
+        self.parse_riff_depth(g, startoffset, maxoffset, 0)
+    }
+
+    fn parse_riff_depth(
+        &mut self,
+        g: &mut GetId3,
+        startoffset: i64,
+        maxoffset: i64,
+        depth: usize,
+    ) -> Value {
+        const MAX_RIFF_DEPTH: usize = 64;
+        if depth >= MAX_RIFF_DEPTH {
+            g.warning(b"RIFF nesting depth limit exceeded; skipping deeper LIST chunks.");
+            return Value::Array(PhpArray::new());
+        }
         let mut riff_chunk = PhpArray::new();
         g.fseek(startoffset, 0);
         let avend = arr_get(&g.info, "avdataend").map_or(0, val_as_i64);
@@ -3464,7 +3479,9 @@ impl GetId3Riff {
                 let lkey = ks(&listname);
                 let list_start = g.ftell();
                 let list_max = list_start - 4 + chunksize;
-                if let Value::Array(parsed_sub) = self.parse_riff(g, list_start, list_max) {
+                if let Value::Array(parsed_sub) =
+                    self.parse_riff_depth(g, list_start, list_max, depth + 1)
+                {
                     if !matches!(riff_chunk.get(&lkey), Some(Value::Array(_))) {
                         riff_chunk.insert(lkey.clone(), Value::Array(PhpArray::new()));
                     }

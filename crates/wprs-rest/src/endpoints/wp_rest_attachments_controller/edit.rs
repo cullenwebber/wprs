@@ -58,6 +58,9 @@ enum Modifier {
     },
 }
 
+/// Maximum number of sequential image edit modifiers accepted in one request.
+const MAX_EDIT_MODIFIERS: usize = 32;
+
 /// The `modifiers` argument, valid against the schema's oneOf; any other
 /// shape refuses rather than reproduce rest_validate_value_from_schema's
 /// oneOf messages.
@@ -67,6 +70,9 @@ fn modifiers(value: &Value) -> Result<Vec<Modifier>, RestError> {
     };
     if items.is_empty() {
         return unsupported("empty image edit modifiers");
+    }
+    if items.len() > MAX_EDIT_MODIFIERS {
+        return unsupported("too many image edit modifiers");
     }
     let mut out = Vec::new();
     for (_, item) in items.iter() {
@@ -508,4 +514,36 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
     vec![Permission::new(EDIT_ROUTE, CREATABLE, |ctx, c| {
         crate::media_sideload::permission(ctx, c.matched)
     })]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rotate_modifier() -> Value {
+        let mut args = PhpArray::new();
+        args.insert(key("angle"), Value::Int(90));
+        let mut item = PhpArray::new();
+        item.insert(key("type"), Value::String(b"rotate".to_vec()));
+        item.insert(key("args"), Value::Array(args));
+        Value::Array(item)
+    }
+
+    #[test]
+    fn modifiers_cap_enforced_at_max_edit_modifiers() {
+        let mut ok_list = PhpArray::new();
+        for i in 0..MAX_EDIT_MODIFIERS {
+            ok_list.insert(Key::Int(i as i64), rotate_modifier());
+        }
+        assert_eq!(
+            modifiers(&Value::Array(ok_list)).unwrap().len(),
+            MAX_EDIT_MODIFIERS
+        );
+
+        let mut too_many = PhpArray::new();
+        for i in 0..=MAX_EDIT_MODIFIERS {
+            too_many.insert(Key::Int(i as i64), rotate_modifier());
+        }
+        assert!(modifiers(&Value::Array(too_many)).is_err());
+    }
 }

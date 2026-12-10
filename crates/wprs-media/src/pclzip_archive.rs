@@ -279,6 +279,7 @@ impl PclZipArchive {
 
     /// `PclZip::privDirCheck( $p_dir, $p_is_dir = false )`.
     pub fn priv_dir_check(&mut self, dir: &str, is_dir: bool) -> i64 {
+        const MAX_DIR_DEPTH: usize = 64;
         let dir = if is_dir && dir.ends_with('/') {
             &dir[..dir.len() - 1]
         } else {
@@ -287,21 +288,33 @@ impl PclZipArchive {
         if dir.is_empty() || Path::new(dir).is_dir() {
             return 1;
         }
-        let parent = Path::new(dir)
-            .parent()
-            .and_then(|p| p.to_str())
-            .unwrap_or("");
-        if parent != dir && !parent.is_empty() {
-            let res = self.priv_dir_check(parent, false);
-            if res != 1 {
-                return res;
+        // Iteratively collect missing ancestor directories to prevent stack overflow
+        // on deeply nested archive paths.
+        let mut to_create: Vec<std::path::PathBuf> = Vec::new();
+        let mut cur = Path::new(dir);
+        while !cur.as_os_str().is_empty() && !cur.is_dir() {
+            if to_create.len() >= MAX_DIR_DEPTH {
+                return self.error_log(
+                    PCLZIP_ERR_DIR_CREATE_FAIL,
+                    &format!("Directory path exceeds maximum nesting depth: '{dir}'"),
+                );
             }
+            to_create.push(cur.to_path_buf());
+            let Some(parent) = cur.parent() else {
+                break;
+            };
+            if parent == cur {
+                break;
+            }
+            cur = parent;
         }
-        if fs::create_dir(dir).is_err() {
-            return self.error_log(
-                PCLZIP_ERR_DIR_CREATE_FAIL,
-                &format!("Unable to create directory '{dir}'"),
-            );
+        for path in to_create.into_iter().rev() {
+            if !path.is_dir() && fs::create_dir(&path).is_err() {
+                return self.error_log(
+                    PCLZIP_ERR_DIR_CREATE_FAIL,
+                    &format!("Unable to create directory '{}'", path.display()),
+                );
+            }
         }
         1
     }

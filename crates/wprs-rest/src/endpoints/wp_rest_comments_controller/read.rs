@@ -70,7 +70,8 @@ fn password_access<C: RestContext>(
     if q.edit && crate::can(ctx, b"edit_post", &[Value::Int(id)])? {
         return Ok(true);
     }
-    Ok(crate::posts::request_password(q)?.is_some_and(|p| p == password))
+    Ok(crate::posts::request_password(q)?
+        .is_some_and(|p| wprs_auth::cookie::constant_time_eq(&p, &password)))
 }
 
 /// WP_REST_Comments_Controller::check_read_post_permission; `access` is
@@ -603,7 +604,11 @@ fn forbidden_params(q: &crate::params::Query) -> Vec<&'static str> {
     let mut forbidden = Vec::new();
     for param in ["author", "author_exclude", "author_email", "type", "status"] {
         let set = match param {
-            "status" => q.string(param).unwrap_or(b"approve") != b"approve",
+            "status" => match q.statuses.as_deref() {
+                Some([only]) if only == b"approve" => false,
+                None => false,
+                Some(_) => true,
+            },
             "type" => q.string(param).unwrap_or(b"comment") != b"comment",
             // The raw value when validation failed (rest_send_allow_header
             // re-runs this check on such requests).
@@ -783,8 +788,9 @@ pub(crate) fn check_target_post_permission<C: RestContext>(
 pub(crate) fn create_permission_for_get<C: RestContext>(
     ctx: &mut C,
     q: &crate::params::Query,
+    request_method: &str,
 ) -> Result<Result<(), RestErrorResponse>, RestError> {
-    if ctx.request_method() != "GET" {
+    if request_method != "GET" {
         return unsupported("logged-in comment create permissions outside GET requests");
     }
     if q.string("type") != Some(b"note".as_slice()) {
@@ -1005,22 +1011,32 @@ pub(crate) fn get_items<C: RestContext>(ctx: &mut C, q: &crate::params::Query) -
     };
     let include: Vec<i64> = q.ints("include").unwrap_or_default().to_vec();
     // WP_Comment_Query's comment_approved clause: wp_parse_list( status ),
-    // empty meaning all, `any` dropping the clause.
-    let status = q.string("status").unwrap_or(b"approve");
-    let mut where_ = if status == b"any" {
+    // empty meaning all, `any` dropping the clause (`@since 7.2.0` multi-status).
+    let default_status = [b"approve".to_vec()];
+    let all_status = [b"all".to_vec()];
+    let statuses: &[Vec<u8>] = match q.statuses.as_deref() {
+        Some([]) => &all_status,
+        Some(list) => list,
+        None => &default_status,
+    };
+    let mut where_ = if statuses.iter().any(|s| s == b"any") {
         String::from("WHERE 1=1")
     } else {
-        let clause = match status {
-            b"hold" => "comment_approved = '0'".to_string(),
-            b"approve" => "comment_approved = '1'".to_string(),
-            b"all" | b"" => "( comment_approved = '0' OR comment_approved = '1' )".to_string(),
-            other => format!(
-                "comment_approved = '{}'",
-                String::from_utf8(wprs_db::esc_sql(other))
-                    .map_err(|_| RestError::Unsupported("non-UTF-8 comment status".into()))?
-            ),
-        };
-        format!("WHERE ( {clause} )")
+        let mut clauses = Vec::with_capacity(statuses.len());
+        for status in statuses {
+            let clause = match status.as_slice() {
+                b"hold" => "comment_approved = '0'".to_string(),
+                b"approve" => "comment_approved = '1'".to_string(),
+                b"all" | b"" => "( comment_approved = '0' OR comment_approved = '1' )".to_string(),
+                other => format!(
+                    "comment_approved = '{}'",
+                    String::from_utf8(wprs_db::esc_sql(other))
+                        .map_err(|_| RestError::Unsupported("non-UTF-8 comment status".into()))?
+                ),
+            };
+            clauses.push(clause);
+        }
+        format!("WHERE ( {} )", clauses.join(" OR "))
     };
     if !include.is_empty() {
         where_ += &format!(" AND comment_ID IN ( {} )", ids_sql(&include));
@@ -1042,8 +1058,17 @@ pub(crate) fn get_items<C: RestContext>(ctx: &mut C, q: &crate::params::Query) -
             where_ += &format!(" AND comment_type IN ('{kind}')");
         }
     }
-    if !matches!(kind, b"all" | b"note") {
-        where_ += " AND comment_type NOT IN ('note')";
+    // Exclude 'note' and 'reaction' comment types unless 'all' or that type is requested (`@since 7.2.0`).
+    if kind != b"all" {
+        let mut excluded = Vec::new();
+        for t in ["note", "reaction"] {
+            if kind != t.as_bytes() {
+                excluded.push(format!("'{t}'"));
+            }
+        }
+        if !excluded.is_empty() {
+            where_ += &format!(" AND comment_type NOT IN ({})", excluded.join(", "));
+        }
     }
     for (param, column, operator) in [
         ("parent", "comment_parent", "IN"),
@@ -1185,8 +1210,9 @@ pub(crate) fn delete_item<C: RestContext>(
         return unsupported("comment deletes with a configured trash constant");
     }
     let id = int(&field(&comment, "comment_ID"));
+    let can_moderate = crate::can(ctx, b"moderate_comments", &[])?;
     if force {
-        let previous = prepare_item_in(ctx, &comment, true)?;
+        let previous = prepare_item_in(ctx, &comment, can_moderate)?;
         if !crate::comment_deletes::delete_comment(ctx, id, true)? {
             return Ok(Err(cannot_delete()));
         }
@@ -1208,7 +1234,7 @@ pub(crate) fn delete_item<C: RestContext>(
     let Some(comment) = get_comment(ctx, id)? else {
         return unsupported("a trashed comment that disappeared");
     };
-    Ok(Ok(prepare_item_in(ctx, &comment, true)?))
+    Ok(Ok(prepare_item_in(ctx, &comment, can_moderate)?))
 }
 
 fn cannot_delete() -> RestErrorResponse {

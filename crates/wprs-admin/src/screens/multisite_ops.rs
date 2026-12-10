@@ -508,9 +508,15 @@ pub fn create_site(ctx: &mut Ctx, args: &CreateSiteArgs) -> Result<i64, String> 
 
         // Default "Hello world!" post (ID = 1) and "Sample Page" (ID = 2).
         let author = args.user_id.max(1);
+        let safe_title = title
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#039;");
         let first_post_content = format!(
             "<!-- wp:paragraph -->\n<p>Welcome to {}. This is your first post. Edit or delete it, then start writing!</p>\n<!-- /wp:paragraph -->",
-            title
+            safe_title
         );
         let post_guid = format!("{site_url}/?p=1");
         ctx.query_execute(&format!(

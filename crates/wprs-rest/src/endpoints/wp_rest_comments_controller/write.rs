@@ -577,6 +577,25 @@ pub(crate) fn update<C: RestContext>(
         }
         update.post_id = Some(post);
     }
+    let can_moderate = crate::can(ctx, b"moderate_comments", &[])?;
+    let current_uid = wprs_auth::capabilities::CapabilityContext::current_user_id(ctx) as i64;
+    if !can_moderate && arg(args, "status").is_some() {
+        return Ok(Err(RestErrorResponse {
+            code: "rest_comment_invalid_status",
+            message: "Sorry, you are not allowed to edit comment status.",
+            status: 403,
+        }));
+    }
+    if !can_moderate && let Some(author_val) = arg(args, "author") {
+        let requested_author = author_val.to_int();
+        if requested_author != current_uid {
+            return Ok(Err(RestErrorResponse {
+                code: "rest_comment_invalid_author",
+                message: "Sorry, you are not allowed to edit comment author.",
+                status: 403,
+            }));
+        }
+    }
     match author_arg(ctx, args)? {
         Err(error) => return Ok(Err(error)),
         Ok(Some((user_id, name, email, url))) => {
@@ -590,10 +609,10 @@ pub(crate) fn update<C: RestContext>(
     if let Some(name) = name_arg(ctx, args)? {
         update.author = Some(name);
     }
-    if crate::can(ctx, b"moderate_comments", &[])? {
+    if can_moderate {
         update.ip = ip_arg(args)?;
+        update.agent = agent_arg(ctx, args)?;
     }
-    update.agent = agent_arg(ctx, args)?;
     if let Some(email) = email_arg(ctx, args)? {
         update.email = Some(email);
     }
@@ -637,7 +656,11 @@ pub(crate) fn update<C: RestContext>(
     let Some(row) = crate::comments::get_comment(ctx, id)? else {
         return unsupported("an updated comment that disappeared");
     };
-    Ok(Ok(crate::comments::prepare_item_in(ctx, &row, true)?))
+    Ok(Ok(crate::comments::prepare_item_in(
+        ctx,
+        &row,
+        can_moderate,
+    )?))
 }
 
 /// sanitize_key: lower-case ASCII letters, digits, `_` and `-`.
@@ -719,10 +742,10 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
         Permission::new("/wp/v2/comments", CREATABLE, |ctx, c| {
             if wprs_auth::capabilities::CapabilityContext::current_user_id(ctx) == 0 {
                 anonymous_create_permission(ctx)
-            } else if ctx.request_method() == "POST" {
+            } else if !c.for_allow_header || c.request_method == "POST" {
                 create_permission(ctx, c.args)
             } else {
-                crate::comments::create_permission_for_get(ctx, c.query)
+                crate::comments::create_permission_for_get(ctx, c.query, c.request_method)
             }
         }),
     ]

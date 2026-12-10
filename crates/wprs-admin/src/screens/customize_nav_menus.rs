@@ -2118,7 +2118,8 @@ impl WpCustomizeNavMenus {
         let home = wprs_options::get(ctx, "home", None)
             .map(|v| lossy(&v.to_string_bytes()))
             .unwrap_or_else(|_| "http://localhost".to_string());
-        let escaped = search.replace('\'', "''");
+        let liked = wprs_db::helpers::esc_like(search.as_bytes());
+        let escaped = String::from_utf8_lossy(&wprs_db::esc_sql(&liked)).into_owned();
 
         let sql = format!(
             "SELECT ID, post_title, post_type FROM {prefix}posts WHERE post_type IN ('post','page') AND post_status = 'publish' AND (post_title LIKE '%{escaped}%' OR post_content LIKE '%{escaped}%') ORDER BY post_date DESC, ID DESC LIMIT 20 OFFSET {offset}"

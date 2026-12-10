@@ -207,7 +207,7 @@ pub(crate) fn update_for<C: RestContext>(ctx: &mut C, id: i64, args: &PhpArray) 
         password: password.as_deref(),
         nicename: field("slug"),
         email: field("email"),
-        clear_roles: roles.is_some(),
+        clear_roles: !assigned_roles.is_empty(),
         ..UserUpdate::default()
     };
     match update_user(ctx, id as u64, &update) {

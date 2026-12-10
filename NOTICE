@@ -6,12 +6,13 @@ Public License v2.0 or later (see LICENSE).
 
 Trademark Disclaimer
 --------------------
-WPRS is not affiliated with, endorsed by, or sponsored by WordPress, the
-WordPress Foundation, Automattic Inc., or the Rust Foundation. "WordPress"
-and the WordPress "W" logo are registered trademarks of the WordPress
-Foundation. "Rust" and the Rust gear logo are trademarks of the Rust
-Foundation. WPRS replaces upstream trademarks and logos with original WPRS
-marks and branding.
+WPRS and WPRS Commerce are independent projects not affiliated with, endorsed
+by, or sponsored by WordPress, the WordPress Foundation, Automattic Inc., or
+the Rust Foundation. "WordPress" and the WordPress "W" logo are registered
+trademarks of the WordPress Foundation. "WooCommerce" and "Woo" are registered
+trademarks of Automattic Inc. "Rust" and the Rust gear logo are trademarks of
+the Rust Foundation. WPRS replaces upstream trademarks and logos with original
+WPRS marks and branding.
 
 Upstream GPL Attribution
 ------------------------
@@ -20,7 +21,12 @@ assets (including JavaScript, CSS, editor scripts, and bundled block/classic
 theme assets under `assets/` and `wp-content/themes/`) derived from the
 open-source WordPress project (https://wordpress.org/).
 
+WPRS Commerce additionally bundles GPL-3.0-or-later pre-built frontend and
+admin static assets (JavaScript, CSS, fonts, and placeholder images under
+`wp-content/plugins/wprs-commerce/assets/`) from the open-source WooCommerce
+project (https://woocommerce.com/).
+
 All upstream copyright notices and license headers in those files are
 preserved in accordance with the GNU General Public License. We gratefully
-acknowledge the thousands of WordPress contributors whose open-source work
-made this project possible.
+acknowledge the thousands of WordPress and WooCommerce contributors whose
+open-source work made this project possible.

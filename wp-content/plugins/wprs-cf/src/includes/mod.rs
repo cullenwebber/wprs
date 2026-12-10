@@ -1,0 +1,30 @@
+//! includes/: SCF's core, one module per PHP file.
+
+pub mod acf_field_functions;
+pub mod acf_field_group_functions;
+pub mod acf_helper_functions;
+pub mod acf_hook_functions;
+pub mod acf_input_functions;
+pub mod acf_internal_post_type_functions;
+pub mod acf_meta_functions;
+pub mod acf_utility_functions;
+pub mod acf_value_functions;
+pub mod acf_wp_functions;
+pub mod admin;
+pub mod api;
+pub mod blocks;
+pub mod class_acf_data;
+pub mod class_acf_internal_post_type;
+pub mod fields;
+pub mod forms;
+pub mod local_fields;
+pub mod local_json;
+pub mod local_meta;
+pub mod locations;
+pub mod r#loop;
+pub mod meta;
+pub mod post_types;
+pub mod render;
+pub mod rest_api;
+pub mod revisions;
+pub mod validation;

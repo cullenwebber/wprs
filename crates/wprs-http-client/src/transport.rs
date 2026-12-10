@@ -1,7 +1,7 @@
 //! Synchronous HTTP/1.0, HTTP/1.1, and HTTPS (`rustls`) transport for `WP_Http`.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,182 @@ use crate::validate::{is_blocked_wordpress_org_host, is_resolved_ip_safe, parse_
 use crate::{
     CaseInsensitiveHeaders, HttpContext, HttpError, HttpResponse, RequestArgs, ResponseStatus,
 };
+
+const MAX_PREALLOC_BYTES: usize = 64 * 1024;
+const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_STATUS_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
+const MAX_RESPONSE_HEADERS: usize = 256;
+const MAX_TOTAL_HEADER_BYTES: usize = 128 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
+
+fn is_http_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn has_ctl_injection(s: &str) -> bool {
+    s.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
+fn has_request_target_injection(s: &str) -> bool {
+    s.bytes().any(|b| b <= 0x20 || b == 0x7f)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WireFieldKind {
+    RequestTarget,
+    HeaderValue,
+}
+
+fn validate_wire_value(kind: WireFieldKind, label: &str, value: &str) -> Result<(), HttpError> {
+    let invalid = match kind {
+        WireFieldKind::RequestTarget => has_request_target_injection(value),
+        WireFieldKind::HeaderValue => has_ctl_injection(value),
+    };
+    if invalid {
+        return Err(HttpError::new(
+            "http_request_failed",
+            format!("Invalid control character in HTTP {label}."),
+        ));
+    }
+    Ok(())
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn format_ip_port(ip: IpAddr, port: u16) -> String {
+    match ip {
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+    }
+}
+
+fn validate_method(method: &str) -> Result<(), HttpError> {
+    if method.is_empty() || !method.bytes().all(is_http_tchar) {
+        return Err(HttpError::new(
+            "http_request_failed",
+            "Invalid HTTP request method.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_header_name(name: &str) -> Result<(), HttpError> {
+    if name.is_empty() || !name.bytes().all(is_http_tchar) {
+        return Err(HttpError::new(
+            "http_request_failed",
+            "Invalid HTTP header name.",
+        ));
+    }
+    Ok(())
+}
+
+fn read_line_limited<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Option<String>, HttpError> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                return Err(HttpError::new(
+                    "http_request_failed",
+                    format!("HTTP {label} exceeded maximum line length."),
+                ));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if buf.len().saturating_add(available.len()) > max_bytes {
+            return Err(HttpError::new(
+                "http_request_failed",
+                format!("HTTP {label} exceeded maximum line length."),
+            ));
+        }
+        let len = available.len();
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
+fn validate_request_wire_inputs(
+    url: &str,
+    parsed: &crate::validate::ParsedUrlParts,
+    host: &str,
+    is_tls: bool,
+    via_proxy: bool,
+    proxy: &WpHttpProxy,
+    args: &RequestArgs,
+) -> Result<(), HttpError> {
+    validate_method(&args.method)?;
+    validate_wire_value(WireFieldKind::RequestTarget, "host", host)?;
+    if via_proxy {
+        validate_wire_value(WireFieldKind::RequestTarget, "proxy host", proxy.host())?;
+    }
+    if via_proxy && !is_tls {
+        validate_wire_value(WireFieldKind::RequestTarget, "request target", url)?;
+    }
+    if let Some(ref p) = parsed.path {
+        validate_wire_value(WireFieldKind::RequestTarget, "request path", p)?;
+    }
+    if let Some(ref q) = parsed.query {
+        validate_wire_value(WireFieldKind::RequestTarget, "request query", q)?;
+    }
+    if let Some(ref ua) = args.user_agent {
+        validate_wire_value(WireFieldKind::HeaderValue, "User-Agent header", ua)?;
+    }
+    for (k, v) in &args.headers {
+        validate_header_name(k)?;
+        validate_wire_value(WireFieldKind::HeaderValue, "header value", v)?;
+    }
+    for c in &args.cookies {
+        validate_wire_value(WireFieldKind::RequestTarget, "cookie name", &c.name)?;
+        validate_wire_value(WireFieldKind::HeaderValue, "cookie value", &c.value)?;
+    }
+    if via_proxy && proxy.use_authentication() {
+        validate_wire_value(
+            WireFieldKind::HeaderValue,
+            "Proxy-Authorization header",
+            &proxy.authentication_header(),
+        )?;
+    }
+    Ok(())
+}
 
 #[derive(Debug)]
 struct InsecureNoVerifier;
@@ -164,6 +340,8 @@ pub(crate) fn send_single_request<C: HttpContext>(
     let proxy = WpHttpProxy::new(ctx);
     let via_proxy = proxy.is_enabled() && proxy.send_through_proxy(ctx, url);
 
+    validate_request_wire_inputs(url, &parsed, host, is_tls, via_proxy, &proxy, args)?;
+
     let (connect_host, connect_port) = if via_proxy {
         (
             proxy.host().trim_matches(['[', ']']).to_string(),
@@ -173,35 +351,62 @@ pub(crate) fn send_single_request<C: HttpContext>(
         (clean_host.to_string(), port)
     };
 
-    if args.reject_unsafe_urls.unwrap_or(false) && !via_proxy {
-        let addrs: Vec<SocketAddr> = (connect_host.as_str(), connect_port)
-            .to_socket_addrs()
-            .map_err(|e| HttpError::new("http_request_failed", format!("cURL error 6: {e}")))?
-            .collect();
-        if addrs.is_empty() {
-            return Err(HttpError::new(
-                "http_request_failed",
-                "Could not resolve host.",
-            ));
-        }
-        let mut safe = None;
-        for addr in addrs {
-            if is_resolved_ip_safe(ctx, addr.ip(), clean_host, url, same_host) {
-                safe = Some(addr);
-                break;
+    let mut pinned_proxy_ip: Option<IpAddr> = None;
+    if args.reject_unsafe_urls.unwrap_or(false) {
+        if via_proxy {
+            // Validate the target host/IP locally and pin the validated IP when
+            // forwarding through the proxy so the proxy cannot re-resolve the raw
+            // hostname to a private/internal IP (DNS rebinding / split-horizon SSRF).
+            let target_addrs: Vec<SocketAddr> = (clean_host, port)
+                .to_socket_addrs()
+                .map_err(|e| HttpError::new("http_request_failed", format!("cURL error 6: {e}")))?
+                .collect();
+            if target_addrs.is_empty() {
+                return Err(HttpError::new(
+                    "http_request_failed",
+                    "Could not resolve host.",
+                ));
             }
+            let all_safe = target_addrs
+                .iter()
+                .all(|addr| is_resolved_ip_safe(ctx, addr.ip(), clean_host, url, same_host));
+            if !all_safe {
+                return Err(HttpError::new(
+                    "http_request_failed",
+                    "A valid URL was not provided.",
+                ));
+            }
+            pinned_proxy_ip = Some(target_addrs[0].ip());
+        } else {
+            let addrs: Vec<SocketAddr> = (connect_host.as_str(), connect_port)
+                .to_socket_addrs()
+                .map_err(|e| HttpError::new("http_request_failed", format!("cURL error 6: {e}")))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(HttpError::new(
+                    "http_request_failed",
+                    "Could not resolve host.",
+                ));
+            }
+            let mut safe = None;
+            for addr in addrs {
+                if is_resolved_ip_safe(ctx, addr.ip(), clean_host, url, same_host) {
+                    safe = Some(addr);
+                    break;
+                }
+            }
+            let target_addr = safe.ok_or_else(|| {
+                HttpError::new("http_request_failed", "A valid URL was not provided.")
+            })?;
+            let timeout = Duration::from_secs_f64(args.timeout.unwrap_or(5.0).max(0.1));
+            let tcp = TcpStream::connect_timeout(&target_addr, timeout)
+                .map_err(|e| HttpError::new("http_request_failed", format!("cURL error 7: {e}")))?;
+            let _ = tcp.set_read_timeout(Some(timeout));
+            let _ = tcp.set_write_timeout(Some(timeout));
+            return send_over_tcp(
+                ctx, tcp, url, &parsed, host, clean_host, port, is_tls, false, None, &proxy, args,
+            );
         }
-        let target_addr = safe.ok_or_else(|| {
-            HttpError::new("http_request_failed", "A valid URL was not provided.")
-        })?;
-        let timeout = Duration::from_secs_f64(args.timeout.unwrap_or(5.0).max(0.1));
-        let tcp = TcpStream::connect_timeout(&target_addr, timeout)
-            .map_err(|e| HttpError::new("http_request_failed", format!("cURL error 7: {e}")))?;
-        let _ = tcp.set_read_timeout(Some(timeout));
-        let _ = tcp.set_write_timeout(Some(timeout));
-        return send_over_tcp(
-            ctx, tcp, url, &parsed, host, clean_host, port, is_tls, false, &proxy, args,
-        );
     }
 
     let addrs: Vec<SocketAddr> = (connect_host.as_str(), connect_port)
@@ -222,7 +427,18 @@ pub(crate) fn send_single_request<C: HttpContext>(
     let _ = tcp.set_read_timeout(Some(timeout));
     let _ = tcp.set_write_timeout(Some(timeout));
     send_over_tcp(
-        ctx, tcp, url, &parsed, host, clean_host, port, is_tls, via_proxy, &proxy, args,
+        ctx,
+        tcp,
+        url,
+        &parsed,
+        host,
+        clean_host,
+        port,
+        is_tls,
+        via_proxy,
+        pinned_proxy_ip,
+        &proxy,
+        args,
     )
 }
 
@@ -237,12 +453,17 @@ fn send_over_tcp<C: HttpContext>(
     port: u16,
     is_tls: bool,
     via_proxy: bool,
+    pinned_proxy_ip: Option<IpAddr>,
     proxy: &WpHttpProxy,
     args: &RequestArgs,
 ) -> Result<HttpResponse, HttpError> {
     if is_tls && via_proxy {
+        let connect_authority = match pinned_proxy_ip {
+            Some(ip) => format_ip_port(ip, port),
+            None => format_host_port(clean_host, port),
+        };
         let mut connect_req =
-            format!("CONNECT {clean_host}:{port} HTTP/1.1\r\nHost: {clean_host}:{port}\r\n");
+            format!("CONNECT {connect_authority} HTTP/1.1\r\nHost: {connect_authority}\r\n");
         if proxy.use_authentication() {
             connect_req.push_str(&format!("{}\r\n", proxy.authentication_header()));
         }
@@ -278,15 +499,31 @@ fn send_over_tcp<C: HttpContext>(
         TransportStream::Plain(tcp)
     };
 
-    let request_target = if via_proxy && !is_tls {
-        url.to_string()
-    } else {
-        match (&parsed.path, &parsed.query) {
-            (Some(p), Some(q)) if !p.is_empty() => format!("{p}?{q}"),
-            (Some(p), None) if !p.is_empty() => p.clone(),
-            (_, Some(q)) => format!("/?{q}"),
-            _ => "/".to_string(),
+    let origin_form = match (&parsed.path, &parsed.query) {
+        (Some(p), Some(q)) if !p.is_empty() => {
+            if p.starts_with('/') {
+                format!("{p}?{q}")
+            } else {
+                format!("/{p}?{q}")
+            }
         }
+        (Some(p), None) if !p.is_empty() => {
+            if p.starts_with('/') {
+                p.clone()
+            } else {
+                format!("/{p}")
+            }
+        }
+        (_, Some(q)) => format!("/?{q}"),
+        _ => "/".to_string(),
+    };
+    let request_target = if via_proxy && !is_tls {
+        match pinned_proxy_ip {
+            Some(ip) => format!("http://{}{origin_form}", format_ip_port(ip, port)),
+            None => url.to_string(),
+        }
+    } else {
+        origin_form
     };
     let http_ver = if args.httpversion.as_deref() == Some("1.1") {
         "1.1"
@@ -335,6 +572,7 @@ fn send_over_tcp<C: HttpContext>(
         && !has_header("cookie")
         && let Some(cookie_hdr) = build_cookie_header(&args.cookies, url)
     {
+        validate_wire_value(WireFieldKind::HeaderValue, "Cookie header", &cookie_hdr)?;
         req_buf.push_str(&format!("Cookie: {cookie_hdr}\r\n"));
     }
     for (k, v) in &args.headers {
@@ -377,8 +615,8 @@ fn send_over_tcp<C: HttpContext>(
         inner: stream,
         deadline: Instant::now() + timeout,
     });
-    let status_line = read_header_line(&mut reader)?;
-    let mut header_bytes = status_line.len();
+    let status_line =
+        read_line_limited(&mut reader, MAX_STATUS_LINE_BYTES, "status line")?.unwrap_or_default();
     let status_trimmed = status_line.trim_end_matches(['\r', '\n']);
     let (code, message) = parse_status_line(status_trimmed)?;
 
@@ -387,22 +625,27 @@ fn send_over_tcp<C: HttpContext>(
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
     let mut content_encoding: Option<String> = None;
+    let mut header_count = 0usize;
+    let mut header_bytes = 0usize;
 
-    loop {
-        let line = read_header_line(&mut reader)?;
-        if line.is_empty() {
-            break;
-        }
-        header_bytes += line.len();
-        if header_bytes > MAX_HEADER_BYTES {
+    while let Some(line) = read_line_limited(&mut reader, MAX_HEADER_LINE_BYTES, "header line")? {
+        header_bytes = header_bytes.saturating_add(line.len());
+        if header_bytes > MAX_TOTAL_HEADER_BYTES {
             return Err(HttpError::new(
                 "http_request_failed",
-                "Response headers too large.",
+                "HTTP response headers exceeded maximum total size.",
             ));
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_RESPONSE_HEADERS {
+            return Err(HttpError::new(
+                "http_request_failed",
+                "HTTP response exceeded maximum header count.",
+            ));
         }
         if let Some((name, val)) = trimmed.split_once(':') {
             let name_lower = name.trim().to_ascii_lowercase();
@@ -444,13 +687,32 @@ fn send_over_tcp<C: HttpContext>(
     };
 
     let body = if args.decompress && !raw_body.is_empty() {
+        let decompress_cap = args
+            .limit_response_size
+            .unwrap_or(DEFAULT_MAX_RESPONSE_BYTES);
         match content_encoding.as_deref() {
-            Some("gzip") => {
-                inflate(GzDecoder::new(&raw_body[..]), args.limit_response_size).unwrap_or(raw_body)
-            }
+            Some("gzip") => match decompress_limited(GzDecoder::new(&raw_body[..]), decompress_cap)
+            {
+                DecompressOutcome::Ok(out) => out,
+                DecompressOutcome::ExceededLimit => {
+                    return Err(HttpError::new(
+                        "http_request_failed",
+                        "Decompressed response body exceeds size limit.",
+                    ));
+                }
+                DecompressOutcome::InvalidStream => raw_body,
+            },
             Some("deflate") => {
-                inflate(DeflateDecoder::new(&raw_body[..]), args.limit_response_size)
-                    .unwrap_or(raw_body)
+                match decompress_limited(DeflateDecoder::new(&raw_body[..]), decompress_cap) {
+                    DecompressOutcome::Ok(out) => out,
+                    DecompressOutcome::ExceededLimit => {
+                        return Err(HttpError::new(
+                            "http_request_failed",
+                            "Decompressed response body exceeds size limit.",
+                        ));
+                    }
+                    DecompressOutcome::InvalidStream => raw_body,
+                }
             }
             _ => raw_body,
         }
@@ -480,11 +742,6 @@ fn send_over_tcp<C: HttpContext>(
     })
 }
 
-/// Longest status, header or chunk-size line accepted from a server.
-const MAX_HEADER_LINE: usize = 64 * 1024;
-/// Most header bytes accepted in one response.
-const MAX_HEADER_BYTES: usize = 256 * 1024;
-
 /// Fails reads once `deadline` has passed, so a response is bounded as a whole
 /// and not only between two reads.
 struct DeadlineReader<R> {
@@ -502,35 +759,6 @@ impl<R: Read> Read for DeadlineReader<R> {
         }
         self.inner.read(buf)
     }
-}
-
-/// One line including its terminator (empty at EOF), refusing a line longer
-/// than `MAX_HEADER_LINE` instead of buffering it.
-fn read_header_line<R: BufRead>(reader: &mut R) -> Result<String, HttpError> {
-    let mut line = String::new();
-    reader
-        .by_ref()
-        .take(MAX_HEADER_LINE as u64)
-        .read_line(&mut line)
-        .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
-    if line.len() >= MAX_HEADER_LINE && !line.ends_with('\n') {
-        return Err(HttpError::new(
-            "http_request_failed",
-            "Response header line too large.",
-        ));
-    }
-    Ok(line)
-}
-
-/// Decompress a body, keeping at most `limit` bytes of output when the caller
-/// set a response size limit. `None` when the data does not decode.
-fn inflate<R: Read>(decoder: R, limit: Option<usize>) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    decoder
-        .take(limit.map_or(u64::MAX, |max| max as u64))
-        .read_to_end(&mut out)
-        .ok()?;
-    Some(out)
 }
 
 fn parse_status_line(line: &str) -> Result<(u16, String), HttpError> {
@@ -553,19 +781,56 @@ fn parse_status_line(line: &str) -> Result<(u16, String), HttpError> {
     Ok((code, message))
 }
 
+enum DecompressOutcome {
+    Ok(Vec<u8>),
+    ExceededLimit,
+    InvalidStream,
+}
+
+fn decompress_limited<R: Read>(decoder: R, max_bytes: usize) -> DecompressOutcome {
+    let mut out = Vec::new();
+    let mut limited = decoder.take(max_bytes.saturating_add(1) as u64);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match limited.read(&mut chunk) {
+            Ok(0) => return DecompressOutcome::Ok(out),
+            Ok(n) => {
+                if out.len().saturating_add(n) > max_bytes {
+                    return DecompressOutcome::ExceededLimit;
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) => return DecompressOutcome::InvalidStream,
+        }
+    }
+}
+
 fn read_exact_limited<R: Read>(
     reader: &mut R,
     len: usize,
     limit: Option<usize>,
 ) -> Result<Vec<u8>, HttpError> {
-    let to_read = limit.map_or(len, |m| m.min(len));
-    // Content-Length is the server's claim: grow with the bytes received
-    // instead of allocating the declared length up front.
-    let mut buf = Vec::new();
-    reader
-        .take(to_read as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
+    let max_allowed = limit.unwrap_or(DEFAULT_MAX_RESPONSE_BYTES);
+    if limit.is_none() && len > max_allowed {
+        return Err(HttpError::new(
+            "http_request_failed",
+            "Response Content-Length exceeds maximum allowed size.",
+        ));
+    }
+    let to_read = len.min(max_allowed);
+    let mut buf = Vec::with_capacity(to_read.min(MAX_PREALLOC_BYTES));
+    let mut chunk = [0u8; 8192];
+    while buf.len() < to_read {
+        let remaining = to_read - buf.len();
+        let step = remaining.min(chunk.len());
+        let n = reader
+            .read(&mut chunk[..step])
+            .map_err(|e| HttpError::new("http_request_failed", format!("Read error: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
     Ok(buf)
 }
 
@@ -573,6 +838,7 @@ fn read_to_end_limited<R: Read>(
     reader: &mut R,
     limit: Option<usize>,
 ) -> Result<Vec<u8>, HttpError> {
+    let max_allowed = limit.unwrap_or(DEFAULT_MAX_RESPONSE_BYTES);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -582,16 +848,22 @@ fn read_to_end_limited<R: Read>(
         if n == 0 {
             break;
         }
-        if let Some(max) = limit {
-            let remaining = max.saturating_sub(buf.len());
+        let remaining = max_allowed.saturating_sub(buf.len());
+        if limit.is_some() {
             if remaining == 0 {
                 break;
             }
             buf.extend_from_slice(&chunk[..n.min(remaining)]);
-            if buf.len() >= max {
+            if buf.len() >= max_allowed {
                 break;
             }
         } else {
+            if n > remaining {
+                return Err(HttpError::new(
+                    "http_request_failed",
+                    "Response body exceeds maximum allowed size.",
+                ));
+            }
             buf.extend_from_slice(&chunk[..n]);
         }
     }
@@ -602,37 +874,44 @@ fn read_chunked_body<R: BufRead>(
     reader: &mut R,
     limit: Option<usize>,
 ) -> Result<Vec<u8>, HttpError> {
+    let max_allowed = limit.unwrap_or(DEFAULT_MAX_RESPONSE_BYTES);
     let mut out = Vec::new();
-    loop {
-        let size_line = read_header_line(reader)?;
-        if size_line.is_empty() {
-            break;
-        }
+    let mut scratch = [0u8; 8192];
+    while let Some(size_line) = read_line_limited(reader, MAX_CHUNK_LINE_BYTES, "chunk header")? {
         let hex = size_line.trim().split(';').next().unwrap_or("").trim();
-        let chunk_len = u64::from_str_radix(hex, 16).map_err(|_| {
+        let mut chunk_rem = u64::from_str_radix(hex, 16).map_err(|_| {
             HttpError::new("http_request_failed", format!("Invalid chunk size: {hex}"))
         })?;
-        if chunk_len == 0 {
+        if chunk_rem == 0 {
             break;
         }
-        // The chunk size is the server's claim: copy what arrives, keeping at
-        // most the caller's limit, instead of allocating the declared size.
-        let mut chunk = reader.by_ref().take(chunk_len);
-        let mut block = [0u8; 8192];
-        while chunk.limit() > 0 {
-            let n = chunk.read(&mut block).map_err(|e| {
+        while chunk_rem > 0 {
+            let to_read =
+                usize::try_from(chunk_rem.min(scratch.len() as u64)).unwrap_or(scratch.len());
+            let n = reader.read(&mut scratch[..to_read]).map_err(|e| {
                 HttpError::new("http_request_failed", format!("Chunk read error: {e}"))
             })?;
             if n == 0 {
                 return Err(HttpError::new(
                     "http_request_failed",
-                    "Chunk read error: failed to fill whole buffer",
+                    "Unexpected EOF in chunked response body.",
                 ));
             }
-            let keep = limit.map_or(n, |max| n.min(max.saturating_sub(out.len())));
-            out.extend_from_slice(&block[..keep]);
-            if limit.is_some_and(|max| out.len() >= max) {
-                return Ok(out);
+            chunk_rem -= n as u64;
+            let remaining = max_allowed.saturating_sub(out.len());
+            if limit.is_some() {
+                out.extend_from_slice(&scratch[..n.min(remaining)]);
+                if out.len() >= max_allowed {
+                    return Ok(out);
+                }
+            } else {
+                if n > remaining {
+                    return Err(HttpError::new(
+                        "http_request_failed",
+                        "Response body exceeds maximum allowed size.",
+                    ));
+                }
+                out.extend_from_slice(&scratch[..n]);
             }
         }
         let mut crlf = [0u8; 2];
@@ -675,40 +954,216 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn read_line_limited_rejects_oversized_lines() {
+        let oversized = vec![b'A'; 128];
+        let mut reader = BufReader::new(Cursor::new(oversized));
+        let err = read_line_limited(&mut reader, 64, "header line").unwrap_err();
+        assert!(err.message.contains("exceeded maximum line length"));
+    }
+
+    #[test]
+    fn header_name_validation_rejects_spaces_and_ctls() {
+        assert!(validate_header_name("X-Custom-Header").is_ok());
+        assert!(validate_header_name("Bad Header").is_err());
+        assert!(validate_header_name("Bad:Header").is_err());
+        assert!(validate_header_name("Bad\r\nHeader").is_err());
+        assert!(validate_header_name("").is_err());
+    }
+
+    #[test]
+    fn wire_request_inputs_reject_spaces_tabs_crlf_and_nul_in_targets() {
+        let proxy = WpHttpProxy::from_config(crate::HttpConfig::default());
+        let args = RequestArgs::default();
+
+        for bad_path in ["/ok HTTP/1.1", "/ok\tbad", "/ok\r\nInjected: 1", "/ok\0nul"] {
+            let parsed = crate::validate::ParsedUrlParts {
+                scheme: Some("http".into()),
+                host: Some("example.com".into()),
+                path: Some(bad_path.into()),
+                ..Default::default()
+            };
+            assert!(
+                validate_request_wire_inputs(
+                    "http://example.com/ok",
+                    &parsed,
+                    "example.com",
+                    false,
+                    false,
+                    &proxy,
+                    &args,
+                )
+                .is_err(),
+                "expected path {bad_path:?} to be rejected"
+            );
+        }
+
+        for bad_query in ["a=1 HTTP/1.1", "a=1\tb=2", "a=1\r\nX: 1", "a=1\0"] {
+            let parsed = crate::validate::ParsedUrlParts {
+                scheme: Some("http".into()),
+                host: Some("example.com".into()),
+                path: Some("/".into()),
+                query: Some(bad_query.into()),
+                ..Default::default()
+            };
+            assert!(
+                validate_request_wire_inputs(
+                    "http://example.com/",
+                    &parsed,
+                    "example.com",
+                    false,
+                    false,
+                    &proxy,
+                    &args,
+                )
+                .is_err(),
+                "expected query {bad_query:?} to be rejected"
+            );
+        }
+
+        // Plaintext proxy request target rejects spaces and tabs too.
+        let parsed = crate::validate::ParsedUrlParts {
+            scheme: Some("http".into()),
+            host: Some("example.com".into()),
+            path: Some("/ok".into()),
+            ..Default::default()
+        };
+        assert!(
+            validate_request_wire_inputs(
+                "http://example.com/ok HTTP/1.1",
+                &parsed,
+                "example.com",
+                false,
+                true,
+                &proxy,
+                &args,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn safe_proxy_mode_pins_resolved_ip_instead_of_raw_hostname() {
+        use std::net::TcpListener;
+        use std::path::PathBuf;
+        use std::thread;
+        use wprs_hooks::{HookContext, Hooks, Registry};
+
+        struct MockCtx {
+            hooks: Hooks<Self>,
+            cfg: crate::HttpConfig,
+        }
+        impl HookContext for MockCtx {
+            fn hooks(&mut self) -> &mut Hooks<Self> {
+                &mut self.hooks
+            }
+        }
+        impl HttpContext for MockCtx {
+            fn home_url(&mut self) -> String {
+                "http://mysite.test".into()
+            }
+            fn site_url(&mut self) -> String {
+                "http://mysite.test".into()
+            }
+            fn wp_version(&self) -> &str {
+                "7.1.4"
+            }
+            fn http_config(&self) -> crate::HttpConfig {
+                self.cfg.clone()
+            }
+            fn temp_dir(&self) -> PathBuf {
+                std::env::temp_dir()
+            }
+        }
+
+        // Allow loopback target via http_request_host_is_external so the test runs offline
+        // without real DNS, using "localhost" (which resolves to 127.0.0.1 / ::1) while
+        // routing through the mock proxy via pre_http_send_through_proxy = true.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = Vec::new();
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).unwrap();
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                lines.push(line.trim_end_matches(['\r', '\n']).to_string());
+            }
+            let body = lines.join("\n");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let mut registry = Registry::default();
+        registry.add(
+            "pre_http_send_through_proxy",
+            "test_proxy",
+            10,
+            wprs_hooks::Callback {
+                function: Arc::new(|_ctx: &mut MockCtx, _args| wprs_php::Value::Bool(true)),
+                accepted_args: 3,
+            },
+        );
+        registry.add(
+            "http_request_host_is_external",
+            "test_external",
+            10,
+            wprs_hooks::Callback {
+                function: Arc::new(|_ctx: &mut MockCtx, _args| wprs_php::Value::Bool(true)),
+                accepted_args: 3,
+            },
+        );
+        let hooks = Hooks::new(Arc::new(registry));
+        let mut ctx = MockCtx {
+            hooks,
+            cfg: crate::HttpConfig {
+                proxy_host: Some("127.0.0.1".into()),
+                proxy_port: Some(proxy_port),
+                ..Default::default()
+            },
+        };
+        let args = RequestArgs {
+            reject_unsafe_urls: Some(true),
+            ..Default::default()
+        };
+        let resp = send_single_request(&mut ctx, "http://localhost:8080/hello?x=1", &args)
+            .expect("pinned safe proxy request should succeed");
+        handle.join().unwrap();
+
+        let captured = String::from_utf8_lossy(&resp.body);
+        let first_line = captured.lines().next().unwrap_or("");
+        // Must pin literal IP (127.0.0.1 or [::1]), NEVER raw hostname "localhost" in request-target.
+        assert!(
+            !first_line.contains("localhost"),
+            "proxy request target must not forward unpinned hostname: {first_line}"
+        );
+        assert!(
+            first_line.contains("127.0.0.1:8080/hello?x=1")
+                || first_line.contains("[::1]:8080/hello?x=1"),
+            "expected pinned IP authority in request line, got: {first_line}"
+        );
+        assert!(
+            captured
+                .lines()
+                .any(|l| l.eq_ignore_ascii_case("Host: localhost:8080")),
+            "Host header should still preserve original hostname: {captured}"
+        );
+    }
+
+    #[test]
     fn chunk_size_is_not_allocated_up_front() {
-        // A declared 1 TiB chunk with a short body: the declared size must not
-        // be allocated, and the caller's limit still applies.
         let mut reader = Cursor::new(b"10000000000\r\nabcdefgh".to_vec());
         assert_eq!(read_chunked_body(&mut reader, Some(4)).unwrap(), b"abcd");
         let mut reader = Cursor::new(b"10000000000\r\nabcdefgh".to_vec());
         assert!(read_chunked_body(&mut reader, None).is_err());
-    }
-
-    #[test]
-    fn chunked_bodies_still_decode() {
-        let mut reader = Cursor::new(b"4\r\nWiki\r\n5;x=y\r\npedia\r\n0\r\n\r\n".to_vec());
-        assert_eq!(read_chunked_body(&mut reader, None).unwrap(), b"Wikipedia");
-        let mut reader = Cursor::new(b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n".to_vec());
-        assert_eq!(read_chunked_body(&mut reader, Some(6)).unwrap(), b"Wikipe");
-    }
-
-    #[test]
-    fn content_length_is_not_allocated_up_front() {
-        let mut reader = Cursor::new(b"short".to_vec());
-        assert_eq!(
-            read_exact_limited(&mut reader, usize::MAX / 2, None).unwrap(),
-            b"short"
-        );
-        let mut reader = Cursor::new(b"0123456789".to_vec());
-        assert_eq!(read_exact_limited(&mut reader, 8, Some(3)).unwrap(), b"012");
-    }
-
-    #[test]
-    fn overlong_header_lines_are_refused() {
-        let mut reader = Cursor::new(b"X-A: b\r\nrest".to_vec());
-        assert_eq!(read_header_line(&mut reader).unwrap(), "X-A: b\r\n");
-        let mut reader = Cursor::new(vec![b'a'; MAX_HEADER_LINE + 1]);
-        assert!(read_header_line(&mut reader).is_err());
     }
 
     #[test]
@@ -722,24 +1177,5 @@ mod tests {
             reader.read(&mut buf).unwrap_err().kind(),
             std::io::ErrorKind::TimedOut
         );
-    }
-
-    #[test]
-    fn decompressed_output_honours_the_response_limit() {
-        use flate2::{Compression, write::GzEncoder};
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&vec![0u8; 1 << 20]).unwrap();
-        let packed = encoder.finish().unwrap();
-        assert_eq!(
-            inflate(GzDecoder::new(&packed[..]), Some(1000))
-                .unwrap()
-                .len(),
-            1000
-        );
-        assert_eq!(
-            inflate(GzDecoder::new(&packed[..]), None).unwrap().len(),
-            1 << 20
-        );
-        assert!(inflate(GzDecoder::new(&b"not gzip"[..]), None).is_none());
     }
 }

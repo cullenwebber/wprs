@@ -174,6 +174,9 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
             &serde_json::json!({ "success": true, "data": pw }),
         );
     }
+    if let Some(resp) = super::dispatch_plugin_ajax(ctx, query, user) {
+        return Ok(resp);
+    }
     if action != b"heartbeat" {
         return unsupported(&format!("the admin-ajax.php {} action", lossy(&action)));
     }

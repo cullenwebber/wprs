@@ -1,0 +1,687 @@
+{
+ "id": "e2e/seed",
+ "steps": [
+  {
+   "call": "acf_import_field_group",
+   "args": [
+    {
+     "key": "group_e2e",
+     "title": "E2E Fields",
+     "fields": [
+      {
+       "key": "field_e2e_text",
+       "label": "E2E text",
+       "name": "e2e_text",
+       "type": "text",
+       "default_value": "",
+       "placeholder": "Type"
+      },
+      {
+       "key": "field_e2e_textarea",
+       "label": "E2E textarea",
+       "name": "e2e_textarea",
+       "type": "textarea",
+       "new_lines": "br",
+       "rows": 4
+      },
+      {
+       "key": "field_e2e_number",
+       "label": "E2E number",
+       "name": "e2e_number",
+       "type": "number",
+       "min": 0,
+       "max": 100,
+       "step": 1
+      },
+      {
+       "key": "field_e2e_range",
+       "label": "E2E range",
+       "name": "e2e_range",
+       "type": "range",
+       "min": 0,
+       "max": 10,
+       "step": 1
+      },
+      {
+       "key": "field_e2e_email",
+       "label": "E2E email",
+       "name": "e2e_email",
+       "type": "email"
+      },
+      {
+       "key": "field_e2e_url",
+       "label": "E2E url",
+       "name": "e2e_url",
+       "type": "url"
+      },
+      {
+       "key": "field_e2e_password",
+       "label": "E2E password",
+       "name": "e2e_password",
+       "type": "password"
+      },
+      {
+       "key": "field_e2e_select",
+       "label": "E2E select",
+       "name": "e2e_select",
+       "type": "select",
+       "choices": {
+        "red": "Red",
+        "green": "Green",
+        "blue": "Blue"
+       },
+       "return_format": "label"
+      },
+      {
+       "key": "field_e2e_checkbox",
+       "label": "E2E checkbox",
+       "name": "e2e_checkbox",
+       "type": "checkbox",
+       "choices": {
+        "red": "Red",
+        "green": "Green",
+        "blue": "Blue"
+       },
+       "return_format": "value"
+      },
+      {
+       "key": "field_e2e_radio",
+       "label": "E2E radio",
+       "name": "e2e_radio",
+       "type": "radio",
+       "choices": {
+        "red": "Red",
+        "green": "Green",
+        "blue": "Blue"
+       },
+       "return_format": "array"
+      },
+      {
+       "key": "field_e2e_button_group",
+       "label": "E2E button_group",
+       "name": "e2e_button_group",
+       "type": "button_group",
+       "choices": {
+        "a": "Alpha",
+        "b": "Beta"
+       },
+       "return_format": "value"
+      },
+      {
+       "key": "field_e2e_true_false",
+       "label": "E2E true_false",
+       "name": "e2e_true_false",
+       "type": "true_false",
+       "ui": 1,
+       "message": "Enabled?"
+      }
+     ],
+     "location": [
+      [
+       {
+        "param": "post_type",
+        "operator": "==",
+        "value": "post"
+       }
+      ],
+      [
+       {
+        "param": "post_type",
+        "operator": "==",
+        "value": "page"
+       }
+      ],
+      [
+       {
+        "param": "taxonomy",
+        "operator": "==",
+        "value": "category"
+       }
+      ],
+      [
+       {
+        "param": "user_form",
+        "operator": "==",
+        "value": "all"
+       }
+      ]
+     ],
+     "menu_order": 0,
+     "position": "normal",
+     "style": "default",
+     "label_placement": "top",
+     "instruction_placement": "label",
+     "active": true
+    }
+   ],
+   "record": false
+  },
+  {
+   "call": "wp_insert_post",
+   "args": [
+    {
+     "post_title": "E2E Post",
+     "post_name": "e2e-post",
+     "post_content": "<!-- wp:paragraph -->\n<p>SCF e2e content.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_text\"}}}}} -->\n<p>[bound e2e_text]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_textarea\"}}}}} -->\n<p>[bound e2e_textarea]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_number\"}}}}} -->\n<p>[bound e2e_number]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_range\"}}}}} -->\n<p>[bound e2e_range]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_email\"}}}}} -->\n<p>[bound e2e_email]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_url\"}}}}} -->\n<p>[bound e2e_url]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_password\"}}}}} -->\n<p>[bound e2e_password]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_select\"}}}}} -->\n<p>[bound e2e_select]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_checkbox\"}}}}} -->\n<p>[bound e2e_checkbox]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_radio\"}}}}} -->\n<p>[bound e2e_radio]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_button_group\"}}}}} -->\n<p>[bound e2e_button_group]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_true_false\"}}}}} -->\n<p>[bound e2e_true_false]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:shortcode -->\n[scf_e2e]\n<!-- /wp:shortcode -->",
+     "post_status": "publish",
+     "post_type": "post",
+     "post_author": 1,
+     "post_date": "2026-01-02 03:04:05",
+     "post_date_gmt": "2026-01-02 03:04:05"
+    }
+   ],
+   "as": "post"
+  },
+  {
+   "call": "wp_insert_post",
+   "args": [
+    {
+     "post_title": "E2E Page",
+     "post_name": "e2e-page",
+     "post_content": "<!-- wp:paragraph -->\n<p>SCF e2e content.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_text\"}}}}} -->\n<p>[bound e2e_text]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_textarea\"}}}}} -->\n<p>[bound e2e_textarea]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_number\"}}}}} -->\n<p>[bound e2e_number]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_range\"}}}}} -->\n<p>[bound e2e_range]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_email\"}}}}} -->\n<p>[bound e2e_email]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_url\"}}}}} -->\n<p>[bound e2e_url]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_password\"}}}}} -->\n<p>[bound e2e_password]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_select\"}}}}} -->\n<p>[bound e2e_select]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_checkbox\"}}}}} -->\n<p>[bound e2e_checkbox]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_radio\"}}}}} -->\n<p>[bound e2e_radio]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_button_group\"}}}}} -->\n<p>[bound e2e_button_group]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph {\"metadata\":{\"bindings\":{\"content\":{\"source\":\"acf/field\",\"args\":{\"key\":\"e2e_true_false\"}}}}} -->\n<p>[bound e2e_true_false]</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:shortcode -->\n[scf_e2e]\n<!-- /wp:shortcode -->",
+     "post_status": "publish",
+     "post_type": "page",
+     "post_author": 1,
+     "post_date": "2026-01-03 04:05:06",
+     "post_date_gmt": "2026-01-03 04:05:06"
+    }
+   ],
+   "as": "page"
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "@post"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "@page"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "term_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "user_1"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_text",
+    "Hello <b>text</b> & more",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_textarea",
+    "Line one\nLine two",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_number",
+    42,
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_range",
+    7,
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_email",
+    "jörg@example.com",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_url",
+    "https://example.com/path?a=1&b=2",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_password",
+    "s3cret",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_select",
+    "green",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_checkbox",
+    [
+     "red",
+     "blue"
+    ],
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_radio",
+    "blue",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_button_group",
+    "b",
+    "option"
+   ]
+  },
+  {
+   "call": "update_field",
+   "args": [
+    "field_e2e_true_false",
+    1,
+    "option"
+   ]
+  }
+ ]
+}

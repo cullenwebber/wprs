@@ -4,7 +4,7 @@
 use super::comments_list::single_row_ajax;
 use super::dashboard::{comment_counts, dashboard_comment_row, post_comment_counts};
 use super::options::Request;
-use super::page::{lossy, nonce, option_bytes};
+use super::page::{lossy, option_bytes};
 use super::terms::{ajax_die, ajax_nonce_ok, ajax_prelude, ajax_response};
 use super::{Result, require_unhooked, unsupported};
 use crate::Ctx;
@@ -437,7 +437,8 @@ fn get_comments(ctx: &mut Ctx, request: &Request) -> Result<Response> {
     if request_text(request, "s")?.is_some_and(|v| !v.is_empty())
         || request_text(request, "orderby")?.is_some_and(|v| !v.is_empty())
         || request_text(request, "order")?.is_some_and(|v| !v.is_empty())
-        || request_text(request, "comment_type")?.is_some_and(|v| !v.is_empty() && v != b"note")
+        || request_text(request, "comment_type")?
+            .is_some_and(|v| !v.is_empty() && v != b"note" && v != b"reaction")
         || request_text(request, "user_id")?.is_some_and(|v| !v.is_empty())
     {
         return unsupported("get-comments with search/order/type/user filters");
@@ -482,7 +483,7 @@ fn get_comments(ctx: &mut Ctx, request: &Request) -> Result<Response> {
     let prefix = ctx.table_prefix();
     let comments = ctx
         .query_rows(&format!(
-            "SELECT * FROM {prefix}comments WHERE {where_status} AND comment_post_ID = {post_id} AND comment_type != 'note' ORDER BY comment_date_gmt DESC, comment_ID DESC{limit}"
+            "SELECT * FROM {prefix}comments WHERE {where_status} AND comment_post_ID = {post_id} AND comment_type NOT IN ('note', 'reaction') ORDER BY comment_date_gmt DESC, comment_ID DESC{limit}"
         ))
         .map_err(|e| e.to_string())?;
     let items: &[Row] = &comments[..comments.len().min(comments_per_page as usize)];
@@ -545,9 +546,12 @@ fn replyto_comment(ctx: &mut Ctx, request: &Request) -> Result<Response> {
         );
     };
     let kses = if can(ctx, "unfiltered_html", &[])? {
-        let expected = nonce(ctx, "unfiltered-html-comment")?;
-        let given = posted_text(request, "_wp_unfiltered_html_comment")?.unwrap_or_default();
-        given != expected.as_bytes()
+        !ajax_nonce_ok(
+            ctx,
+            request,
+            "unfiltered-html-comment",
+            "_wp_unfiltered_html_comment",
+        )?
     } else {
         true
     };

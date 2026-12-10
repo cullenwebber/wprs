@@ -33,7 +33,7 @@ impl wprs_feeds::FeedContext for Ctx {
         .ok()
     }
     fn version(&self) -> &'static str {
-        "7.1.4"
+        "7.2"
     }
     fn languages_dir(&self) -> Option<std::path::PathBuf> {
         if let Some(config::Constant::String(dir)) = self.wp_constants.get("WP_LANG_DIR")
@@ -108,7 +108,7 @@ impl wprs_feeds::FeedContext for Ctx {
         )
     }
     fn has_plugin_shortcodes(&self) -> bool {
-        !self.plugin_extensions.shortcodes.is_empty()
+        self.plugin_extensions.has_shortcodes()
     }
     fn plugin_shortcode(
         &mut self,
@@ -116,7 +116,7 @@ impl wprs_feeds::FeedContext for Ctx {
         attr: &wprs_php::PhpArray,
         content: Option<&[u8]>,
     ) -> Option<Result<Vec<u8>, wprs_feeds::FeedError>> {
-        if self.plugin_extensions.shortcodes.is_empty() {
+        if !self.plugin_extensions.has_shortcodes() {
             return None;
         }
         let tag_str = std::str::from_utf8(tag).ok()?;

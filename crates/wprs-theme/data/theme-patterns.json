@@ -1,5 +1,5 @@
 {
-    "reference_version": "7.1.4",
+    "reference_version": "7.2",
     "themes": {
         "twentytwentyfive": [
             {
@@ -2476,6 +2476,854 @@
                         "core/template-part/post-meta"
                     ],
                     "name": "twentytwentythree/post-meta"
+                }
+            }
+        ],
+        "ipsum": [
+            {
+                "file": "about-row.php",
+                "pattern": {
+                    "title": "About Row",
+                    "slug": "ipsum/about-row",
+                    "description": "An about section on an inverted band. The blog\u2019s story runs beside the author\u2019s square portrait, under a fit-text heading.",
+                    "categories": [
+                        "about"
+                    ],
+                    "name": "ipsum/about-row"
+                }
+            },
+            {
+                "file": "archive-columns.php",
+                "pattern": {
+                    "title": "Archive Columns",
+                    "slug": "ipsum/archive-columns",
+                    "description": "Featured image beside title and meta in a responsive row. The image takes a fixed width on desktop and the full width on small screens.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-columns"
+                }
+            },
+            {
+                "file": "archive-compact.php",
+                "pattern": {
+                    "title": "Archive Compact",
+                    "slug": "ipsum/archive-compact",
+                    "description": "The Standard listing without images. Each post shows its title, meta, and an excerpt.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-compact"
+                }
+            },
+            {
+                "file": "archive-full.php",
+                "pattern": {
+                    "title": "Archive Full",
+                    "slug": "ipsum/archive-full",
+                    "description": "A listing of whole posts, like the home feed. Each post shows its featured image, title, meta, full content, and the conversation link.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-full"
+                }
+            },
+            {
+                "file": "archive-lead.php",
+                "pattern": {
+                    "title": "Archive Lead",
+                    "slug": "ipsum/archive-lead",
+                    "description": "A section lead. It has a small Manrope label over the five latest posts in the compact, imageless listing.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-lead"
+                }
+            },
+            {
+                "file": "archive-minimal.php",
+                "pattern": {
+                    "title": "Archive Minimal",
+                    "slug": "ipsum/archive-minimal",
+                    "description": "Big post titles and a whisper of meta, nothing else.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-minimal"
+                }
+            },
+            {
+                "file": "archive-photographic.php",
+                "pattern": {
+                    "title": "Archive Photographic",
+                    "slug": "ipsum/archive-photographic",
+                    "description": "The images lead: a grid of square photographs with small captions of title and date.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-photographic"
+                }
+            },
+            {
+                "file": "archive-simple.php",
+                "pattern": {
+                    "title": "Archive Simple",
+                    "slug": "ipsum/archive-simple",
+                    "description": "A lean chronological list of titles, dates, categories, and reading time. It inherits the template\u2019s query, so turn that off when using it inside a page.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-simple"
+                }
+            },
+            {
+                "file": "archive-standard.php",
+                "pattern": {
+                    "title": "Archive Standard",
+                    "slug": "ipsum/archive-standard",
+                    "description": "The classic listing. Each post shows its featured image, title, meta, and an excerpt with a Read more link.",
+                    "categories": [
+                        "posts"
+                    ],
+                    "blockTypes": [
+                        "core/query"
+                    ],
+                    "name": "ipsum/archive-standard"
+                }
+            },
+            {
+                "file": "contact-say-hi.php",
+                "pattern": {
+                    "title": "Contact Say Hi",
+                    "slug": "ipsum/contact-say-hi",
+                    "description": "A centered contact invitation. A display heading with the reach-out link sits over a row of social icons.",
+                    "categories": [
+                        "contact"
+                    ],
+                    "name": "ipsum/contact-say-hi"
+                }
+            },
+            {
+                "file": "cta-membership.php",
+                "pattern": {
+                    "title": "Membership Call to Action",
+                    "slug": "ipsum/cta-membership",
+                    "description": "A membership invitation on a tinted card. It has the site screenshot cover above the pitch and two buttons.",
+                    "categories": [
+                        "call-to-action"
+                    ],
+                    "keywords": [
+                        "subscribe",
+                        "newsletter",
+                        "join",
+                        "signup"
+                    ],
+                    "name": "ipsum/cta-membership"
+                }
+            },
+            {
+                "file": "cta-search.php",
+                "pattern": {
+                    "title": "Search Call to Action",
+                    "slug": "ipsum/cta-search",
+                    "description": "A search invitation, with a display heading over the search field.",
+                    "categories": [
+                        "call-to-action"
+                    ],
+                    "name": "ipsum/cta-search"
+                }
+            },
+            {
+                "file": "events-list.php",
+                "pattern": {
+                    "title": "Events List",
+                    "slug": "ipsum/events-list",
+                    "description": "A stack of event rows under dotted rules. Each row has the title, date and place, with a reserve link on the right.",
+                    "categories": [
+                        "text"
+                    ],
+                    "name": "ipsum/events-list"
+                }
+            },
+            {
+                "file": "footer-centered.php",
+                "pattern": {
+                    "title": "Footer Centered",
+                    "slug": "ipsum/footer-centered",
+                    "description": "A centered footer on an inverted card. The site name runs large over the tagline, with the credit line beneath.",
+                    "categories": [
+                        "footer"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/footer"
+                    ],
+                    "name": "ipsum/footer-centered"
+                }
+            },
+            {
+                "file": "footer-social.php",
+                "pattern": {
+                    "title": "Footer Social",
+                    "slug": "ipsum/footer-social",
+                    "description": "A centered footer. It has the social icons over the site title in uppercase, with the credit line beneath.",
+                    "categories": [
+                        "footer"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/footer"
+                    ],
+                    "name": "ipsum/footer-social"
+                }
+            },
+            {
+                "file": "footer-subscribe.php",
+                "pattern": {
+                    "title": "Footer Subscribe",
+                    "slug": "ipsum/footer-subscribe",
+                    "description": "A footer that leads with the subscribe invitation, over the credit line. The inverted card holds a quiet pitch and a full-width button.",
+                    "categories": [
+                        "footer"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/footer"
+                    ],
+                    "name": "ipsum/footer-subscribe"
+                }
+            },
+            {
+                "file": "footer-wide.php",
+                "pattern": {
+                    "title": "Footer Wide",
+                    "slug": "ipsum/footer-wide",
+                    "description": "The default footer stretched to the wide width, with the credit line and social links at either end of the row. The sidebar templates use it.",
+                    "categories": [
+                        "footer"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/footer"
+                    ],
+                    "name": "ipsum/footer-wide"
+                }
+            },
+            {
+                "file": "footer.php",
+                "pattern": {
+                    "title": "Footer",
+                    "slug": "ipsum/footer",
+                    "description": "The theme\u2019s default footer, with the credit line and social links in a compact row.",
+                    "categories": [
+                        "footer"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/footer"
+                    ],
+                    "name": "ipsum/footer"
+                }
+            },
+            {
+                "file": "format-audio.php",
+                "pattern": {
+                    "title": "Format Audio",
+                    "slug": "ipsum/format-audio",
+                    "description": "An audio-format post body. It has cover art, a title and a one-line description over the player.",
+                    "categories": [
+                        "ipsum_post-format"
+                    ],
+                    "keywords": [
+                        "audio",
+                        "podcast",
+                        "episode",
+                        "music",
+                        "player"
+                    ],
+                    "name": "ipsum/format-audio"
+                }
+            },
+            {
+                "file": "format-link.php",
+                "pattern": {
+                    "title": "Format Link",
+                    "slug": "ipsum/format-link",
+                    "description": "A link-format post body. It has a bold line about the destination, with the link set off by a dotted rule.",
+                    "categories": [
+                        "ipsum_post-format"
+                    ],
+                    "keywords": [
+                        "link",
+                        "bookmark",
+                        "url"
+                    ],
+                    "name": "ipsum/format-link"
+                }
+            },
+            {
+                "file": "gallery-grid-full.php",
+                "pattern": {
+                    "title": "Gallery Grid Full",
+                    "slug": "ipsum/gallery-grid-full",
+                    "description": "The square photo grid at full width, with a text tile linking to the gallery\u2019s Instagram.",
+                    "categories": [
+                        "gallery"
+                    ],
+                    "name": "ipsum/gallery-grid-full"
+                }
+            },
+            {
+                "file": "gallery-grid-wide.php",
+                "pattern": {
+                    "title": "Gallery Grid Wide",
+                    "slug": "ipsum/gallery-grid-wide",
+                    "description": "The square photo grid at band width, with a text tile linking to the gallery\u2019s Instagram.",
+                    "categories": [
+                        "gallery"
+                    ],
+                    "name": "ipsum/gallery-grid-wide"
+                }
+            },
+            {
+                "file": "gallery-grid.php",
+                "pattern": {
+                    "title": "Gallery Grid",
+                    "slug": "ipsum/gallery-grid",
+                    "description": "A square photo grid at reading width, with a text tile linking to the gallery\u2019s Instagram.",
+                    "categories": [
+                        "gallery"
+                    ],
+                    "name": "ipsum/gallery-grid"
+                }
+            },
+            {
+                "file": "gallery-offset-full.php",
+                "pattern": {
+                    "title": "Gallery Offset Full",
+                    "slug": "ipsum/gallery-offset-full",
+                    "description": "The offset gallery at full width. Its three columns hold photographs with rounded corners, in mixed ratios.",
+                    "categories": [
+                        "gallery"
+                    ],
+                    "name": "ipsum/gallery-offset-full"
+                }
+            },
+            {
+                "file": "gallery-offset.php",
+                "pattern": {
+                    "title": "Gallery Offset",
+                    "slug": "ipsum/gallery-offset",
+                    "description": "Three offset columns of photographs with rounded corners, in mixed ratios.",
+                    "categories": [
+                        "gallery"
+                    ],
+                    "name": "ipsum/gallery-offset"
+                }
+            },
+            {
+                "file": "header-collapsed.php",
+                "pattern": {
+                    "title": "Header Collapsed",
+                    "slug": "ipsum/header-collapsed",
+                    "description": "Header with the site logo, title and tagline on the left and the navigation always collapsed behind a menu button.",
+                    "categories": [
+                        "header"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/header"
+                    ],
+                    "name": "ipsum/header-collapsed"
+                }
+            },
+            {
+                "file": "header-default.php",
+                "pattern": {
+                    "title": "Header Default",
+                    "slug": "ipsum/header-default",
+                    "description": "The theme\u2019s default header, with the site title and tagline on the left and the navigation on the right.",
+                    "categories": [
+                        "header"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/header"
+                    ],
+                    "name": "ipsum/header-default"
+                }
+            },
+            {
+                "file": "header-sticky.php",
+                "pattern": {
+                    "title": "Header Sticky",
+                    "slug": "ipsum/header-sticky",
+                    "description": "A sticky full-width header bar with the site logo, title and navigation.",
+                    "categories": [
+                        "header"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/header"
+                    ],
+                    "name": "ipsum/header-sticky"
+                }
+            },
+            {
+                "file": "header-vertical.php",
+                "pattern": {
+                    "title": "Header Vertical",
+                    "slug": "ipsum/header-vertical",
+                    "description": "A sticky header rail as tall as the screen. It has the menu button on top, with the site title running vertically beneath it.",
+                    "categories": [
+                        "header"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/header"
+                    ],
+                    "name": "ipsum/header-vertical"
+                }
+            },
+            {
+                "file": "hero-colophon.php",
+                "pattern": {
+                    "title": "Hero Colophon",
+                    "slug": "ipsum/hero-colophon",
+                    "description": "A tinted blogger card introducing the person behind the blog. It has the site icon, a greeting, a short bio and the menu.",
+                    "categories": [
+                        "banner",
+                        "about",
+                        "header"
+                    ],
+                    "keywords": [
+                        "about",
+                        "author",
+                        "bio",
+                        "introduction"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/header"
+                    ],
+                    "name": "ipsum/hero-colophon"
+                }
+            },
+            {
+                "file": "hero-epigraph.php",
+                "pattern": {
+                    "title": "Hero Epigraph",
+                    "slug": "ipsum/hero-epigraph",
+                    "description": "A full-height opening statement. The site title and menu sit on top, over one oversized line about the blog and an invitation to read.",
+                    "categories": [
+                        "banner",
+                        "header"
+                    ],
+                    "keywords": [
+                        "intro",
+                        "welcome",
+                        "statement",
+                        "landing"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/header"
+                    ],
+                    "name": "ipsum/hero-epigraph"
+                }
+            },
+            {
+                "file": "hidden-404.php",
+                "pattern": {
+                    "title": "404",
+                    "slug": "ipsum/hidden-404",
+                    "description": "The 404 template. It has the theme header, a \u201cPage not found.\u201d heading and a short note over the search field, and the theme footer.",
+                    "templateTypes": [
+                        "404"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-404"
+                }
+            },
+            {
+                "file": "hidden-archive-sidebar.php",
+                "pattern": {
+                    "title": "All Archives Sidebar",
+                    "slug": "ipsum/hidden-archive-sidebar",
+                    "description": "The All Archives Sidebar template. It has the archive title and the Archive Simple listing beside the Sidebar part on the wide width, between the theme header and the wide theme footer, with the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "archive",
+                        "category",
+                        "tag"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-archive-sidebar"
+                }
+            },
+            {
+                "file": "hidden-archive.php",
+                "pattern": {
+                    "title": "All Archives",
+                    "slug": "ipsum/hidden-archive",
+                    "description": "The All Archives template for categories, tags, authors and dates. It has the theme header, the archive title over the Archive Compact listing, the theme footer, and the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "archive",
+                        "category",
+                        "tag"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-archive"
+                }
+            },
+            {
+                "file": "hidden-comments.php",
+                "pattern": {
+                    "title": "Comments",
+                    "slug": "ipsum/hidden-comments",
+                    "description": "The comments section of the Single Posts templates. It has a heading with the comment count, the comments with pagination, and the comment form. Each comment shows its avatar, author, date, and edit and reply links.",
+                    "inserter": false,
+                    "name": "ipsum/hidden-comments"
+                }
+            },
+            {
+                "file": "hidden-index-sidebar.php",
+                "pattern": {
+                    "title": "Index Sidebar",
+                    "slug": "ipsum/hidden-index-sidebar",
+                    "description": "The Index Sidebar template. It has the latest posts in full, as in Archive Full, beside the Sidebar part on the wide width, between the theme header and the wide theme footer, with the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "index",
+                        "home"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-index-sidebar"
+                }
+            },
+            {
+                "file": "hidden-index.php",
+                "pattern": {
+                    "title": "Index",
+                    "slug": "ipsum/hidden-index",
+                    "description": "The Index template, also the blog home. It has the theme header, the latest posts in the Archive Full listing with pagination, the theme footer, and the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "index",
+                        "home"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-index"
+                }
+            },
+            {
+                "file": "hidden-keep-reading.php",
+                "pattern": {
+                    "title": "Keep Reading",
+                    "slug": "ipsum/hidden-keep-reading",
+                    "description": "The end of the Single Posts templates. It has a small \u201cKeep Reading\u201d label over the three latest other posts, each a title and how long ago it was published.",
+                    "inserter": false,
+                    "name": "ipsum/hidden-keep-reading"
+                }
+            },
+            {
+                "file": "hidden-page-no-title.php",
+                "pattern": {
+                    "title": "Pages No Title",
+                    "slug": "ipsum/hidden-page-no-title",
+                    "description": "The Pages No Title template, for pages built from patterns. It has the theme header, the page content with no title or featured image, the theme footer, and the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "page"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-page-no-title"
+                }
+            },
+            {
+                "file": "hidden-page-sidebar.php",
+                "pattern": {
+                    "title": "Pages Sidebar",
+                    "slug": "ipsum/hidden-page-sidebar",
+                    "description": "The Pages Sidebar template. It has the featured image, title and content beside the Sidebar part on the wide width, between the theme header and the wide theme footer, with the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "page"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-page-sidebar"
+                }
+            },
+            {
+                "file": "hidden-page.php",
+                "pattern": {
+                    "title": "Pages",
+                    "slug": "ipsum/hidden-page",
+                    "description": "The Pages template. It has the theme header, the featured image, title and content, the theme footer, and the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "page"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-page"
+                }
+            },
+            {
+                "file": "hidden-search-bar.php",
+                "pattern": {
+                    "title": "Search Bar",
+                    "slug": "ipsum/hidden-search-bar",
+                    "description": "The Search Bar template part. It has a search button on the right that opens into a field. Most templates place it after the theme footer and pin it to the bottom of the screen.",
+                    "inserter": false,
+                    "name": "ipsum/hidden-search-bar"
+                }
+            },
+            {
+                "file": "hidden-search.php",
+                "pattern": {
+                    "title": "Search Results",
+                    "slug": "ipsum/hidden-search",
+                    "description": "The Search Results template. It has the theme header, the results title over the search field, the matching posts in the Archive Compact listing with a no-results message and pagination, and the theme footer.",
+                    "templateTypes": [
+                        "search"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-search"
+                }
+            },
+            {
+                "file": "hidden-sidebar.php",
+                "pattern": {
+                    "title": "Sidebar",
+                    "slug": "ipsum/hidden-sidebar",
+                    "description": "The Sidebar template part. It has the categories list and the five latest posts, each a title and how long ago it was published. The sidebar templates place it in a column beside the main content.",
+                    "inserter": false,
+                    "name": "ipsum/hidden-sidebar"
+                }
+            },
+            {
+                "file": "hidden-single-sidebar.php",
+                "pattern": {
+                    "title": "Single Posts Sidebar",
+                    "slug": "ipsum/hidden-single-sidebar",
+                    "description": "The Single Posts Sidebar template. It has the post with its tags, author card, Comments and Keep Reading sections beside the Sidebar part on the wide width, between the theme header and the wide theme footer, with the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "single"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-single-sidebar"
+                }
+            },
+            {
+                "file": "hidden-single.php",
+                "pattern": {
+                    "title": "Single Posts",
+                    "slug": "ipsum/hidden-single",
+                    "description": "The Single Posts template. It has the theme header, the featured image, title, date and categories, content, tags and author card, then the Comments and Keep Reading sections, the theme footer, and the search bar pinned to the bottom.",
+                    "templateTypes": [
+                        "single"
+                    ],
+                    "inserter": false,
+                    "name": "ipsum/hidden-single"
+                }
+            },
+            {
+                "file": "kind-words.php",
+                "pattern": {
+                    "title": "Kind Words",
+                    "slug": "ipsum/kind-words",
+                    "description": "Two reader testimonials on tinted cards. Each quote has an avatar with rounded corners and a one-line attribution.",
+                    "categories": [
+                        "testimonials"
+                    ],
+                    "keywords": [
+                        "testimonials",
+                        "reviews",
+                        "quotes"
+                    ],
+                    "name": "ipsum/kind-words"
+                }
+            },
+            {
+                "file": "navigation-overlay.php",
+                "pattern": {
+                    "title": "Navigation Overlay",
+                    "slug": "ipsum/navigation-overlay",
+                    "description": "The theme\u2019s default navigation overlay, on an inverted background. It has a centered logo, site title and tagline, and a large vertical menu.",
+                    "categories": [
+                        "navigation"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/navigation-overlay"
+                    ],
+                    "name": "ipsum/navigation-overlay"
+                }
+            },
+            {
+                "file": "overlay-contents.php",
+                "pattern": {
+                    "title": "Overlay Contents",
+                    "slug": "ipsum/overlay-contents",
+                    "description": "A navigation overlay that works as the site\u2019s table of contents. It has a large menu with its submenus in view and a search field underneath.",
+                    "categories": [
+                        "navigation"
+                    ],
+                    "keywords": [
+                        "menu",
+                        "submenu",
+                        "contents",
+                        "sitemap",
+                        "search"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/navigation-overlay"
+                    ],
+                    "name": "ipsum/overlay-contents"
+                }
+            },
+            {
+                "file": "overlay-profile.php",
+                "pattern": {
+                    "title": "Overlay Profile",
+                    "slug": "ipsum/overlay-profile",
+                    "description": "A navigation overlay led by the author. It has the author\u2019s avatar, name and role over the menu, extra links, and a full-width subscribe button.",
+                    "categories": [
+                        "navigation"
+                    ],
+                    "keywords": [
+                        "menu",
+                        "author",
+                        "profile",
+                        "subscribe"
+                    ],
+                    "blockTypes": [
+                        "core/template-part/navigation-overlay"
+                    ],
+                    "name": "ipsum/overlay-profile"
+                }
+            },
+            {
+                "file": "page-bio.php",
+                "pattern": {
+                    "title": "Page Bio",
+                    "slug": "ipsum/page-bio",
+                    "description": "An inverted bio card. It has a portrait beside the name, a short introduction, and social links.",
+                    "categories": [
+                        "ipsum_page"
+                    ],
+                    "keywords": [
+                        "about",
+                        "author",
+                        "profile"
+                    ],
+                    "blockTypes": [
+                        "core/post-content"
+                    ],
+                    "postTypes": [
+                        "page"
+                    ],
+                    "name": "ipsum/page-bio"
+                }
+            },
+            {
+                "file": "page-blog-home.php",
+                "pattern": {
+                    "title": "Page Blog Home",
+                    "slug": "ipsum/page-blog-home",
+                    "description": "A blog home as a page. It has the opening statement, the latest posts in full, and the subscribe invitation.",
+                    "categories": [
+                        "ipsum_page"
+                    ],
+                    "blockTypes": [
+                        "core/post-content"
+                    ],
+                    "postTypes": [
+                        "page"
+                    ],
+                    "name": "ipsum/page-blog-home"
+                }
+            },
+            {
+                "file": "page-soon.php",
+                "pattern": {
+                    "title": "Coming Soon",
+                    "slug": "ipsum/page-soon",
+                    "description": "A full-height coming soon cover. It has the tagline as the headline, a short note from the author, and a button to subscribe.",
+                    "categories": [
+                        "ipsum_page"
+                    ],
+                    "keywords": [
+                        "launch",
+                        "landing",
+                        "maintenance",
+                        "placeholder"
+                    ],
+                    "blockTypes": [
+                        "core/post-content"
+                    ],
+                    "postTypes": [
+                        "page"
+                    ],
+                    "name": "ipsum/page-soon"
+                }
+            },
+            {
+                "file": "text-alternating.php",
+                "pattern": {
+                    "title": "Text Alternating",
+                    "slug": "ipsum/text-alternating",
+                    "description": "Rows that alternate image and text, to introduce the blog\u2019s sections.",
+                    "categories": [
+                        "text",
+                        "about"
+                    ],
+                    "keywords": [
+                        "media",
+                        "image",
+                        "sections",
+                        "features"
+                    ],
+                    "name": "ipsum/text-alternating"
+                }
+            },
+            {
+                "file": "text-faqs.php",
+                "pattern": {
+                    "title": "Text FAQs",
+                    "slug": "ipsum/text-faqs",
+                    "description": "Questions and answers in accordions. They\u2019re stacked flush with dotted rules, and the first one is open.",
+                    "categories": [
+                        "text"
+                    ],
+                    "name": "ipsum/text-faqs"
+                }
+            },
+            {
+                "file": "text-statement-wide.php",
+                "pattern": {
+                    "title": "Text Statement Wide",
+                    "slug": "ipsum/text-statement-wide",
+                    "description": "The statement at band width, without the card. It has the quotation mark and one oversized line, left aligned.",
+                    "categories": [
+                        "text"
+                    ],
+                    "name": "ipsum/text-statement-wide"
+                }
+            },
+            {
+                "file": "text-statement.php",
+                "pattern": {
+                    "title": "Text Statement",
+                    "slug": "ipsum/text-statement",
+                    "description": "A one-line statement on an inverted card. It has the opening quotation mark on top, centered, and room for a single link.",
+                    "categories": [
+                        "text"
+                    ],
+                    "name": "ipsum/text-statement"
                 }
             }
         ]

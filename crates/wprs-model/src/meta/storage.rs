@@ -115,6 +115,11 @@ fn sanitize<C: MetaContext>(
     Ok(apply_filters(ctx, &hook, value, &args))
 }
 
+/// PHP `empty()`.
+fn php_empty(value: &Value) -> bool {
+    !value.to_bool()
+}
+
 fn stored(value: &Value) -> Result<Vec<u8>, ModelError> {
     encode_stored(value).map_err(|_| ModelError::Storage)
 }
@@ -209,6 +214,20 @@ pub fn update_value<C: MetaContext>(
     key: &[u8],
     value: Value,
 ) -> Result<Value, ModelError> {
+    update_value_prev(ctx, ty, object_id, key, value, &Value::String(Vec::new()))
+}
+
+/// meta.php::update_metadata with `$prev_value`: when it is not empty only
+/// rows holding that value are updated, and the unchanged-value check is
+/// skipped. `value` and `prev_value` are already unslashed.
+pub fn update_value_prev<C: MetaContext>(
+    ctx: &mut C,
+    ty: MetaType,
+    object_id: u64,
+    key: &[u8],
+    value: Value,
+    prev_value: &Value,
+) -> Result<Value, ModelError> {
     if key.is_empty() || object_id == 0 {
         return Ok(Value::Bool(false));
     }
@@ -220,31 +239,29 @@ pub fn update_value<C: MetaContext>(
         ctx,
         &format!("update_{}_metadata", ty.name()),
         Value::Null,
-        &[
-            id.clone(),
-            name.clone(),
-            value.clone(),
-            Value::String(Vec::new()),
-        ],
+        &[id.clone(), name.clone(), value.clone(), prev_value.clone()],
     );
     if !matches!(check, Value::Null) {
         return Ok(Value::Bool(check.to_bool()));
     }
-    let values = ctx.select_column(
-        ty.table(),
-        "meta_value",
-        &[
-            ("meta_key", Field::text(key)),
-            (ty.object_column(), Field::Int(object_id as i64)),
-        ],
-        ty.id_column(),
-    )?;
-    // PHP `===` on the unserialized row: database scalars read back as
-    // strings, so a stored "0" is not identical to int 0 (decode_stored agrees).
-    if let [old] = values.as_slice()
-        && decode_stored(old) == value
-    {
-        return Ok(Value::Bool(false));
+    let has_prev = !php_empty(prev_value);
+    if !has_prev {
+        let values = ctx.select_column(
+            ty.table(),
+            "meta_value",
+            &[
+                ("meta_key", Field::text(key)),
+                (ty.object_column(), Field::Int(object_id as i64)),
+            ],
+            ty.id_column(),
+        )?;
+        // PHP `===` on the unserialized row: database scalars read back as
+        // strings, so a stored "0" is not identical to int 0 (decode_stored agrees).
+        if let [old] = values.as_slice()
+            && decode_stored(old) == value
+        {
+            return Ok(Value::Bool(false));
+        }
     }
     let ids = existing(ctx, ty, object_id, key)?;
     if ids.is_empty() {
@@ -288,13 +305,17 @@ pub fn update_value<C: MetaContext>(
             );
         }
     }
+    let mut filter = vec![
+        ("meta_key", Field::text(key)),
+        (ty.object_column(), Field::Int(object_id as i64)),
+    ];
+    if has_prev {
+        filter.push(("meta_value", Field::Text(stored(prev_value)?)));
+    }
     let changed = ctx.update_rows(
         ty.table(),
         &[("meta_value", Field::Text(serialized.clone()))],
-        &[
-            ("meta_key", Field::text(key)),
-            (ty.object_column(), Field::Int(object_id as i64)),
-        ],
+        &filter,
     )?;
     // `$result = $wpdb->update(...); if ( ! $result ) return false;`
     if changed == 0 {
@@ -349,30 +370,50 @@ pub fn delete_matching<C: MetaContext>(
     key: &[u8],
     value: Option<&Value>,
 ) -> Result<bool, ModelError> {
-    if key.is_empty() || object_id == 0 {
+    let value = value.cloned().unwrap_or(Value::String(Vec::new()));
+    delete_metadata(ctx, ty, object_id, key, value, false)
+}
+
+/// meta.php::delete_metadata. `value` is the already unslashed
+/// `meta_value` ('', null or false match every value); `delete_all` removes
+/// the key from every object, matching `value` when one is given.
+pub fn delete_metadata<C: MetaContext>(
+    ctx: &mut C,
+    ty: MetaType,
+    object_id: u64,
+    key: &[u8],
+    value: Value,
+    delete_all: bool,
+) -> Result<bool, ModelError> {
+    if key.is_empty() || (object_id == 0 && !delete_all) {
         return Ok(false);
     }
-    let value = value.filter(|v| {
-        !matches!(v, Value::Null | Value::Bool(false)) && **v != Value::String(Vec::new())
-    });
     let id = Value::Int(object_id as i64);
     let name = Value::String(key.to_vec());
-    let empty = value.cloned().unwrap_or(Value::String(Vec::new()));
     let check = apply_filters(
         ctx,
         &format!("delete_{}_metadata", ty.name()),
         Value::Null,
-        &[id.clone(), name.clone(), empty.clone(), Value::Bool(false)],
+        &[
+            id.clone(),
+            name.clone(),
+            value.clone(),
+            Value::Bool(delete_all),
+        ],
     );
     if !matches!(check, Value::Null) {
         return Ok(check.to_bool());
     }
-    let mut filter = vec![
-        ("meta_key", Field::text(key)),
-        (ty.object_column(), Field::Int(object_id as i64)),
-    ];
-    if let Some(value) = value {
-        filter.push(("meta_value", Field::Text(stored(value)?)));
+    // `'' !== $meta_value && null !== $meta_value && false !== $meta_value`
+    // after maybe_serialize().
+    let match_value =
+        !matches!(value, Value::Null | Value::Bool(false)) && value != Value::String(Vec::new());
+    let mut filter = vec![("meta_key", Field::text(key))];
+    if !delete_all {
+        filter.push((ty.object_column(), Field::Int(object_id as i64)));
+    }
+    if match_value {
+        filter.push(("meta_value", Field::Text(stored(&value)?)));
     }
     let ids = ctx.select_column(ty.table(), ty.id_column(), &filter, ty.id_column())?;
     if ids.is_empty() {
@@ -383,13 +424,20 @@ pub fn delete_matching<C: MetaContext>(
         meta_ids.insert(Key::Int(index as i64), Value::String(meta_id.clone()));
     }
     let meta_ids = Value::Array(meta_ids);
-    let args = [meta_ids.clone(), id.clone(), name.clone(), empty.clone()];
+    let args = [meta_ids.clone(), id.clone(), name.clone(), value.clone()];
     do_action(ctx, &format!("delete_{}_meta", ty.name()), &args);
     if ty == MetaType::Post {
         do_action(ctx, "delete_postmeta", std::slice::from_ref(&meta_ids));
     }
     take_deferred(ctx)?;
-    let count = ctx.delete_rows(ty.table(), &filter)?;
+    let mut count = 0;
+    for meta_id in &ids {
+        let meta_id = std::str::from_utf8(meta_id)
+            .ok()
+            .and_then(|id| id.parse::<i64>().ok())
+            .ok_or(ModelError::Database)?;
+        count += ctx.delete_rows(ty.table(), &[(ty.id_column(), Field::Int(meta_id))])?;
+    }
     if count == 0 {
         return Ok(false);
     }

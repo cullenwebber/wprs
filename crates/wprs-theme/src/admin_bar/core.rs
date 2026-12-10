@@ -760,7 +760,7 @@ pub fn scripts<C: ThemeContext>(ctx: &mut C) -> Result<Vec<u8>, ThemeError> {
         return Ok(Vec::new());
     }
     let site = option(ctx, "siteurl")?;
-    let mut scripts = Dependencies::new(Kind::Scripts, &site, "7.1.4", &["/wp-includes/js/"]);
+    let mut scripts = Dependencies::new(Kind::Scripts, &site, "7.2", &["/wp-includes/js/"]);
     scripts.add(Dependency::new(
         "hoverintent-js",
         Some("/wp-includes/js/hoverintent-js.min.js"),

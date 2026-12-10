@@ -1,0 +1,558 @@
+{
+    "id": "core/field-group-crud",
+    "results": [
+        {
+            "step": 0,
+            "call": "acf_update_field_group",
+            "ret": "a:18:{s:2:\"ID\";i:5;s:3:\"key\";s:10:\"group_crud\";s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:10:\"menu_order\";i:3;s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:6:\"_valid\";b:1;}",
+            "json": {
+                "ID": 5,
+                "key": "group_crud",
+                "title": "Crud <b>Group</b>",
+                "fields": [],
+                "location": [
+                    [
+                        {
+                            "param": "post_type",
+                            "operator": "==",
+                            "value": "post"
+                        }
+                    ]
+                ],
+                "menu_order": 3,
+                "position": "side",
+                "style": "default",
+                "label_placement": "top",
+                "instruction_placement": "label",
+                "hide_on_screen": [
+                    "the_content",
+                    "slug",
+                    "nope"
+                ],
+                "active": true,
+                "description": "",
+                "show_in_rest": false,
+                "display_title": "",
+                "enable_acf_abilities": true,
+                "ai_description": "",
+                "_valid": true
+            },
+            "out": ""
+        },
+        {
+            "step": 1,
+            "call": "acf_get_field_group",
+            "ret": "a:18:{s:2:\"ID\";i:5;s:3:\"key\";s:10:\"group_crud\";s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:10:\"menu_order\";i:3;s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:6:\"_valid\";b:1;}",
+            "json": {
+                "ID": 5,
+                "key": "group_crud",
+                "title": "Crud <b>Group</b>",
+                "fields": [],
+                "location": [
+                    [
+                        {
+                            "param": "post_type",
+                            "operator": "==",
+                            "value": "post"
+                        }
+                    ]
+                ],
+                "menu_order": 3,
+                "position": "side",
+                "style": "default",
+                "label_placement": "top",
+                "instruction_placement": "label",
+                "hide_on_screen": [
+                    "the_content",
+                    "slug",
+                    "nope"
+                ],
+                "active": true,
+                "description": "",
+                "show_in_rest": false,
+                "display_title": "",
+                "enable_acf_abilities": true,
+                "ai_description": "",
+                "_valid": true
+            },
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "acf_get_field_group",
+            "ret": "a:18:{s:2:\"ID\";i:5;s:3:\"key\";s:10:\"group_crud\";s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:10:\"menu_order\";i:3;s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:6:\"_valid\";b:1;}",
+            "json": {
+                "ID": 5,
+                "key": "group_crud",
+                "title": "Crud <b>Group</b>",
+                "fields": [],
+                "location": [
+                    [
+                        {
+                            "param": "post_type",
+                            "operator": "==",
+                            "value": "post"
+                        }
+                    ]
+                ],
+                "menu_order": 3,
+                "position": "side",
+                "style": "default",
+                "label_placement": "top",
+                "instruction_placement": "label",
+                "hide_on_screen": [
+                    "the_content",
+                    "slug",
+                    "nope"
+                ],
+                "active": true,
+                "description": "",
+                "show_in_rest": false,
+                "display_title": "",
+                "enable_acf_abilities": true,
+                "ai_description": "",
+                "_valid": true
+            },
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "acf_get_raw_field_group",
+            "ret": "a:16:{s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:2:\"ID\";i:5;s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:3:\"key\";s:10:\"group_crud\";s:10:\"menu_order\";i:3;s:6:\"active\";b:1;}",
+            "json": {
+                "location": [
+                    [
+                        {
+                            "param": "post_type",
+                            "operator": "==",
+                            "value": "post"
+                        }
+                    ]
+                ],
+                "position": "side",
+                "style": "default",
+                "label_placement": "top",
+                "instruction_placement": "label",
+                "hide_on_screen": [
+                    "the_content",
+                    "slug",
+                    "nope"
+                ],
+                "description": "",
+                "show_in_rest": false,
+                "display_title": "",
+                "enable_acf_abilities": true,
+                "ai_description": "",
+                "ID": 5,
+                "title": "Crud <b>Group</b>",
+                "key": "group_crud",
+                "menu_order": 3,
+                "active": true
+            },
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "acf_get_field_groups",
+            "ret": "a:1:{i:0;a:18:{s:2:\"ID\";i:5;s:3:\"key\";s:10:\"group_crud\";s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:10:\"menu_order\";i:3;s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:6:\"_valid\";b:1;}}",
+            "json": [
+                {
+                    "ID": 5,
+                    "key": "group_crud",
+                    "title": "Crud <b>Group</b>",
+                    "fields": [],
+                    "location": [
+                        [
+                            {
+                                "param": "post_type",
+                                "operator": "==",
+                                "value": "post"
+                            }
+                        ]
+                    ],
+                    "menu_order": 3,
+                    "position": "side",
+                    "style": "default",
+                    "label_placement": "top",
+                    "instruction_placement": "label",
+                    "hide_on_screen": [
+                        "the_content",
+                        "slug",
+                        "nope"
+                    ],
+                    "active": true,
+                    "description": "",
+                    "show_in_rest": false,
+                    "display_title": "",
+                    "enable_acf_abilities": true,
+                    "ai_description": "",
+                    "_valid": true
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "acf_get_field_groups",
+            "ret": "a:1:{i:0;a:18:{s:2:\"ID\";i:5;s:3:\"key\";s:10:\"group_crud\";s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:10:\"menu_order\";i:3;s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:6:\"_valid\";b:1;}}",
+            "json": [
+                {
+                    "ID": 5,
+                    "key": "group_crud",
+                    "title": "Crud <b>Group</b>",
+                    "fields": [],
+                    "location": [
+                        [
+                            {
+                                "param": "post_type",
+                                "operator": "==",
+                                "value": "post"
+                            }
+                        ]
+                    ],
+                    "menu_order": 3,
+                    "position": "side",
+                    "style": "default",
+                    "label_placement": "top",
+                    "instruction_placement": "label",
+                    "hide_on_screen": [
+                        "the_content",
+                        "slug",
+                        "nope"
+                    ],
+                    "active": true,
+                    "description": "",
+                    "show_in_rest": false,
+                    "display_title": "",
+                    "enable_acf_abilities": true,
+                    "ai_description": "",
+                    "_valid": true
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "acf_get_field_groups",
+            "ret": "a:0:{}",
+            "json": [],
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "acf_get_field_group_style",
+            "ret": "s:119:\"#postdivrich, #screen-meta label[for=postdivrich-hide], #slugdiv, #screen-meta label[for=slugdiv-hide] {display: none;}\";",
+            "json": "#postdivrich, #screen-meta label[for=postdivrich-hide], #slugdiv, #screen-meta label[for=slugdiv-hide] {display: none;}",
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "acf_get_field_group_title",
+            "ret": "s:29:\"Crud &lt;b&gt;Group&lt;/b&gt;\";",
+            "json": "Crud &lt;b&gt;Group&lt;/b&gt;",
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "acf_is_field_group_key",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "acf_is_field_group_key",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 11,
+            "call": "acf_field_group_has_location_type",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 12,
+            "call": "acf_update_field_group_active_status",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 13,
+            "call": "acf_get_field_groups",
+            "ret": "a:0:{}",
+            "json": [],
+            "out": ""
+        },
+        {
+            "step": 14,
+            "call": "acf_get_field_groups",
+            "ret": "a:1:{i:0;a:18:{s:2:\"ID\";i:5;s:3:\"key\";s:10:\"group_crud\";s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:10:\"menu_order\";i:3;s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:6:\"active\";b:0;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:6:\"_valid\";b:1;}}",
+            "json": [
+                {
+                    "ID": 5,
+                    "key": "group_crud",
+                    "title": "Crud <b>Group</b>",
+                    "fields": [],
+                    "location": [
+                        [
+                            {
+                                "param": "post_type",
+                                "operator": "==",
+                                "value": "post"
+                            }
+                        ]
+                    ],
+                    "menu_order": 3,
+                    "position": "side",
+                    "style": "default",
+                    "label_placement": "top",
+                    "instruction_placement": "label",
+                    "hide_on_screen": [
+                        "the_content",
+                        "slug",
+                        "nope"
+                    ],
+                    "active": false,
+                    "description": "",
+                    "show_in_rest": false,
+                    "display_title": "",
+                    "enable_acf_abilities": true,
+                    "ai_description": "",
+                    "_valid": true
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 15,
+            "call": "acf_update_field_group_active_status",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 16,
+            "call": "acf_prepare_field_group_for_export",
+            "ret": "a:16:{s:3:\"key\";s:10:\"group_crud\";s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:10:\"menu_order\";i:3;s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";}",
+            "json": {
+                "key": "group_crud",
+                "title": "Crud <b>Group</b>",
+                "fields": [],
+                "location": [
+                    [
+                        {
+                            "param": "post_type",
+                            "operator": "==",
+                            "value": "post"
+                        }
+                    ]
+                ],
+                "menu_order": 3,
+                "position": "side",
+                "style": "default",
+                "label_placement": "top",
+                "instruction_placement": "label",
+                "hide_on_screen": [
+                    "the_content",
+                    "slug",
+                    "nope"
+                ],
+                "active": true,
+                "description": "",
+                "show_in_rest": false,
+                "display_title": "",
+                "enable_acf_abilities": true,
+                "ai_description": ""
+            },
+            "out": ""
+        },
+        {
+            "step": 17,
+            "call": "acf_update_field_group",
+            "ret": "a:18:{s:2:\"ID\";i:6;s:3:\"key\";s:12:\"group_second\";s:5:\"title\";s:6:\"Second\";s:6:\"fields\";a:0:{}s:8:\"location\";a:0:{}s:10:\"menu_order\";i:1;s:8:\"position\";s:6:\"normal\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:0:{}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:6:\"_valid\";b:1;}",
+            "json": {
+                "ID": 6,
+                "key": "group_second",
+                "title": "Second",
+                "fields": [],
+                "location": [],
+                "menu_order": 1,
+                "position": "normal",
+                "style": "default",
+                "label_placement": "top",
+                "instruction_placement": "label",
+                "hide_on_screen": [],
+                "active": true,
+                "description": "",
+                "show_in_rest": false,
+                "display_title": "",
+                "enable_acf_abilities": true,
+                "ai_description": "",
+                "_valid": true
+            },
+            "out": ""
+        },
+        {
+            "step": 18,
+            "call": "acf_get_raw_field_groups",
+            "ret": "a:2:{i:0;a:16:{s:8:\"location\";a:0:{}s:8:\"position\";s:6:\"normal\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:0:{}s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:2:\"ID\";i:6;s:5:\"title\";s:6:\"Second\";s:3:\"key\";s:12:\"group_second\";s:10:\"menu_order\";i:1;s:6:\"active\";b:1;}i:1;a:16:{s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:2:\"ID\";i:5;s:5:\"title\";s:17:\"Crud <b>Group</b>\";s:3:\"key\";s:10:\"group_crud\";s:10:\"menu_order\";i:3;s:6:\"active\";b:1;}}",
+            "json": [
+                {
+                    "location": [],
+                    "position": "normal",
+                    "style": "default",
+                    "label_placement": "top",
+                    "instruction_placement": "label",
+                    "hide_on_screen": [],
+                    "description": "",
+                    "show_in_rest": false,
+                    "display_title": "",
+                    "enable_acf_abilities": true,
+                    "ai_description": "",
+                    "ID": 6,
+                    "title": "Second",
+                    "key": "group_second",
+                    "menu_order": 1,
+                    "active": true
+                },
+                {
+                    "location": [
+                        [
+                            {
+                                "param": "post_type",
+                                "operator": "==",
+                                "value": "post"
+                            }
+                        ]
+                    ],
+                    "position": "side",
+                    "style": "default",
+                    "label_placement": "top",
+                    "instruction_placement": "label",
+                    "hide_on_screen": [
+                        "the_content",
+                        "slug",
+                        "nope"
+                    ],
+                    "description": "",
+                    "show_in_rest": false,
+                    "display_title": "",
+                    "enable_acf_abilities": true,
+                    "ai_description": "",
+                    "ID": 5,
+                    "title": "Crud <b>Group</b>",
+                    "key": "group_crud",
+                    "menu_order": 3,
+                    "active": true
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 19,
+            "call": "acf_trash_field_group",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 20,
+            "call": "acf_get_field_group",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 21,
+            "call": "acf_untrash_field_group",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 22,
+            "call": "acf_delete_field_group",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 23,
+            "call": "acf_get_field_group",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [
+            {
+                "ID": "5",
+                "post_author": "1",
+                "post_title": "Crud <b>Group</b>",
+                "post_name": "group_crud",
+                "post_excerpt": "crud-group",
+                "post_content": "a:11:{s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"post\";}}}s:8:\"position\";s:4:\"side\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:3:{i:0;s:11:\"the_content\";i:1;s:4:\"slug\";i:2;s:4:\"nope\";}s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";}",
+                "post_status": "publish",
+                "post_type": "acf-field-group",
+                "post_parent": "0",
+                "menu_order": "3",
+                "comment_status": "closed",
+                "ping_status": "closed",
+                "post_mime_type": ""
+            }
+        ],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [],
+        "termmeta": [],
+        "usermeta": [],
+        "commentmeta": [],
+        "terms": [],
+        "options": []
+    }
+}

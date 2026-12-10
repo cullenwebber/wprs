@@ -193,10 +193,14 @@ fn render_network_page(
             "wp-not-current-submenu menu-top"
         };
         let full_href = esc_url(ctx, format!("{net_admin_base}{href}").as_bytes())?;
+        let rendered_icon = wprs_admin::icons::resolve_menu_icon(icon);
         menu_html.push_str(&format!(
             "<li class=\"{li_class}\"><a href=\"{full_href}\" class=\"{a_class}\">\
-             <div class=\"wp-menu-image dashicons-before {icon}\" aria-hidden=\"true\"><br></div>\
-             <div class=\"wp-menu-name\">{label}</div></a>"
+             <div class=\"wp-menu-image{img_class}\"{img_style} aria-hidden=\"true\">{img}</div>\
+             <div class=\"wp-menu-name\">{label}</div></a>",
+            img_class = rendered_icon.img_class,
+            img_style = rendered_icon.img_style,
+            img = rendered_icon.img,
         ));
         // Submenus
         let subs: &[(&str, &str)] = match *slug {
@@ -270,7 +274,7 @@ fn render_network_page(
          </div>\n\
          <div id=\"wpfooter\" role=\"contentinfo\">\n\
            <p id=\"footer-left\" class=\"alignleft\"><span id=\"footer-thankyou\">Thank you for creating with <a href=\"https://wprs.dev/\">WPRS</a>.</span></p>\n\
-           <p id=\"footer-upgrade\" class=\"alignright\">Version 7.1.4</p>\n\
+           <p id=\"footer-upgrade\" class=\"alignright\">Version 7.2</p>\n\
            <div class=\"clear\"></div>\n\
          </div>\n\
          </div>\n\
@@ -283,10 +287,6 @@ fn render_network_page(
         headers,
         body: body.into_bytes(),
     })
-}
-
-fn can(ctx: &mut Ctx, cap: &str) -> Result<bool> {
-    wprs_auth::capabilities::current_user_can(ctx, cap.as_bytes(), &[]).map_err(|e| e.to_string())
 }
 
 /// The capability core checks at the top of a network screen that
@@ -310,13 +310,18 @@ pub(crate) fn serve_network_screen(
     pagenow: &'static str,
     query: &str,
 ) -> Result<Response> {
+    let can_manage_network = wprs_auth::capabilities::current_user_can(ctx, b"manage_network", &[])
+        .map_err(|e| e.to_string())?;
+    if !can_manage_network {
+        return super::screens::access_denied(ctx);
+    }
     let admin = match super::screens::bootstrap(ctx, pagenow, query)? {
         Ok(admin) => admin,
         Err(denied) => return Ok(denied),
     };
     let base = pagenow.strip_prefix("network/").unwrap_or(pagenow);
     if let Some(cap) = unlisted_screen_capability(base)
-        && !can(ctx, cap)?
+        && !has_network_cap(ctx, cap)?
     {
         return super::screens::access_denied(ctx);
     }
@@ -338,12 +343,28 @@ pub(crate) fn serve_network_screen(
         "settings.php" | "edit.php" => network_settings(ctx, &admin, query),
         "setup.php" => network_setup(ctx, &admin, query),
         "upgrade.php" => network_upgrade(ctx, &admin, query),
+        "update-core.php" if super::wprs_update::active() => {
+            let mut admin = admin;
+            match super::wprs_update::network_screen(ctx, &mut admin, query)? {
+                super::wprs_update::NetworkOutcome::Html(content) => {
+                    render_network_page(ctx, &admin, "WPRS Updates", "index.php", &content)
+                }
+                super::wprs_update::NetworkOutcome::Response(response) => Ok(response),
+                super::wprs_update::NetworkOutcome::Denied => super::screens::die(
+                    ctx,
+                    &admin,
+                    "Sorry, you are not allowed to update this site.",
+                    None,
+                    403,
+                ),
+            }
+        }
         "update-core.php" | "update.php" => render_network_page(
             ctx,
             &admin,
             "WPRS Updates",
             "index.php",
-            "<div class=\"wrap\"><h1>WPRS Updates</h1><p>You have the latest version of WPRS (7.1.4).</p></div>",
+            "<div class=\"wrap\"><h1>WPRS Updates</h1><p>You have the latest version of WPRS (7.2).</p></div>",
         ),
         "plugin-editor.php" | "theme-editor.php" => {
             super::screens::die(ctx, &admin, "File editing is disabled in WPRS.", None, 403)
@@ -920,8 +941,15 @@ fn site_edit_tabs(ctx: &mut Ctx, site: &SiteRecord, selected: &str) -> String {
     network_edit_site_nav(ctx, site.blog_id, selected, &pagenow, &net_base, true)
 }
 
+fn has_network_cap(ctx: &mut Ctx, cap: &str) -> Result<bool> {
+    wprs_auth::capabilities::current_user_can(ctx, cap.as_bytes(), &[]).map_err(|e| e.to_string())
+}
+
 /// `wp-admin/network/site-info.php` — Edit Site Info tab.
 fn network_site_info(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> {
+    if !has_network_cap(ctx, "manage_sites")? {
+        return super::screens::access_denied(ctx);
+    }
     let get = parse_query(query);
     let id = param(&get, "id").parse::<i64>().unwrap_or(1);
     let Some(mut site) = multisite_ops::get_site_record(ctx, id)? else {
@@ -1045,6 +1073,9 @@ fn network_site_info(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Respon
 
 /// `wp-admin/network/site-users.php` — Site Users tab.
 fn network_site_users(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> {
+    if !has_network_cap(ctx, "manage_sites")? {
+        return super::screens::access_denied(ctx);
+    }
     let get = parse_query(query);
     let id = param(&get, "id").parse::<i64>().unwrap_or(1);
     let Some(site) = multisite_ops::get_site_record(ctx, id)? else {
@@ -1076,8 +1107,24 @@ fn network_site_users(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Respo
                     let r = param(&post, "new_role");
                     if r.is_empty() {
                         "subscriber".to_string()
-                    } else {
+                    } else if matches!(
+                        r.as_str(),
+                        "administrator" | "editor" | "author" | "contributor" | "subscriber"
+                    ) || wprs_auth::roles::exists(
+                        ctx,
+                        &Value::String(r.as_bytes().to_vec()),
+                    )
+                    .unwrap_or(false)
+                    {
                         r
+                    } else {
+                        return super::screens::die(
+                            ctx,
+                            admin,
+                            "Invalid role specified.",
+                            None,
+                            400,
+                        );
                     }
                 };
                 if let Some(uid) = wprs_model::user::username_exists(ctx, username.as_bytes())
@@ -1205,6 +1252,9 @@ fn available_theme_slugs() -> Vec<(&'static str, &'static str, &'static str)> {
 
 /// `wp-admin/network/site-themes.php` — Site Themes tab.
 fn network_site_themes(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> {
+    if !has_network_cap(ctx, "manage_sites")? {
+        return super::screens::access_denied(ctx);
+    }
     let get = parse_query(query);
     let id = param(&get, "id").parse::<i64>().unwrap_or(1);
     let Some(site) = multisite_ops::get_site_record(ctx, id)? else {
@@ -1271,6 +1321,9 @@ fn network_site_themes(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Resp
 
 /// `wp-admin/network/site-settings.php` — Site Settings tab (direct `wp_{id}_options` editor).
 fn network_site_settings(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> {
+    if !has_network_cap(ctx, "manage_sites")? {
+        return super::screens::access_denied(ctx);
+    }
     let get = parse_query(query);
     let id = param(&get, "id").parse::<i64>().unwrap_or(1);
     let Some(site) = multisite_ops::get_site_record(ctx, id)? else {
@@ -1373,8 +1426,10 @@ fn network_users(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> 
         let nonce_val = param(&get, "_wpnonce");
         if uid > 0 && verify_nonce(ctx, &nonce_val, &format!("{action}_{uid}")) {
             let base = ctx.base_prefix();
+            let is_target_super =
+                wprs_auth::capabilities::is_super_admin(ctx, uid).unwrap_or(false);
             match action.as_str() {
-                "spamuser" => {
+                "spamuser" if uid as u64 != ctx.current_user && !is_target_super => {
                     let _ = ctx.query_execute(&format!(
                         "UPDATE `{base}users` SET user_status = 1 WHERE ID = {uid}"
                     ));
@@ -1384,7 +1439,7 @@ fn network_users(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> 
                         "UPDATE `{base}users` SET user_status = 0 WHERE ID = {uid}"
                     ));
                 }
-                "deleteuser" if uid as u64 != ctx.current_user => {
+                "deleteuser" if uid as u64 != ctx.current_user && !is_target_super => {
                     let _ = ctx.query_execute(&format!(
                         "DELETE FROM `{base}usermeta` WHERE user_id = {uid}"
                     ));
@@ -1617,7 +1672,7 @@ fn network_user_edit(
     // else needs manage_network_users. The Super Admin row is for other users
     // and needs manage_network_options (user-edit.php).
     let is_self = user_id == ctx.current_user as i64;
-    if !is_self && !can(ctx, "manage_network_users")? {
+    if !is_self && !has_network_cap(ctx, "manage_network_users")? {
         return super::screens::die(
             ctx,
             admin,
@@ -1626,7 +1681,10 @@ fn network_user_edit(
             403,
         );
     }
-    let can_set_super = !own_profile && !is_self && can(ctx, "manage_network_options")?;
+    let can_set_super = !own_profile
+        && !is_self
+        && has_network_cap(ctx, "manage_network_options")?
+        && wprs_auth::capabilities::is_super_admin(ctx, 0).map_err(|e| e.to_string())?;
     let base = ctx.base_prefix();
     let rows = ctx
         .query_rows(&format!(
@@ -1915,6 +1973,9 @@ fn network_plugins(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response
 
 /// `wp-admin/network/settings.php` (and `network/edit.php?action=siteoptions`) — Network Settings.
 fn network_settings(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> {
+    if !has_network_cap(ctx, "manage_network_options")? {
+        return super::screens::access_denied(ctx);
+    }
     let get = parse_query(query);
     if ctx.method == "POST" {
         let post = parse_form(&ctx.rest_body.0);
@@ -2167,11 +2228,40 @@ fn network_setup(ctx: &mut Ctx, admin: &Admin, _query: &str) -> Result<Response>
 /// `wp-admin/network/upgrade.php` — Upgrade Network screen.
 fn network_upgrade(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response> {
     let get = parse_query(query);
-    let action = param(&get, "action");
+    let post = if ctx.method == "POST" {
+        parse_form(&ctx.rest_body.0)
+    } else {
+        PhpArray::new()
+    };
+    let action = {
+        let p = param(&post, "action");
+        if p.is_empty() {
+            param(&get, "action")
+        } else {
+            p
+        }
+    };
     let sites = multisite_ops::list_sites(ctx, None)?;
     let upgrade_url = esc_net_url(ctx, "upgrade.php?action=upgrade")?;
 
     let body = if action == "upgrade" {
+        let nonce_val = {
+            let p = param(&post, "_wpnonce");
+            if p.is_empty() {
+                param(&get, "_wpnonce")
+            } else {
+                p
+            }
+        };
+        if ctx.method != "POST" || !verify_nonce(ctx, &nonce_val, "upgrade-network") {
+            return super::screens::die(
+                ctx,
+                admin,
+                "The link you followed has expired.",
+                None,
+                403,
+            );
+        }
         let mut upgraded = Vec::new();
         for site in &sites {
             ctx.switch_to_blog(site.blog_id);
@@ -2199,10 +2289,15 @@ fn network_upgrade(ctx: &mut Ctx, admin: &Admin, query: &str) -> Result<Response
             upgraded.join("")
         )
     } else {
+        let nonce = make_nonce(ctx, "upgrade-network")?;
         format!(
             "<div class=\"wrap\"><h1>Upgrade Network</h1>\
              <p>You can upgrade all {} sites on your network here.</p>\
-             <p><a class=\"button button-primary\" href=\"{upgrade_url}\">Upgrade Network</a></p></div>",
+             <form method=\"post\" action=\"{upgrade_url}\">\
+               <input type=\"hidden\" name=\"_wpnonce\" value=\"{nonce}\" />\
+               <input type=\"hidden\" name=\"action\" value=\"upgrade\" />\
+               <p><input type=\"submit\" class=\"button button-primary\" value=\"Upgrade Network\" /></p>\
+             </form></div>",
             sites.len()
         )
     };
@@ -2221,13 +2316,16 @@ pub(crate) fn serve_my_sites(ctx: &mut Ctx, _query: &str) -> Result<Response> {
         if verify_nonce(ctx, &nonce_val, "my-sites") {
             let primary = param(&post, "primary_blog").parse::<i64>().unwrap_or(0);
             if primary > 0 {
-                let _ = wprs_model::meta::update(
-                    ctx,
-                    wprs_model::meta::MetaType::User,
-                    ctx.current_user,
-                    b"primary_blog",
-                    Value::String(primary.to_string().into_bytes()),
-                );
+                let allowed_blogs = multisite_ops::get_user_blogs(ctx, ctx.current_user)?;
+                if allowed_blogs.iter().any(|b| b.0.blog_id == primary) {
+                    let _ = wprs_model::meta::update(
+                        ctx,
+                        wprs_model::meta::MetaType::User,
+                        ctx.current_user,
+                        b"primary_blog",
+                        Value::String(primary.to_string().into_bytes()),
+                    );
+                }
             }
             let site_root = multisite_ops::network_site_url(ctx, "wp-admin/my-sites.php?updated=1");
             return redirect_url(ctx, &admin, &site_root);

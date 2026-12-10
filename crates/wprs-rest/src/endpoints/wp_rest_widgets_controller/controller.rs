@@ -691,6 +691,13 @@ impl WpRestWidgetsController {
         ctx: &mut C,
         request: &mut WpRestRequest,
     ) -> Value {
+        if request
+            .get_param(ctx, &text("context"))
+            .to_string_bytes()
+            .eq_ignore_ascii_case(b"edit")
+        {
+            return self.permissions_check(ctx, request);
+        }
         self.retrieve_widgets(ctx);
         if request.offset_exists(ctx, &text("sidebar")) {
             let sidebar_param = request.get_param(ctx, &text("sidebar"));
@@ -787,6 +794,13 @@ impl WpRestWidgetsController {
         ctx: &mut C,
         request: &mut WpRestRequest,
     ) -> Value {
+        if request
+            .get_param(ctx, &text("context"))
+            .to_string_bytes()
+            .eq_ignore_ascii_case(b"edit")
+        {
+            return self.permissions_check(ctx, request);
+        }
         self.retrieve_widgets(ctx);
         let widget_id = request.get_param(ctx, &text("id"));
         let mut reg = ctx.widget_registry().clone();

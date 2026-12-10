@@ -69,7 +69,7 @@ const NESTABLE_TAGS: &[&[u8]] = &[
     b"span",
 ];
 const TAG_PATTERN: &[u8] =
-    br"#<(/?)((?:[a-z](?:[a-z0-9._]*)-(?:[a-z0-9._-]+)+)|(?:[\w:]+))(?:\s*(/?)|(\s+)([^>]*))>#";
+    br"#<(/?)((?:[a-z](?:[a-z0-9._]*)-[a-z0-9._-]+)|(?:[\w:]+))(?:\s*(/?)|(\s+)([^>]*))>#";
 
 fn replace(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
@@ -99,11 +99,13 @@ pub fn force_balance_tags(text: &[u8]) -> Result<Vec<u8>, PcreError> {
     let mut tagqueue: Vec<u8> = Vec::new();
     let mut newtext: Vec<u8> = Vec::new();
     let text = replace(text, b"< !--", b"<    !--");
-    let mut text = pcre::preg_replace(b"#<([0-9]{1})#", b"&lt;$1", &text, None)?.0;
+    let text = pcre::preg_replace(b"#<([0-9]{1})#", b"&lt;$1", &text, None)?.0;
     let regex = pcre::compile(TAG_PATTERN)?;
+    let mut pos = 0usize;
     loop {
+        let rest = &text[pos..];
         let captures = regex
-            .captures(&text)
+            .captures(rest)
             .map_err(|e| PcreError::Match(e.to_string()))?;
         let Some(captures) = captures else { break };
         let group = |i: usize| captures.get(i).map(|m| m.as_bytes().to_vec());
@@ -161,12 +163,12 @@ pub fn force_balance_tags(text: &[u8]) -> Result<Vec<u8>, PcreError> {
                 tag.clear();
             }
         }
-        newtext.extend_from_slice(&text[..i]);
+        newtext.extend_from_slice(&rest[..i]);
         newtext.extend_from_slice(&tag);
-        text = text[i + l..].to_vec();
+        pos += i + l;
     }
     newtext.extend_from_slice(&tagqueue);
-    newtext.extend_from_slice(&text);
+    newtext.extend_from_slice(&text[pos..]);
     // `while ( $x = array_pop( $tagstack ) )` stops at a falsy tag name.
     while let Some(x) = tagstack.pop() {
         if x.is_empty() || x == b"0" {

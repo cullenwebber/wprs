@@ -12,7 +12,6 @@ use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use wprs_php::{Key, PhpArray, Value, pcre};
 
 type R<T> = Result<T, Thrown>;
@@ -311,16 +310,15 @@ impl MailerSession {
                 Err(_) => return Ok(Vec::new()),
             }
         };
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let key_path =
-            std::env::temp_dir().join(format!("wprs-dkim-{}-{id}.pem", std::process::id()));
-        if std::fs::write(&key_path, &key_bytes).is_err() {
+        let Ok(key_file) = TempKeyFile::create(&key_bytes) else {
             return Ok(Vec::new());
-        }
+        };
         let pass = self.mailer.get("DKIM_passphrase").to_string_bytes();
         let mut cmd = Command::new("openssl");
-        cmd.arg("dgst").arg("-sha256").arg("-sign").arg(&key_path);
+        cmd.arg("dgst")
+            .arg("-sha256")
+            .arg("-sign")
+            .arg(key_file.path());
         if !pass.is_empty() {
             cmd.arg("-passin").arg("env:WPRS_DKIM_PASS");
             cmd.env("WPRS_DKIM_PASS", String::from_utf8_lossy(&pass).as_ref());
@@ -340,7 +338,7 @@ impl MailerSession {
             }
             Err(_) => Vec::new(),
         };
-        let _ = std::fs::remove_file(&key_path);
+        drop(key_file);
         Ok(sig)
     }
 
@@ -695,10 +693,13 @@ impl MailerSession {
         self.edebug(&l4);
 
         let run_one = |prefix: Option<&[u8]>| -> i32 {
-            let cmd_str = String::from_utf8_lossy(&sendmail_cmd);
-            let Ok(mut child) = Command::new("/bin/sh")
-                .arg("-c")
-                .arg(cmd_str.as_ref())
+            // Execute sendmail directly without a shell; split Sendmail path on whitespace
+            // and pass flags as argv entries so shell metacharacters are never interpreted.
+            let Some((program, argv)) = parse_sendmail_argv(&sendmail_bin, &sendmail_args) else {
+                return -1;
+            };
+            let Ok(mut child) = Command::new(&program)
+                .args(&argv)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -1321,4 +1322,136 @@ fn join_bytes(parts: &[Vec<u8>], sep: &[u8]) -> Vec<u8> {
         out.extend_from_slice(p);
     }
     out
+}
+
+fn parse_sendmail_argv(
+    sendmail_bin: &[u8],
+    extra_args: &[Vec<u8>],
+) -> Option<(String, Vec<String>)> {
+    if sendmail_bin.contains(&0) || extra_args.iter().any(|a| a.contains(&0)) {
+        return None;
+    }
+    let bin_str = std::str::from_utf8(sendmail_bin).ok()?;
+    let mut parts = bin_str.split_ascii_whitespace();
+    let program = parts.next()?.to_string();
+    let mut argv: Vec<String> = parts.map(str::to_string).collect();
+    for arg in extra_args {
+        argv.push(std::str::from_utf8(arg).ok()?.to_string());
+    }
+    Some((program, argv))
+}
+
+struct TempKeyFile {
+    path: std::path::PathBuf,
+}
+
+impl TempKeyFile {
+    fn create(contents: &[u8]) -> std::io::Result<Self> {
+        let temp_dir = std::env::temp_dir();
+        for _ in 0..16 {
+            let mut rnd = [0u8; 16];
+            getrandom::fill(&mut rnd)
+                .map_err(|e| std::io::Error::other(format!("getrandom failed: {e}")))?;
+            let mut hex = String::with_capacity(32);
+            for b in rnd {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            let path = temp_dir.join(format!("wprs-dkim-{hex}.pem"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&path) {
+                Ok(mut file) => {
+                    let guard = Self { path };
+                    file.write_all(contents)?;
+                    return Ok(guard);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "failed to allocate unique DKIM temp file",
+        ))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TempKeyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dkim_temp_key_file_is_random_0600_and_cleaned_up() {
+        let f1 = TempKeyFile::create(b"PRIVATE KEY 1").expect("create f1");
+        let f2 = TempKeyFile::create(b"PRIVATE KEY 2").expect("create f2");
+        assert_ne!(f1.path(), f2.path());
+        let p1 = f1.path().to_path_buf();
+        let p2 = f2.path().to_path_buf();
+        let pid_prefix = format!("wprs-dkim-{}-", std::process::id());
+        assert!(
+            !p1.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&pid_prefix)
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p1).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        assert!(p1.exists());
+        drop(f1);
+        assert!(!p1.exists());
+        drop(f2);
+        assert!(!p2.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sendmail_does_not_execute_shell_metacharacters() {
+        let mut rnd = [0u8; 8];
+        getrandom::fill(&mut rnd).unwrap();
+        let marker = std::env::temp_dir().join(format!(
+            "wprs-sendmail-inj-{:016x}",
+            u64::from_le_bytes(rnd)
+        ));
+        let _ = std::fs::remove_file(&marker);
+
+        let mut session = MailerSession::new(&Value::Bool(true), 0);
+        let injected = format!("/bin/echo ; touch {}", marker.display());
+        session
+            .mailer
+            .assign("Sendmail", Value::String(injected.into_bytes()));
+        session
+            .mailer
+            .assign("Mailer", Value::String(b"sendmail".to_vec()));
+
+        let ok = session
+            .sendmail_send(b"From: a@example.com\r\nSubject: Hi", b"Body")
+            .expect("direct /bin/echo execution should succeed without invoking shell");
+        assert!(ok);
+        assert!(
+            !marker.exists(),
+            "shell metacharacters must never be executed"
+        );
+    }
 }

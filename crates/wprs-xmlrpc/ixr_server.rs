@@ -347,6 +347,22 @@ mod tests {
     }
 
     #[test]
+    fn parse_deeply_nested_xml_faults_32700_without_overflow() {
+        let mut xml =
+            b"<methodCall><methodName>pingback.ping</methodName><params><param><value>".to_vec();
+        for _ in 0..500 {
+            xml.extend_from_slice(b"<array><data><value>");
+        }
+        xml.extend_from_slice(b"<string>x</string>");
+        for _ in 0..500 {
+            xml.extend_from_slice(b"</value></data></array>");
+        }
+        xml.extend_from_slice(b"</value></param></params></methodCall>");
+        let err = parse_request(&xml).unwrap_err();
+        assert_eq!(err.code, -32700);
+    }
+
+    #[test]
     fn parse_method_response_faults_32600() {
         let err = parse_request(b"<methodResponse><params></params></methodResponse>").unwrap_err();
         assert_eq!(err.code, -32600);

@@ -29,18 +29,30 @@ fn bytes(value: &Option<Value>) -> Option<Vec<u8>> {
     }
 }
 
-/// gethostbyname(): the host's first IPv4 address, or the host itself.
-fn gethostbyname(host: &str) -> String {
+/// Resolve ALL IPv4 and IPv6 addresses for `host`.
+fn resolve_all_ips(host: &str) -> Option<Vec<std::net::IpAddr>> {
     use std::net::ToSocketAddrs;
-    match (host, 80).to_socket_addrs() {
-        Ok(addresses) => addresses
-            .filter_map(|a| match a.ip() {
-                std::net::IpAddr::V4(ip) => Some(ip.to_string()),
-                std::net::IpAddr::V6(_) => None,
-            })
-            .next()
-            .unwrap_or_else(|| host.to_string()),
-        Err(_) => host.to_string(),
+    let addrs: Vec<std::net::IpAddr> = (host, 80).to_socket_addrs().ok()?.map(|a| a.ip()).collect();
+    (!addrs.is_empty()).then_some(addrs)
+}
+
+fn is_unsafe_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => local_ip(&v4.to_string()),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return local_ip(&mapped.to_string());
+            }
+            let segs = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segs[0] & 0xfe00) == 0xfc00 // fc00::/7 ULA
+                || (segs[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || (segs[0] & 0xffc0) == 0xfec0 // fec0::/10 deprecated site-local
+                || (segs[0] == 0x0064 && segs[1] == 0xff9b) // 64:ff9b::/96 NAT64
+                || (segs[0] == 0x2001 && segs[1] == 0x0db8) // documentation
+        }
     }
 }
 
@@ -129,17 +141,21 @@ pub(crate) fn wp_http_validate_url<C: RestContext>(
         .is_some_and(|h| h.eq_ignore_ascii_case(&host));
     let host = String::from_utf8_lossy(&host).trim_matches('.').to_string();
     if !same_host {
-        let ip = if dotted_quad(&host) {
-            host.clone()
-        } else {
-            let ip = gethostbyname(&host);
-            if ip == host {
+        if dotted_quad(&host) {
+            if local_ip(&host) {
                 return Ok(None);
             }
-            ip
-        };
-        if !ip.is_empty() && local_ip(&ip) {
-            return Ok(None);
+        } else if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            if is_unsafe_ip(ip) {
+                return Ok(None);
+            }
+        } else {
+            let Some(ips) = resolve_all_ips(&host) else {
+                return Ok(None);
+            };
+            if ips.into_iter().any(is_unsafe_ip) {
+                return Ok(None);
+            }
         }
     }
     let Some(port) = component(&cleaned, 2)

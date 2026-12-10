@@ -1,0 +1,18 @@
+{"id": "core/queried-object", "steps": [
+  {"call": "acf_get_valid_post_id", "args": [0]},
+  {"call": "get_queried_object_id", "args": []},
+  {"call": "query_posts", "args": [{"p": 1}], "record": false},
+  {"call": "get_queried_object_id", "args": []},
+  {"call": "acf_get_valid_post_id", "args": [0]},
+  {"call": "acf_get_valid_post_id", "args": [false]},
+  {"call": "acf_get_valid_post_id", "args": [5]},
+  {"call": "query_posts", "args": [{"page_id": 2}], "record": false},
+  {"call": "acf_get_valid_post_id", "args": [0]},
+  {"call": "query_posts", "args": [{"cat": 1}], "record": false},
+  {"call": "get_queried_object_id", "args": []},
+  {"call": "acf_get_valid_post_id", "args": [0]},
+  {"call": "query_posts", "args": [{"author": 1}], "record": false},
+  {"call": "get_queried_object_id", "args": []},
+  {"call": "acf_get_valid_post_id", "args": [0]},
+  {"call": "acf_get_valid_post_id", "args": ["option"]}
+]}

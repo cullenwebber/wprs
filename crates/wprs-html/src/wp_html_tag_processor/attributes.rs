@@ -33,6 +33,7 @@ fn normalized(input: &[u8], newlines: bool) -> Vec<u8> {
 /// required; first duplicate wins, names fold ASCII, raw value bytes survive.
 pub fn parse_opening_attributes(input: &[u8], mut at: usize) -> Option<Vec<Attribute>> {
     let mut attributes: Vec<Attribute> = Vec::new();
+    let mut seen: Option<std::collections::HashSet<Vec<u8>>> = None;
     loop {
         while input.get(at).is_some_and(|&b| whitespace(b) || b == b'/') {
             at += 1;
@@ -80,7 +81,19 @@ pub fn parse_opening_attributes(input: &[u8], mut at: usize) -> Option<Vec<Attri
         } else {
             None
         };
-        if !attributes.iter().any(|attr| attr.name == name) {
+        let is_dup = if let Some(set) = seen.as_mut() {
+            !set.insert(name.clone())
+        } else {
+            let dup = attributes.iter().any(|attr| attr.name == name);
+            if !dup && attributes.len() >= 32 {
+                let mut set: std::collections::HashSet<Vec<u8>> =
+                    attributes.iter().map(|a| a.name.clone()).collect();
+                set.insert(name.clone());
+                seen = Some(set);
+            }
+            dup
+        };
+        if !is_dup {
             attributes.push(Attribute { name, value });
         }
     }

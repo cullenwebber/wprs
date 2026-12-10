@@ -1303,7 +1303,7 @@ fn update_comment_count(ctx: &mut Ctx, post_id: i64) -> Result<()> {
     require_unhooked(ctx, &[&format!("edit_post_{kind}")])?;
     let count = ctx
         .query_column(&format!(
-            "SELECT COUNT(*) FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1' AND comment_type != 'note'"
+            "SELECT COUNT(*) FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1' AND comment_type NOT IN ( 'note', 'reaction' )"
         ))
         .map_err(|e| e.to_string())?
         .first()

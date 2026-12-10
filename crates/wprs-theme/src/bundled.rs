@@ -470,7 +470,166 @@ pub(crate) const TWENTY_TWENTY_FOUR_BLOCK_STYLES: &[(&str, &str)] = &[
     ),
 ];
 
-pub static ALL: [&Bundled; 3] = [
+pub static IPSUM: Bundled = Bundled {
+    stylesheet: "ipsum",
+    theme_json: include_str!("../../../wp-content/themes/ipsum/theme.json"),
+    partials: &[
+        include_str!("../../../wp-content/themes/ipsum/styles/blocks/crop-contents.json"),
+        include_str!("../../../wp-content/themes/ipsum/styles/blocks/display.json"),
+        include_str!("../../../wp-content/themes/ipsum/styles/blocks/dot-separator.json"),
+        include_str!("../../../wp-content/themes/ipsum/styles/blocks/plain-on-color.json"),
+    ],
+    style_variations: &[
+        (
+            "styles/blocks/crop-contents.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/blocks/crop-contents.json"),
+        ),
+        (
+            "styles/blocks/display.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/blocks/display.json"),
+        ),
+        (
+            "styles/blocks/dot-separator.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/blocks/dot-separator.json"),
+        ),
+        (
+            "styles/blocks/plain-on-color.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/blocks/plain-on-color.json"),
+        ),
+        (
+            "styles/colors/01-blue-hour.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/colors/01-blue-hour.json"),
+        ),
+        (
+            "styles/colors/02-sunrise.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/colors/02-sunrise.json"),
+        ),
+        (
+            "styles/colors/03-morning.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/colors/03-morning.json"),
+        ),
+        (
+            "styles/colors/04-high-noon.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/colors/04-high-noon.json"),
+        ),
+        (
+            "styles/colors/05-golden-hour.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/colors/05-golden-hour.json"),
+        ),
+        (
+            "styles/colors/06-evening.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/colors/06-evening.json"),
+        ),
+        (
+            "styles/colors/07-after-hours.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/colors/07-after-hours.json"),
+        ),
+        (
+            "styles/typography/archivo-condensed.json",
+            include_str!(
+                "../../../wp-content/themes/ipsum/styles/typography/archivo-condensed.json"
+            ),
+        ),
+        (
+            "styles/typography/archivo.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/typography/archivo.json"),
+        ),
+        (
+            "styles/typography/besley.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/typography/besley.json"),
+        ),
+        (
+            "styles/typography/jetbrains-mono.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/typography/jetbrains-mono.json"),
+        ),
+        (
+            "styles/typography/stix-two-text.json",
+            include_str!("../../../wp-content/themes/ipsum/styles/typography/stix-two-text.json"),
+        ),
+    ],
+    file: crate::files::ipsum,
+    pattern: crate::patterns::ipsum,
+    style: Some(ThemeStyle {
+        handle: "ipsum-style",
+        path: "style.min.css",
+        ver: "1.0",
+        css: include_str!("../../../wp-content/themes/ipsum/style.min.css"),
+    }),
+    block_styles: IPSUM_BLOCK_STYLES,
+    block_stylesheets: &[],
+    style_css: include_str!("../../../wp-content/themes/ipsum/style.css"),
+    screenshot: "screenshot.jpg",
+    post_formats: None,
+    editor_styles: &["style.css", "assets/css/editor-style.css"],
+    data: OnceLock::new(),
+};
+
+const IPSUM_BLOCK_STYLES: &[(&str, &str)] = &[
+    (
+        "core/code",
+        ".wp-block-code.is-style-evening{background-color:#000000;color:#fafafa;border-color:#fafafa40;}",
+    ),
+    (
+        "core/site-logo",
+        ".wp-block-site-logo.is-style-sharp{border-radius:0;}",
+    ),
+    (
+        "core/template-part",
+        r#"
+				.wp-block-template-part.is-style-sticky-bottom {
+					position: sticky;
+					inset-block-end: 0;
+					z-index: 10;
+					width: fit-content;
+					margin-inline-start: auto;
+				}"#,
+    ),
+    (
+        "core/search",
+        r#"
+				.wp-block-search.is-style-outline .wp-block-search__button.has-icon.wp-element-button {
+					border: 1px solid transparent;
+				}
+
+				.wp-block-search.is-style-outline .wp-block-search__button.wp-element-button:not(:hover):not(:focus):not(:active) {
+					background-color: var(--wp--preset--color--base);
+					border: 1px dotted var(--wp--preset--color--contrast);
+					color: var(--wp--preset--color--contrast);
+				}"#,
+    ),
+    (
+        "core/post-template",
+        r#"
+				.wp-block-post-template.is-style-hover-together .wp-block-post > .wp-block-group,
+				.wp-block-post-template.is-style-hover-together .wp-block-post > .wp-block-group a {
+					transition: color 0.15s ease-out;
+				}
+
+				.wp-block-post-template.is-style-hover-together .wp-block-post > .wp-block-group:has(> :hover),
+				.wp-block-post-template.is-style-hover-together .wp-block-post > .wp-block-group:has(> :hover) a {
+					color: var(--wp--preset--color--accent-3);
+				}
+
+				@media (prefers-reduced-motion: no-preference) {
+					@keyframes tilt-settle {
+						35% {
+							transform: rotate(-1deg);
+						}
+
+						100% {
+							transform: rotate(0deg);
+						}
+					}
+
+					.wp-block-post-template.is-style-hover-together .wp-block-post > .wp-block-group:has(> :hover) .wp-block-post-featured-image img {
+						animation: tilt-settle 0.5s ease-out;
+					}
+				}"#,
+    ),
+];
+
+pub static ALL: [&Bundled; 4] = [
+    &IPSUM,
     &TWENTY_TWENTY_FIVE,
     &TWENTY_TWENTY_FOUR,
     &TWENTY_TWENTY_THREE,
@@ -496,6 +655,9 @@ pub fn current<C: crate::ThemeContext>(
     ctx: &mut C,
 ) -> Result<(&'static str, Option<&'static Bundled>), ThemeError> {
     if let Some((stylesheet, _)) = crate::classic::loaded(ctx) {
+        return Ok((stylesheet, None));
+    }
+    if let Some(stylesheet) = ctx.theme_state().dropin_stylesheet {
         return Ok((stylesheet, None));
     }
     let theme = active(ctx)?;

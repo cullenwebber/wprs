@@ -16,15 +16,18 @@ pub mod user_settings;
 use std::{borrow::Cow, collections::HashMap, error::Error, fmt, sync::Arc};
 use wprs_cache::ObjectCache;
 use wprs_hooks::{HookContext, apply_filters};
-use wprs_php::{Key, PhpArray, Value, decode_stored, encode_stored};
+use wprs_php::{FastBuildHasher, Key, PhpArray, Value, decode_stored, encode_stored};
+
+/// Fast non-cryptographic map for trusted autoloaded `wp_options` rows.
+pub type DecodedAllOptions = HashMap<Vec<u8>, Value, FastBuildHasher>;
 
 const DECODED_ALLOPTIONS_KEY: &str = "decoded_alloptions";
 
-fn build_decoded_alloptions(all: &Value) -> Option<Arc<HashMap<Vec<u8>, Value>>> {
+fn build_decoded_alloptions(all: &Value) -> Option<Arc<DecodedAllOptions>> {
     let Value::Array(arr) = all else {
         return None;
     };
-    let mut decoded = HashMap::with_capacity(arr.len());
+    let mut decoded = HashMap::with_capacity_and_hasher(arr.len(), FastBuildHasher);
     for (k, v) in arr.iter() {
         if matches!(v, Value::Null) {
             continue;
@@ -121,6 +124,19 @@ pub trait OptionsContext: HookContext {
     ) -> Result<Rows, OptionError> {
         Err(OptionError::Unsupported("multisite sitemeta batch read"))
     }
+    /// Optional process-wide decoded `alloptions` snapshot for fast read-through
+    /// when no `alloptions` / `pre_cache_alloptions` filter is active.
+    fn shared_decoded_alloptions(&mut self) -> Option<Arc<DecodedAllOptions>> {
+        None
+    }
+    /// Store a freshly computed decoded `alloptions` snapshot in the optional
+    /// process-wide cache.
+    fn store_shared_decoded_alloptions(&mut self, _decoded: Arc<DecodedAllOptions>) {}
+    /// Whether this context backs [`Self::shared_decoded_alloptions`] with a
+    /// process-wide cache.
+    fn has_shared_decoded_alloptions_cache(&self) -> bool {
+        false
+    }
 }
 fn string(bytes: &[u8]) -> Value {
     Value::String(bytes.to_vec())
@@ -133,6 +149,14 @@ fn lookup(array: &Value, name: &[u8]) -> Option<Value> {
         .get_bytes(name)
         .filter(|value| !matches!(value, Value::Null))
         .cloned()
+}
+pub(crate) fn has_key(array: &Value, name: &[u8]) -> bool {
+    let Value::Array(array) = array else {
+        return false;
+    };
+    array
+        .get_bytes(name)
+        .is_some_and(|value| !matches!(value, Value::Null))
 }
 fn with_prefixed_hook<R>(prefix: &str, name: &str, f: impl FnOnce(&str) -> R) -> R {
     let total = prefix.len() + name.len();
@@ -198,7 +222,7 @@ pub fn load_all<C: OptionsContext>(ctx: &mut C, force: bool) -> Result<Value, Op
     load_all_projected(ctx, force, |all| all.into_owned())
 }
 
-fn load_all_projected<C: OptionsContext, Output>(
+pub(crate) fn load_all_projected<C: OptionsContext, Output>(
     ctx: &mut C,
     force: bool,
     project: impl FnOnce(Cow<'_, Value>) -> Output,
@@ -262,11 +286,14 @@ fn load_all_projected<C: OptionsContext, Output>(
         ctx.cache().add_alloptions(all.clone(), shareable);
         if shareable
             && !flags.multisite
-            && ctx.cache().shared_active()
+            && (ctx.cache().shared_active() || ctx.has_shared_decoded_alloptions_cache())
             && let Some(decoded) = build_decoded_alloptions(&all)
         {
-            ctx.cache()
-                .set_options_derived(DECODED_ALLOPTIONS_KEY, decoded);
+            if ctx.cache().shared_active() {
+                ctx.cache()
+                    .set_options_derived(DECODED_ALLOPTIONS_KEY, Arc::clone(&decoded));
+            }
+            ctx.store_shared_decoded_alloptions(decoded);
         }
     }
     let filtered = apply_filters(ctx, "alloptions", all, &[]);
@@ -327,32 +354,54 @@ pub fn get<C: OptionsContext>(
     if flags.setup_config_defined {
         return Ok(Value::Bool(false));
     }
+    let mut skip_alloptions_lookup = false;
     if !flags.installing
         && !flags.multisite
-        && ctx.cache().shared_active()
         && !ctx.hooks().observes_filter("pre_wp_load_alloptions")
         && !ctx.hooks().observes_filter("alloptions")
         && !ctx.hooks().observes_filter("pre_cache_alloptions")
-        && let Some(decoded_map) = ctx
-            .cache()
-            .get_options_derived::<HashMap<Vec<u8>, Value>>(DECODED_ALLOPTIONS_KEY)
-        && let Some(decoded) = decoded_map.get(name.as_bytes()).cloned()
     {
-        ctx.hooks()
-            .record_unobserved_filter("pre_wp_load_alloptions");
-        ctx.hooks().record_unobserved_filter("alloptions");
-        return Ok(with_prefixed_hook("option_", name, |option_hook| {
-            if ctx.hooks().observes_filter(option_hook) {
-                apply_filters(ctx, option_hook, decoded, &[string(name.as_bytes())])
-            } else {
-                ctx.hooks().record_unobserved_filter(option_hook);
-                decoded
+        let decoded_lookup: Option<Option<Value>> = if ctx.cache().shared_active() {
+            ctx.cache()
+                .get_options_derived_ref::<DecodedAllOptions>(DECODED_ALLOPTIONS_KEY)
+                .map(|m| m.get(name.as_bytes()).cloned())
+        } else {
+            ctx.shared_decoded_alloptions()
+                .map(|m| m.get(name.as_bytes()).cloned())
+        };
+        if let Some(found_opt) = decoded_lookup {
+            if let Some(decoded) = found_opt {
+                ctx.hooks()
+                    .record_unobserved_filter("pre_wp_load_alloptions");
+                ctx.hooks().record_unobserved_filter("alloptions");
+                return Ok(with_prefixed_hook("option_", name, |option_hook| {
+                    if ctx.hooks().observes_filter(option_hook) {
+                        apply_filters(ctx, option_hook, decoded, &[string(name.as_bytes())])
+                    } else {
+                        ctx.hooks().record_unobserved_filter(option_hook);
+                        decoded
+                    }
+                }));
             }
-        }));
+            // Every non-Null, non-URL autoloaded option is present in `decoded_map`,
+            // so a miss proves `name` is not in `alloptions` and avoids materializing
+            // the full `alloptions` PhpArray per request.
+            if !matches!(name, "home" | "siteurl" | "category_base" | "tag_base") {
+                ctx.hooks()
+                    .record_unobserved_filter("pre_wp_load_alloptions");
+                ctx.hooks().record_unobserved_filter("alloptions");
+                skip_alloptions_lookup = true;
+            }
+        }
     }
     let mut value;
     if !flags.installing {
-        if let Some(found) = load_all_projected(ctx, false, |all| lookup(&all, name.as_bytes()))? {
+        let from_all = if skip_alloptions_lookup {
+            None
+        } else {
+            load_all_projected(ctx, false, |all| lookup(&all, name.as_bytes()))?
+        };
+        if let Some(found) = from_all {
             value = found;
         } else {
             let mut not = cached(ctx, b"notoptions", false);
@@ -509,7 +558,12 @@ pub fn register_autoload_filter<C: HookContext + 'static>(registry: &mut wprs_ho
 /// wp-includes/option.php::wp_prime_option_caches. Load uncached requested names
 /// in one query, keeping duplicate requests and negative-cache behavior intact.
 pub fn prime<C: OptionsContext>(ctx: &mut C, names: &[&str]) -> Result<(), OptionError> {
-    let all = load_all(ctx, false)?;
+    let in_all: Vec<bool> = load_all_projected(ctx, false, |all| {
+        names
+            .iter()
+            .map(|name| has_key(&all, name.as_bytes()))
+            .collect()
+    })?;
     let keys: Vec<_> = names.iter().map(|name| string(name.as_bytes())).collect();
     let cache = ctx
         .cache()
@@ -522,13 +576,14 @@ pub fn prime<C: OptionsContext>(ctx: &mut C, names: &[&str]) -> Result<(), Optio
     }
     let requested: Vec<Vec<u8>> = names
         .iter()
-        .filter(|name| {
+        .zip(in_all)
+        .filter(|(name, is_in_all)| {
             let cached = lookup(&cache, name.as_bytes());
             (cached.is_none() || cached == Some(Value::Bool(false)))
-                && lookup(&all, name.as_bytes()).is_none()
-                && lookup(&not, name.as_bytes()).is_none()
+                && !is_in_all
+                && !has_key(&not, name.as_bytes())
         })
-        .map(|name| name.as_bytes().to_vec())
+        .map(|(name, _)| name.as_bytes().to_vec())
         .collect();
     if requested.is_empty() {
         return Ok(());
@@ -547,7 +602,7 @@ pub fn prime<C: OptionsContext>(ctx: &mut C, names: &[&str]) -> Result<(), Optio
     let found = Value::Array(found);
     let mut update = false;
     for name in requested {
-        if lookup(&found, &name).is_none() && lookup(&not, &name).is_none() {
+        if !has_key(&found, &name) && !has_key(&not, &name) {
             if let Value::Array(array) = &mut not {
                 array.insert(Key::from_bytes(name), Value::Bool(true));
             }
@@ -1100,5 +1155,118 @@ pub fn is_blog_installed<C: OptionsContext>(
         Ok(None)
     } else {
         Ok(Some(false))
+    }
+}
+
+#[cfg(test)]
+mod shared_decoded_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use wprs_hooks::Hooks;
+
+    type DecodedMap = Arc<DecodedAllOptions>;
+
+    #[derive(Default)]
+    struct SharedStore {
+        decoded: Mutex<Option<DecodedMap>>,
+        option_rows_calls: Mutex<usize>,
+        option_value_calls: Mutex<usize>,
+    }
+
+    struct MockCtx {
+        hooks: Hooks<Self>,
+        cache: ObjectCache,
+        store: Arc<SharedStore>,
+    }
+
+    impl MockCtx {
+        fn new(store: Arc<SharedStore>) -> Self {
+            Self {
+                hooks: Hooks::default(),
+                cache: ObjectCache::default(),
+                store,
+            }
+        }
+    }
+
+    impl HookContext for MockCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+
+    impl OptionsContext for MockCtx {
+        fn cache(&mut self) -> &mut ObjectCache {
+            &mut self.cache
+        }
+        fn option_flags(&self) -> Flags {
+            Flags::default()
+        }
+        fn option_rows(&mut self, _autoload: Option<&[Vec<u8>]>) -> Result<Rows, OptionError> {
+            *self.store.option_rows_calls.lock().unwrap() += 1;
+            Ok(vec![
+                (b"blogname".to_vec(), b"WPRS Store".to_vec()),
+                (b"siteurl".to_vec(), b"http://localhost:8090/".to_vec()),
+                (b"home".to_vec(), Vec::new()),
+            ])
+        }
+        fn option_rows_named(&mut self, _names: &[Vec<u8>]) -> Result<Rows, OptionError> {
+            Ok(Vec::new())
+        }
+        fn option_value(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+            *self.store.option_value_calls.lock().unwrap() += 1;
+            if name == b"non_autoload_key" {
+                Ok(Some(b"lazy-val".to_vec()))
+            } else {
+                Ok(None)
+            }
+        }
+        fn shared_decoded_alloptions(&mut self) -> Option<Arc<DecodedAllOptions>> {
+            self.store.decoded.lock().unwrap().clone()
+        }
+        fn store_shared_decoded_alloptions(&mut self, decoded: Arc<DecodedAllOptions>) {
+            *self.store.decoded.lock().unwrap() = Some(decoded);
+        }
+        fn has_shared_decoded_alloptions_cache(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn shared_decoded_alloptions_eliminates_cross_request_autoload_queries() {
+        let store = Arc::new(SharedStore::default());
+
+        // Request 1: cold load queries `option_rows` once and populates shared decoded map.
+        let mut req1 = MockCtx::new(Arc::clone(&store));
+        assert_eq!(
+            get(&mut req1, "blogname", None).unwrap(),
+            Value::String(b"WPRS Store".to_vec())
+        );
+        assert_eq!(*store.option_rows_calls.lock().unwrap(), 1);
+
+        // Request 2 (fresh ObjectCache, shared = false): hits decoded alloptions with 0 `option_rows` calls!
+        let mut req2 = MockCtx::new(Arc::clone(&store));
+        assert_eq!(
+            get(&mut req2, "blogname", None).unwrap(),
+            Value::String(b"WPRS Store".to_vec())
+        );
+        assert_eq!(
+            get(&mut req2, "siteurl", None).unwrap(),
+            Value::String(b"http://localhost:8090".to_vec())
+        );
+        // Non-autoloaded option miss in decoded map skips `option_rows` and goes directly to `option_value`.
+        assert_eq!(
+            get(&mut req2, "non_autoload_key", None).unwrap(),
+            Value::String(b"lazy-val".to_vec())
+        );
+        assert_eq!(*store.option_rows_calls.lock().unwrap(), 1);
+        assert_eq!(*store.option_value_calls.lock().unwrap(), 1);
+
+        // Empty `home` still falls back to `siteurl` faithfully.
+        let mut req3 = MockCtx::new(Arc::clone(&store));
+        assert_eq!(
+            get(&mut req3, "home", None).unwrap(),
+            Value::String(b"http://localhost:8090".to_vec())
+        );
     }
 }

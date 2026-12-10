@@ -341,7 +341,7 @@ pub fn shortcode_unautop<C: TexturizeContext>(
     ctx: &mut C,
     text: &[u8],
 ) -> Result<Vec<u8>, PcreError> {
-    if !text.contains(&b'[') || !contains(text, b"<p>") {
+    if wprs_php::find_byte(text, b'[').is_none() || !contains(text, b"<p>") {
         return Ok(text.to_vec());
     }
     let tags = ctx.shortcode_tags();

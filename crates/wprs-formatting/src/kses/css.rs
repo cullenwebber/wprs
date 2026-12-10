@@ -18,6 +18,9 @@ const SAFE_STYLE_CSS: &[&str] = &[
     "background-size",
     "background-attachment",
     "background-blend-mode",
+    "background-clip",
+    "-webkit-background-clip",
+    "-webkit-text-fill-color",
     "border",
     "border-radius",
     "border-width",
@@ -71,6 +74,7 @@ const SAFE_STYLE_CSS: &[&str] = &[
     "text-align",
     "text-decoration",
     "text-indent",
+    "text-shadow",
     "text-transform",
     "white-space",
     "height",
@@ -200,6 +204,14 @@ const SAFE_STYLE_CSS: &[&str] = &[
     "transform-origin",
     "pointer-events",
     "visibility",
+    "anchor-name",
+    "anchor-scope",
+    "position-anchor",
+    "position-area",
+    "position-try",
+    "position-try-fallbacks",
+    "position-try-order",
+    "position-visibility",
     // Custom CSS properties.
     "--*",
 ];
@@ -245,9 +257,7 @@ pub fn safecss_filter_attr<C: ProtocolContext>(
     ctx: &mut C,
     css: &[u8],
 ) -> Result<Vec<u8>, ProtocolError> {
-    let has_null_or_ctrl = css
-        .iter()
-        .any(|&b| b == 0 || b == b'\\' || matches!(b, b'\n' | b'\r' | b'\t'));
+    let has_null_or_ctrl = css.iter().any(|&b| b < 0x20 || b == b'\\');
     let css: std::borrow::Cow<'_, [u8]> = if has_null_or_ctrl {
         let stripped = protocols::no_null(css, true);
         std::borrow::Cow::Owned(
@@ -342,20 +352,25 @@ pub fn safecss_filter_attr<C: ProtocolContext>(
         } else {
             found = true;
         }
-        if found && url_attr && wprs_php::contains_bytes(value_part, b"url(") {
+        if found
+            && url_attr
+            && value_part
+                .windows(4)
+                .any(|w| w.eq_ignore_ascii_case(b"url("))
+        {
             if allowed_protocols_cache.is_none() {
                 allowed_protocols_cache = Some(protocols::allowed_protocols_ref(ctx)?.clone());
             }
             let allowed_protocols = allowed_protocols_cache.as_ref().expect("set");
             let matches =
-                pcre::preg_match_all(b"/url\\([^)]+\\)/", value_part).map_err(pcre_error)?;
+                pcre::preg_match_all(b"/url\\([^)]+\\)/i", value_part).map_err(pcre_error)?;
             for groups in matches {
                 let Some((start, end)) = groups[0] else {
                     continue;
                 };
                 let url_match = &value_part[start..end];
                 let pieces =
-                    pcre::preg_match(b"/^url\\(\\s*(['\"]?)(.*)(\\g1)\\s*\\)$/", url_match)
+                    pcre::preg_match(b"/^url\\(\\s*(['\"]?)(.*)(\\g1)\\s*\\)$/i", url_match)
                         .map_err(pcre_error)?;
                 let inner = pieces
                     .as_ref()
@@ -450,4 +465,85 @@ fn replace_all(subject: &[u8], search: &[u8], replace: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocols::{ProtocolContext, ProtocolState};
+    use wprs_hooks::{HookContext, Hooks};
+
+    #[derive(Default)]
+    struct TestCtx {
+        hooks: Hooks<Self>,
+        protocols: ProtocolState,
+    }
+
+    impl HookContext for TestCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+
+    impl ProtocolContext for TestCtx {
+        fn protocol_state(&mut self) -> &mut ProtocolState {
+            &mut self.protocols
+        }
+    }
+
+    #[test]
+    fn safecss_blocks_uppercase_url_in_gradient_and_strips_control_chars() {
+        let mut ctx = TestCtx::default();
+        let out = safecss_filter_attr(
+            &mut ctx,
+            b"background-image: linear-gradient(red, URL(javascript:alert(1)))",
+        )
+        .unwrap();
+        assert!(
+            out.is_empty(),
+            "uppercase URL() inside gradient must be rejected: {}",
+            String::from_utf8_lossy(&out)
+        );
+        let ctrl = safecss_filter_attr(&mut ctx, b"background-image: u\x0crl(javascript:alert(1))")
+            .unwrap();
+        assert!(
+            ctrl.is_empty(),
+            "control-char obfuscated url() must be rejected: {}",
+            String::from_utf8_lossy(&ctrl)
+        );
+    }
+
+    #[test]
+    fn wp72_allows_text_shadow_background_clip_and_anchor_positioning() {
+        let mut ctx = TestCtx::default();
+        let text_shadow = safecss_filter_attr(
+            &mut ctx,
+            b"text-shadow: 2px 2px 4px #000000; text-shadow: var(--wp--preset--text-shadow--light)",
+        )
+        .unwrap();
+        assert_eq!(
+            text_shadow,
+            b"text-shadow: 2px 2px 4px #000000;text-shadow: var(--wp--preset--text-shadow--light)"
+        );
+
+        let bg_clip = safecss_filter_attr(
+            &mut ctx,
+            b"background-clip: text; -webkit-background-clip: text; -webkit-text-fill-color: transparent",
+        )
+        .unwrap();
+        assert_eq!(
+            bg_clip,
+            b"background-clip: text;-webkit-background-clip: text;-webkit-text-fill-color: transparent"
+        );
+
+        let anchor = safecss_filter_attr(
+            &mut ctx,
+            b"anchor-name: --my-anchor; position-anchor: --my-anchor; position-area: bottom; position-try-fallbacks: flip-block; position-visibility: anchors-visible",
+        )
+        .unwrap();
+        assert_eq!(
+            anchor,
+            b"anchor-name: --my-anchor;position-anchor: --my-anchor;position-area: bottom;position-try-fallbacks: flip-block;position-visibility: anchors-visible"
+        );
+    }
 }

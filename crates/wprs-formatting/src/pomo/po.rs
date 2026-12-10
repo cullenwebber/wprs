@@ -505,6 +505,9 @@ fn strip_msgstr_plural(line: &str) -> Option<(usize, &str)> {
         return None;
     }
     let idx: usize = rest[..digits].parse().ok()?;
+    if idx > 64 {
+        return None;
+    }
     let rest = rest[digits..].strip_prefix(']')?;
     let ws = rest.bytes().take_while(|b| b.is_ascii_whitespace()).count();
     if ws == 0 {

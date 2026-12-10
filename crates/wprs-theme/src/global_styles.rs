@@ -15,15 +15,19 @@ pub(crate) fn resolved<C: ThemeContext>(ctx: &mut C) -> Result<Arc<ResolvedData>
         return Ok(Arc::clone(data));
     }
     let classic = crate::classic::loaded(ctx);
+    let dropin = ctx.theme_state().dropin_stylesheet;
     let stylesheet = match classic {
         Some((stylesheet, _)) => stylesheet,
-        None => {
-            crate::bundled::active(ctx)
-                .map_err(|_| {
-                    ThemeError::Unsupported("global styles for unbundled or child theme".into())
-                })?
-                .stylesheet
-        }
+        None => match dropin {
+            Some(stylesheet) => stylesheet,
+            None => {
+                crate::bundled::active(ctx)
+                    .map_err(|_| {
+                        ThemeError::Unsupported("global styles for unbundled or child theme".into())
+                    })?
+                    .stylesheet
+            }
+        },
     };
     let mut user_data = Value::Null;
     let posts = crate::template::published_theme_posts(ctx, stylesheet)?;
@@ -43,12 +47,11 @@ pub(crate) fn resolved<C: ThemeContext>(ctx: &mut C) -> Result<Arc<ResolvedData>
     if let Some(object) = user_data.as_object_mut() {
         object.shift_remove("isGlobalStylesUserThemeJSON");
     }
-    let resolved = match classic {
-        Some(_) => {
-            let supports = crate::classic::supports::theme_json_data(ctx)?;
-            crate::theme_json::resolve_classic_data(supports, user_data)?
-        }
-        None => crate::theme_json::resolve_merged_data(crate::bundled::active(ctx)?, user_data)?,
+    let resolved = if classic.is_some() || dropin.is_some() {
+        let supports = crate::classic::supports::theme_json_data(ctx)?;
+        crate::theme_json::resolve_classic_data(supports, user_data)?
+    } else {
+        crate::theme_json::resolve_merged_data(crate::bundled::active(ctx)?, user_data)?
     };
     ctx.theme_state().global_data = Some(Arc::clone(resolved.data()));
     ctx.theme_state().features.get_mut::<ResolvedState>().data = Some(Arc::clone(&resolved));
@@ -91,7 +94,7 @@ pub(crate) fn merged_resolved<C: ThemeContext>(
     if let Some(merged) = &ctx.theme_state().features.get_mut::<ResolvedState>().merged {
         return Ok(Arc::clone(merged));
     }
-    if crate::classic::loaded(ctx).is_none() {
+    if crate::classic::loaded(ctx).is_none() && ctx.theme_state().dropin_stylesheet.is_none() {
         crate::bundled::active(ctx).map_err(|_| {
             ThemeError::Unsupported("global styles for unbundled or child theme".into())
         })?;
@@ -192,7 +195,7 @@ fn merged_for_origin<C: ThemeContext>(
     origin: Option<&str>,
 ) -> Result<Arc<Value>, ThemeError> {
     if origin == Some("base") {
-        if crate::classic::loaded(ctx).is_some() {
+        if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
             return crate::theme_json::classic_theme_merged(ctx);
         }
         let theme = crate::bundled::active(ctx)?;
@@ -226,7 +229,7 @@ pub fn get_global_styles<C: ThemeContext>(
 
 /// `wp_theme_has_theme_json()` and `WP_Theme_JSON_Resolver::theme_has_support()`.
 pub fn theme_has_theme_json<C: ThemeContext>(ctx: &mut C) -> bool {
-    if crate::classic::loaded(ctx).is_some() {
+    if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
         return false;
     }
     crate::bundled::active(ctx).is_ok()
@@ -234,31 +237,31 @@ pub fn theme_has_theme_json<C: ThemeContext>(ctx: &mut C) -> bool {
 
 /// `wp_get_theme_data_custom_templates()`.
 pub fn theme_data_custom_templates<C: ThemeContext>(ctx: &mut C) -> Result<Value, ThemeError> {
-    if crate::classic::loaded(ctx).is_some() {
+    if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
         return Ok(serde_json::json!([]));
     }
     let theme = crate::bundled::active(ctx)?;
-    let raw = crate::theme_json::theme_raw_data(theme)?;
+    let raw = crate::theme_json::theme_raw_data_arc(theme)?;
     Ok(crate::theme_json::get_custom_templates(&raw))
 }
 
 /// `wp_get_theme_data_template_parts()`.
 pub fn theme_data_template_parts<C: ThemeContext>(ctx: &mut C) -> Result<Value, ThemeError> {
-    if crate::classic::loaded(ctx).is_some() {
+    if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
         return Ok(serde_json::json!([]));
     }
     let theme = crate::bundled::active(ctx)?;
-    let raw = crate::theme_json::theme_raw_data(theme)?;
+    let raw = crate::theme_json::theme_raw_data_arc(theme)?;
     Ok(crate::theme_json::get_template_parts(&raw))
 }
 
 /// `wp_get_theme_directory_pattern_slugs()`.
 pub fn theme_directory_pattern_slugs<C: ThemeContext>(ctx: &mut C) -> Result<Value, ThemeError> {
-    if crate::classic::loaded(ctx).is_some() {
+    if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
         return Ok(serde_json::json!([]));
     }
     let theme = crate::bundled::active(ctx)?;
-    let raw = crate::theme_json::theme_raw_data(theme)?;
+    let raw = crate::theme_json::theme_raw_data_arc(theme)?;
     Ok(crate::theme_json::get_patterns(&raw))
 }
 
@@ -269,7 +272,10 @@ pub fn get_user_global_styles_post_id<C: ThemeContext>(
 ) -> Result<Option<i64>, ThemeError> {
     let stylesheet = match crate::classic::loaded(ctx) {
         Some((stylesheet, _)) => stylesheet,
-        None => crate::bundled::active(ctx)?.stylesheet,
+        None => match ctx.theme_state().dropin_stylesheet {
+            Some(stylesheet) => stylesheet,
+            None => crate::bundled::active(ctx)?.stylesheet,
+        },
     };
     let p = ctx.table_prefix();
     let rows = ctx.query_column(&format!(
@@ -288,7 +294,10 @@ pub fn get_user_data_from_wp_global_styles<C: ThemeContext>(
 ) -> Result<Option<String>, ThemeError> {
     let stylesheet = match crate::classic::loaded(ctx) {
         Some((stylesheet, _)) => stylesheet,
-        None => crate::bundled::active(ctx)?.stylesheet,
+        None => match ctx.theme_state().dropin_stylesheet {
+            Some(stylesheet) => stylesheet,
+            None => crate::bundled::active(ctx)?.stylesheet,
+        },
     };
     let p = ctx.table_prefix();
     let rows = ctx.query_column(&format!(

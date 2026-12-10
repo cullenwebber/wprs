@@ -310,7 +310,7 @@ fn core_update_check(cli: &mut Cli) -> Result<(), Halt> {
     let now = wprs_auth::cookie::AuthContext::now(&cli.ctx);
     let mut props = PhpArray::new();
     props.insert(k("updates"), Value::Array(PhpArray::new()));
-    props.insert(k("version_checked"), sv("7.1.4"));
+    props.insert(k("version_checked"), sv("7.2"));
     props.insert(k("last_checked"), Value::Int(now));
     let value = Value::Object {
         class: "stdClass".into(),

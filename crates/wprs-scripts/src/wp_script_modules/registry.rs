@@ -1,4 +1,4 @@
-//! WP_Script_Modules (class-wp-script-modules.php, 7.1.4) over PHP values:
+//! WP_Script_Modules (class-wp-script-modules.php, 7.2) over PHP values:
 //! registration, queue, import map, preloads, head/footer printing,
 //! fetchpriority inheritance and script module data. Echoed markup is
 //! appended to [`WpScriptModules::out`]. The site locale is en_US, so
@@ -55,6 +55,8 @@ pub struct WpScriptModules {
     pub done: Vec<String>,
     pub a11y_available: bool,
     dependents_map: HashMap<String, Vec<String>>,
+    /// Handles for scripts encountered which have missing script module dependencies (`@since 7.2.0`).
+    scripts_with_missing_module_dependencies: Vec<String>,
     pub out: Vec<u8>,
 }
 
@@ -435,8 +437,8 @@ impl WpScriptModules {
         true
     }
 
-    /// get_src( $id )
-    fn get_src<C: ScriptsContext>(
+    /// `WP_Script_Modules::get_src( $id )`
+    pub fn get_src<C: ScriptsContext>(
         &self,
         ctx: &mut C,
         id: &str,
@@ -717,6 +719,114 @@ impl WpScriptModules {
         Ok(())
     }
 
+    /// Handles of scripts previously recorded as having missing script module
+    /// dependencies (`@since 7.2.0`, prevents duplicate warnings).
+    pub fn scripts_with_missing_module_dependencies(&self) -> &[String] {
+        &self.scripts_with_missing_module_dependencies
+    }
+
+    /// Scans `scripts` (queued, `to_do`, `done`, and their transitive dependencies)
+    /// for unregistered `module_dependencies`, recording each newly discovered script
+    /// handle once in `scripts_with_missing_module_dependencies` (`@since 7.2.0`).
+    ///
+    /// Returns `(script_handle, missing_module_ids)` pairs for newly discovered scripts.
+    pub fn record_missing_script_module_dependencies(
+        &mut self,
+        scripts: &WpDeps,
+    ) -> Vec<(String, Vec<String>)> {
+        let mut handles: Vec<String> = scripts
+            .queue
+            .iter()
+            .chain(&scripts.to_do)
+            .chain(&scripts.done)
+            .cloned()
+            .collect();
+        let mut processed: Vec<String> = Vec::new();
+        let mut newly_recorded: Vec<(String, Vec<String>)> = Vec::new();
+        while let Some(handle) = handles.pop() {
+            if processed.contains(&handle) || !scripts.is_registered(&handle) {
+                continue;
+            }
+            processed.push(handle.clone());
+            if let Value::Array(modules) = scripts.get_data(&handle, "module_dependencies") {
+                let mut missing: Vec<String> = Vec::new();
+                for (_, module) in modules.iter() {
+                    let id = match module {
+                        Value::String(s) => lossy(s),
+                        Value::Array(m) => match m.get(&Key::from_bytes(b"id".to_vec())) {
+                            Some(Value::String(s)) => lossy(s),
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    if !self.is_registered(&id) && !missing.contains(&id) {
+                        missing.push(id);
+                    }
+                }
+                if !missing.is_empty()
+                    && !self
+                        .scripts_with_missing_module_dependencies
+                        .contains(&handle)
+                {
+                    self.scripts_with_missing_module_dependencies
+                        .push(handle.clone());
+                    newly_recorded.push((handle.clone(), missing));
+                }
+            }
+            let deps = scripts
+                .registered
+                .iter()
+                .find(|d| d.handle == handle)
+                .map(|d| d.deps.clone())
+                .unwrap_or_default();
+            for dep in deps {
+                if !processed.contains(&dep) {
+                    handles.push(dep);
+                }
+            }
+        }
+        newly_recorded
+    }
+
+    /// `WP_Script_Modules::get_loadable_script_module_ids()` (`@since 7.2.0`).
+    ///
+    /// Returns the unique list of script module IDs that can be loaded on this page:
+    /// enqueued script modules first, followed by all script modules in the import map
+    /// (dependencies of enqueued modules, `module_dependencies` of classic scripts, and
+    /// their transitive dependencies).
+    pub fn get_loadable_script_module_ids<C: ScriptsContext>(
+        &self,
+        ctx: &mut C,
+        scripts: Option<&WpDeps>,
+        wp_version: &str,
+    ) -> Result<Vec<String>> {
+        let mut ids: Vec<String> = Vec::new();
+        for id in &self.queue {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        for (id, _) in self.get_import_map(ctx, scripts, wp_version)? {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Returns the script module IDs whose translations should be printed by
+    /// `print_script_module_translations()` (`@since 7.2.0`): enqueued modules
+    /// first, followed by import map modules including classic scripts'
+    /// `module_dependencies` and their transitive dependencies.
+    pub fn get_translation_module_ids<C: ScriptsContext>(
+        &self,
+        ctx: &mut C,
+        scripts: Option<&WpDeps>,
+        wp_version: &str,
+    ) -> Result<Vec<String>> {
+        self.get_loadable_script_module_ids(ctx, scripts, wp_version)
+    }
+
     /// print_script_module_data()
     pub fn print_script_module_data<C: ScriptsContext>(
         &mut self,
@@ -724,21 +834,10 @@ impl WpScriptModules {
         scripts: Option<&WpDeps>,
         wp_version: &str,
     ) -> Result<()> {
-        let mut modules: Vec<String> = Vec::new();
-        for id in self.queue.clone() {
+        let modules = self.get_loadable_script_module_ids(ctx, scripts, wp_version)?;
+        for id in &modules {
             if id == "@wordpress/a11y" {
                 self.a11y_available = true;
-            }
-            if !modules.contains(&id) {
-                modules.push(id);
-            }
-        }
-        for (id, _) in self.get_import_map(ctx, scripts, wp_version)? {
-            if id == "@wordpress/a11y" {
-                self.a11y_available = true;
-            }
-            if !modules.contains(&id) {
-                modules.push(id);
             }
         }
         for id in modules {

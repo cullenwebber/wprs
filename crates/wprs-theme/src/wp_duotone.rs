@@ -949,18 +949,18 @@ fn filter_svg<C: ThemeContext>(
 }
 
 /// WP_Duotone::render_duotone_support for a block with a duotone attribute.
-/// None when the block has no duotone attribute (the caller decides).
+/// Returns `Ok(None)` when the block HTML is unchanged (zero-copy no-op).
 pub fn render<C: ThemeContext>(
     ctx: &mut C,
     block: &Value,
     content: &[u8],
 ) -> Result<Option<Vec<u8>>, ThemeError> {
     let Some(Value::String(name)) = get(block, &["blockName"]) else {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     };
     let name = String::from_utf8_lossy(name).into_owned();
     let Some(duotone_selector) = selector(&name)? else {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     };
     let attr = match get(block, &["attrs", "style", "color", "duotone"]) {
         None | Some(Value::Null) => None,
@@ -976,7 +976,7 @@ pub fn render<C: ThemeContext>(
             .map(|(_, slug)| slug.clone()),
     };
     let filter_id = match (&attr, global_slug) {
-        (None, None) => return Ok(Some(content.to_vec())),
+        (None, None) => return Ok(None),
         (Some(Value::String(css)), _) => {
             // is_preset(): the slug's filter id names a registered preset.
             let slug = slug_from_attribute(css)?;

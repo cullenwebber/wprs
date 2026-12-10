@@ -596,3 +596,112 @@ pub fn generate_cache_key(
     data.extend_from_slice(sql);
     Ok(format!("wp_query:{}", wprs_php::functions::md5_hex(&data)))
 }
+
+/// `query.php::is_random()` (`@since 7.2.0`).
+pub fn is_random(query: &WpQuery) -> bool {
+    query.flags.is_random
+}
+
+/// `query.php::wp_is_random_content_redirect_enabled()` (`@since 7.2.0`).
+pub fn wp_is_random_content_redirect_enabled<C: QueryContext>(ctx: &mut C) -> bool {
+    wprs_hooks::apply_filters(
+        ctx,
+        "wp_enable_random_content_redirect",
+        Value::Bool(true),
+        &[],
+    )
+    .to_bool()
+}
+
+/// Whether a registered post type is `randomable` (`@since 7.2.0`).
+///
+/// Built-in `post` is `randomable => true`, `page` and `attachment` are `false`,
+/// and any other post type defaults to `publicly_queryable && has_archive`.
+pub fn is_post_type_randomable(post_type: &str) -> bool {
+    match post_type {
+        "post" => true,
+        "page" | "attachment" => false,
+        other => wprs_model::registry::post_type(other.as_bytes())
+            .is_some_and(|pt| pt.publicly_queryable && pt.has_archive),
+    }
+}
+
+/// `query.php::wp_get_random_content_post_types( WP_Query $query )` (`@since 7.2.0`).
+pub fn wp_get_random_content_post_types(query: &WpQuery) -> Vec<String> {
+    let raw = query.vars.get_bytes(b"post_type");
+    let raw_empty = match raw {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => true,
+        Some(Value::String(s)) => s.is_empty() || s == b"0",
+        Some(Value::Array(a)) => a.is_empty(),
+        _ => false,
+    };
+
+    let candidates: Vec<String> =
+        if raw_empty && query.flags.is_tax && !query.tax_query.queried_terms.is_empty() {
+            let mut queried_taxonomies = Vec::new();
+            for (tax_name, _, _) in &query.tax_query.queried_terms {
+                queried_taxonomies.push(tax_name.as_bytes());
+            }
+            let mut types = Vec::new();
+            for pt in wprs_model::registry::POST_TYPES {
+                if pt.exclude_from_search {
+                    continue;
+                }
+                let shares_tax = wprs_model::registry::TAXONOMIES.iter().any(|t| {
+                    queried_taxonomies.contains(&t.name.as_bytes())
+                        && t.object_type.contains(&pt.name)
+                });
+                if shares_tax {
+                    types.push(pt.name.to_string());
+                }
+            }
+            types
+        } else if raw_empty && !query.flags.is_search {
+            vec!["post".to_string()]
+        } else if raw_empty || matches!(raw, Some(Value::String(s)) if s == b"any") {
+            wprs_model::registry::POST_TYPES
+                .iter()
+                .filter(|pt| !pt.exclude_from_search)
+                .map(|pt| pt.name.to_string())
+                .collect()
+        } else {
+            match raw {
+                Some(Value::String(s)) => vec![String::from_utf8_lossy(s).into_owned()],
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|(_, v)| match v {
+                        Value::String(s) => Some(String::from_utf8_lossy(s).into_owned()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+
+    let mut out = Vec::new();
+    for pt in candidates {
+        if is_post_type_randomable(&pt) && !out.contains(&pt) {
+            out.push(pt);
+        }
+    }
+    out
+}
+
+/// `query.php::wp_is_random_content_query( WP_Query $query )` (`@since 7.2.0`).
+pub fn wp_is_random_content_query<C: QueryContext>(
+    ctx: &mut C,
+    query: &WpQuery,
+    request_method: &str,
+) -> bool {
+    if !query.flags.is_random
+        || !query.main
+        || query.admin
+        || !wp_is_random_content_redirect_enabled(ctx)
+    {
+        return false;
+    }
+    if !request_method.eq_ignore_ascii_case("GET") && !request_method.eq_ignore_ascii_case("HEAD") {
+        return false;
+    }
+    !wp_get_random_content_post_types(query).is_empty()
+}

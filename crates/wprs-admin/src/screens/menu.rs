@@ -194,7 +194,10 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
     ] {
         require_unhooked(ctx, hook)?;
     }
-    let classic = wprs_theme::classic::loaded(ctx).is_some();
+    let classic = wprs_theme::classic::loaded(ctx).is_some()
+        || wprs_theme::ThemeContext::theme_state(ctx)
+            .dropin_stylesheet
+            .is_some();
     // A block theme shows Customize only when customize_register is hooked.
     if !classic {
         require_unhooked(ctx, "customize_register")?;
@@ -731,11 +734,19 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
             "plugin-editor.php",
         )?;
     }
-    // Active compiled-in plugins that registered top-level admin pages.
+    // Active compiled-in plugins that registered top-level and submenu admin pages.
     if !ctx.plugin_extensions.admin_pages.is_empty() {
         let pages = ctx.plugin_extensions.admin_pages.clone();
-        for page in pages {
-            let slug = format!("admin.php?page={}", page.meta.slug);
+        // Register top-level pages first (negative position = hidden route alias).
+        for page in pages
+            .iter()
+            .filter(|p| p.meta.parent_slug.is_none() && p.meta.position >= 0)
+        {
+            let slug = if page.meta.slug.contains(".php") {
+                page.meta.slug.clone()
+            } else {
+                format!("admin.php?page={}", page.meta.slug)
+            };
             let hook_id = format!(
                 "toplevel_page_{}",
                 page.meta
@@ -766,6 +777,80 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
                     &page.meta.icon,
                 ]),
             );
+            // If this top-level page declares a first-submenu label (WordPress's
+            // pattern of repeating the parent as submenu item 0) and has children
+            // without an explicit self-submenu registration, add item 0 now.
+            let has_children = pages.iter().any(|c| {
+                c.meta.parent_slug.as_deref() == Some(page.meta.slug.as_str())
+                    && c.meta.position >= 0
+            });
+            let has_self_sub = pages.iter().any(|c| {
+                c.meta.parent_slug.as_deref() == Some(page.meta.slug.as_str())
+                    && c.meta.slug == page.meta.slug
+            });
+            if has_children && !has_self_sub && page.meta.submenu_title.is_some() {
+                let first_title = page
+                    .meta
+                    .submenu_title
+                    .as_deref()
+                    .unwrap_or(&page.meta.menu_title);
+                m.set_sub(
+                    &slug,
+                    0,
+                    item(&[
+                        first_title,
+                        &page.meta.capability,
+                        &slug,
+                        &page.meta.page_title,
+                    ]),
+                );
+            }
+        }
+        // Add a WordPress-style separator before plugin menus grouped in the
+        // WooCommerce slot (54..=58), matching WooCommerce's `separator-woocommerce`.
+        if pages
+            .iter()
+            .any(|p| p.meta.parent_slug.is_none() && (54..=58).contains(&p.meta.position))
+        {
+            m.set_menu(
+                53,
+                item(&["", "read", "separator-woocommerce", "", "wp-menu-separator"]),
+            );
+        }
+        // Attach submenu pages to their parent top-level menu (negative position = hidden alias).
+        for page in pages
+            .iter()
+            .filter(|p| p.meta.parent_slug.is_some() && p.meta.position >= 0)
+        {
+            let parent_raw = page.meta.parent_slug.as_deref().unwrap_or_default();
+            let parent_file = if parent_raw.contains(".php") {
+                parent_raw.to_owned()
+            } else {
+                format!("admin.php?page={parent_raw}")
+            };
+            let slug = if page.meta.slug.contains(".php") {
+                page.meta.slug.clone()
+            } else {
+                format!("admin.php?page={}", page.meta.slug)
+            };
+            let pos = if page.meta.position > 0 {
+                page.meta.position
+            } else {
+                (m.sub(&parent_file).map_or(0, Vec::len) as i64 + 1) * 5
+            };
+            m.set_sub(
+                &parent_file,
+                pos,
+                item(&[
+                    &page.meta.menu_title,
+                    &page.meta.capability,
+                    &slug,
+                    &page.meta.page_title,
+                ]),
+            );
+        }
+        for (_, subs) in &mut m.submenu {
+            subs.sort_by_key(|(idx, _)| *idx);
         }
     }
     // Remove menus the user cannot access, and single-item submenus that
@@ -1045,18 +1130,16 @@ pub fn output(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
             format!(" id=\"{id}\"")
         };
         let is_separator = class.contains("wp-menu-separator");
-        let (img, img_class) = match entry.get(6) {
-            Some(icon) if icon.starts_with("dashicons-") => (
-                "<br />".to_string(),
-                format!(
-                    " dashicons-before {}",
-                    super::page::sanitize_html_class(ctx, icon.as_bytes(), "")?
-                ),
-            ),
+        let (img, img_style, img_class) = match entry.get(6) {
             Some(icon) if !icon.is_empty() => {
-                return unsupported(&format!("menu icon {icon}"));
+                let resolved = wprs_admin::icons::resolve_menu_icon(icon);
+                (resolved.img, resolved.img_style, resolved.img_class)
             }
-            _ => (String::new(), " dashicons-before".to_string()),
+            _ => (
+                String::new(),
+                String::new(),
+                " dashicons-before".to_string(),
+            ),
         };
         let entry_label = translate_label(&entry[0]);
         let title = texturize(ctx, &entry_label)?;
@@ -1069,9 +1152,9 @@ pub fn output(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
         if is_separator {
             out.push_str("<div class=\"separator\"></div>");
         } else if !submenu_items.is_empty() {
-            out.push_str(&format!("\n\t<a href='{}'{class} {aria}><div class='wp-menu-image{img_class}' aria-hidden='true'>{img}</div><div class='wp-menu-name'>{title}</div></a>", submenu_items[0][2]));
+            out.push_str(&format!("\n\t<a href='{}'{class} {aria}><div class='wp-menu-image{img_class}'{img_style} aria-hidden='true'>{img}</div><div class='wp-menu-name'>{title}</div></a>", submenu_items[0][2]));
         } else if !entry[2].is_empty() && admin.can(ctx, &entry[1])? {
-            out.push_str(&format!("\n\t<a href='{}'{class} {aria}><div class='wp-menu-image{img_class}' aria-hidden='true'>{img}</div><div class='wp-menu-name'>{entry_label}</div></a>", entry[2]));
+            out.push_str(&format!("\n\t<a href='{}'{class} {aria}><div class='wp-menu-image{img_class}'{img_style} aria-hidden='true'>{img}</div><div class='wp-menu-name'>{entry_label}</div></a>", entry[2]));
         }
         if !submenu_items.is_empty() {
             out.push_str("\n\t<ul class='wp-submenu wp-submenu-wrap'>");
@@ -1127,7 +1210,8 @@ pub fn output(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
         super::page::tr_admin(&loaded, "Collapse Main Menu").as_bytes(),
     )?;
     let collapse_label = super::page::tr_admin(&loaded, "Collapse Menu");
-    out.push_str(&format!("<li id=\"collapse-menu\" class=\"hide-if-no-js\"><button type=\"button\" id=\"collapse-button\" aria-label=\"{collapse_aria}\" aria-expanded=\"true\"><span class=\"collapse-button-icon\" aria-hidden=\"true\"></span><span class=\"collapse-button-label\">{collapse_label}</span></button></li>"));
+    let collapse_icon = wprs_admin::icons::wp_get_icon_default("core-admin/chevron-left");
+    out.push_str(&format!("<li id=\"collapse-menu\" class=\"hide-if-no-js\"><button type=\"button\" id=\"collapse-button\" aria-label=\"{collapse_aria}\" aria-expanded=\"true\"><span class=\"collapse-button-icon\" aria-hidden=\"true\">{collapse_icon}</span><span class=\"collapse-button-label\">{collapse_label}</span></button></li>"));
     out.push_str("</ul>\n</div>\n</div>\n");
     Ok(out)
 }
@@ -1542,6 +1626,21 @@ pub fn wp_menu_output_val(
                 esc_attr(ctx, icon_url.as_bytes())?
             );
             ("<br />".to_string(), style, " svg".to_string())
+        } else if let Some(resolved_name) =
+            wprs_admin::icons::get_admin_icon_name_for_dashicon(&icon_url).or_else(|| {
+                wprs_admin::icons::wp_is_valid_icon_name(&icon_url).then_some(icon_url.as_str())
+            })
+        {
+            let svg = wprs_admin::icons::wp_get_icon_default(resolved_name);
+            if !svg.is_empty() {
+                (svg, String::new(), " dashicons-before svg-icon".to_string())
+            } else {
+                (
+                    "<br />".to_string(),
+                    String::new(),
+                    " dashicons-before".to_string(),
+                )
+            }
         } else if icon_url.starts_with("dashicons-") {
             (
                 "<br />".to_string(),
@@ -1642,7 +1741,8 @@ pub fn wp_menu_output_val(
         out.push_str("</li>");
     }
 
-    out.push_str("<li id=\"collapse-menu\" class=\"hide-if-no-js\"><button type=\"button\" id=\"collapse-button\" aria-label=\"Collapse Main Menu\" aria-expanded=\"true\"><span class=\"collapse-button-icon\" aria-hidden=\"true\"></span><span class=\"collapse-button-label\">Collapse Menu</span></button></li>");
+    let collapse_icon = wprs_admin::icons::wp_get_icon_default("core-admin/chevron-left");
+    out.push_str(&format!("<li id=\"collapse-menu\" class=\"hide-if-no-js\"><button type=\"button\" id=\"collapse-button\" aria-label=\"Collapse Main Menu\" aria-expanded=\"true\"><span class=\"collapse-button-icon\" aria-hidden=\"true\">{collapse_icon}</span><span class=\"collapse-button-label\">Collapse Menu</span></button></li>"));
     wprs_hooks::do_action(ctx, "adminmenu", &[]);
     Ok(out)
 }

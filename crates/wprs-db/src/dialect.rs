@@ -96,6 +96,18 @@ fn tokenize(sql: &str) -> Vec<Tok> {
             }
             if i + 1 < bytes.len() {
                 i += 2;
+            } else {
+                // Unclosed block comment consumes through EOF so trailing byte is not leaked.
+                i = bytes.len();
+            }
+            toks.push(Tok::Space);
+            continue;
+        }
+
+        // MySQL '#' line comments
+        if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
             }
             toks.push(Tok::Space);
             continue;
@@ -198,7 +210,12 @@ fn tokenize(sql: &str) -> Vec<Tok> {
                         b'n' => val.push('\n'),
                         b'r' => val.push('\r'),
                         b't' => val.push('\t'),
-                        _ => val.push(next as char),
+                        _ => {
+                            let ch = sql[i + 1..].chars().next().expect("utf8");
+                            val.push(ch);
+                            i += 1 + ch.len_utf8();
+                            continue;
+                        }
                     }
                     i += 2;
                 } else if c == b'"' {
@@ -354,6 +371,10 @@ pub fn table_auto_increment_pk(table_name: &str) -> Option<&'static str> {
         ("site", "id"),
         ("sitemeta", "meta_id"),
         ("signups", "signup_id"),
+        // Compiled-in plugin tables (`wprs-plugin-smtp`).
+        ("wpmailsmtp_emails_log", "id"),
+        ("wpmailsmtp_debug_events", "id"),
+        ("wpmailsmtp_tasks_meta", "id"),
     ] {
         if lower == suffix || lower.ends_with(&format!("_{suffix}")) {
             return Some(pk);
@@ -576,20 +597,27 @@ fn try_translate_create_table_like(
         Tok::Word(w) | Tok::Backtick(w) | Tok::DoubleQuoted(w) => w.clone(),
         _ => return None,
     };
+    if new_tbl.contains('\0') || old_tbl.contains('\0') {
+        return None;
+    }
     let tmp_kw = if temp { "TEMPORARY " } else { "" };
     match driver {
-        DatabaseDriver::Postgres => Some(format!(
-            "CREATE {tmp_kw}TABLE \"{}\" (LIKE \"{}\" INCLUDING ALL)",
-            new_tbl.to_ascii_lowercase(),
-            old_tbl.to_ascii_lowercase()
-        )),
+        DatabaseDriver::Postgres => {
+            let new_esc = new_tbl.to_ascii_lowercase().replace('"', "\"\"");
+            let old_esc = old_tbl.to_ascii_lowercase().replace('"', "\"\"");
+            Some(format!(
+                "CREATE {tmp_kw}TABLE \"{new_esc}\" (LIKE \"{old_esc}\" INCLUDING ALL)"
+            ))
+        }
         DatabaseDriver::Sqlite => {
+            let new_esc = new_tbl.replace('"', "\"\"");
+            let old_esc = old_tbl.replace('"', "\"\"");
             // SQLite has no `CREATE TABLE x LIKE y`; `CREATE TABLE x AS SELECT * FROM y WHERE 0`
             // copies column names (for option probe tables, `options` has unique option_name so
             // we emit the full schema when `old_tbl` ends with `options`, otherwise AS SELECT).
             if old_tbl.to_ascii_lowercase().ends_with("options") {
                 Some(format!(
-                    "CREATE {tmp_kw}TABLE \"{new_tbl}\" (\n  \
+                    "CREATE {tmp_kw}TABLE \"{new_esc}\" (\n  \
                      \"option_id\" INTEGER PRIMARY KEY AUTOINCREMENT,\n  \
                      \"option_name\" TEXT COLLATE NOCASE NOT NULL DEFAULT '' UNIQUE,\n  \
                      \"option_value\" TEXT COLLATE NOCASE NOT NULL DEFAULT '',\n  \
@@ -598,7 +626,7 @@ fn try_translate_create_table_like(
                 ))
             } else {
                 Some(format!(
-                    "CREATE {tmp_kw}TABLE \"{new_tbl}\" AS SELECT * FROM \"{old_tbl}\" WHERE 0"
+                    "CREATE {tmp_kw}TABLE \"{new_esc}\" AS SELECT * FROM \"{old_esc}\" WHERE 0"
                 ))
             }
         }
@@ -890,10 +918,45 @@ fn translate_tokens(toks: &[Tok], driver: DatabaseDriver) -> String {
     out
 }
 
+fn is_outside_sql_quotes(sql: &str, target: usize) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < target && i < bytes.len() {
+        let b = bytes[i];
+        if in_single {
+            if b == b'\'' {
+                if bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+        } else if in_double {
+            if b == b'"' {
+                if bytes.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
+                in_double = false;
+            }
+        } else if b == b'\'' {
+            in_single = true;
+        } else if b == b'"' {
+            in_double = true;
+        }
+        i += 1;
+    }
+    !in_single && !in_double
+}
+
 fn fix_postgres_distinct_and_group_order(mut sql: String) -> String {
     let upper = sql.to_ascii_uppercase();
     // Case 0: PostgreSQL does not allow referencing a SELECT alias in HAVING.
-    if let Some(pos) = upper.find("HAVING TERM_TT_COUNT") {
+    if let Some(pos) = upper.find("HAVING TERM_TT_COUNT")
+        && is_outside_sql_quotes(&sql, pos)
+    {
         let mut s = sql[..pos].to_owned();
         s.push_str("HAVING COUNT(*)");
         s.push_str(&sql[pos + "HAVING TERM_TT_COUNT".len()..]);
@@ -906,6 +969,7 @@ fn fix_postgres_distinct_and_group_order(mut sql: String) -> String {
         && upper.contains("AS YEAR")
         && upper.contains("AS MONTH")
         && let Some(pos) = upper.rfind("ORDER BY POST_DATE DESC")
+        && is_outside_sql_quotes(&sql, pos)
     {
         let mut s = sql[..pos].to_owned();
         s.push_str("ORDER BY year DESC, month DESC");
@@ -926,7 +990,9 @@ fn fix_postgres_distinct_and_group_order(mut sql: String) -> String {
                 "ORDER BY MIN(\"post_date\") ASC",
             ),
         ] {
-            if let Some(pos) = upper.rfind(needle) {
+            if let Some(pos) = upper.rfind(needle)
+                && is_outside_sql_quotes(&sql, pos)
+            {
                 let mut s = sql[..pos].to_owned();
                 s.push_str(repl);
                 s.push_str(&sql[pos + needle.len()..]);
@@ -1972,7 +2038,24 @@ fn translate_date_add_sub(
     }
     let amount = match &rhs[ns[1]] {
         Tok::Number(n) => n.clone(),
-        Tok::SingleQuoted(s) => s.clone(),
+        Tok::SingleQuoted(s) => {
+            let trimmed = s.trim();
+            // Strictly require a numeric interval amount to prevent SQL injection when
+            // `wpdb::prepare("... DATE_ADD(col, INTERVAL %s SECOND)", $user)` produces a
+            // single-quoted string token.
+            let body = trimmed
+                .strip_prefix('-')
+                .or_else(|| trimmed.strip_prefix('+'))
+                .unwrap_or(trimmed);
+            let valid_num = !body.is_empty()
+                && body.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                && body.bytes().filter(|&b| b == b'.').count() <= 1
+                && body.bytes().any(|b| b.is_ascii_digit());
+            if !valid_num {
+                return None;
+            }
+            trimmed.to_owned()
+        }
         Tok::Op(op) if op == "-" && ns.len() >= 4 => match &rhs[ns[2]] {
             Tok::Number(n) => format!("-{n}"),
             _ => return None,
@@ -2311,6 +2394,63 @@ mod tests {
         assert_eq!(
             pg_explicit_pk_insert_table("INSERT INTO \"wp_terms\" VALUES ($1, $2)", "term_id"),
             Some("wp_terms".to_owned())
+        );
+    }
+
+    #[test]
+    fn date_add_rejects_non_numeric_single_quoted_interval_sqli() {
+        let payload = "SELECT DATE_ADD(post_date, INTERVAL '1'') OR 1=1; --' SECOND) FROM wp_posts";
+        for drv in [DatabaseDriver::Sqlite, DatabaseDriver::Postgres] {
+            let TranslatedSql::Statement { sql: out, .. } = translate(payload, drv) else {
+                panic!();
+            };
+            assert!(
+                !out.contains("WPRS_DATE_ADD") && !out.contains("TO_CHAR("),
+                "non-numeric quoted interval must not be spliced into {drv:?} SQL: {out}"
+            );
+            assert!(
+                out.contains("'1'') OR 1=1; --'"),
+                "quoted string must remain safely escaped in {drv:?}: {out}"
+            );
+        }
+        let valid = "SELECT DATE_ADD(post_date, INTERVAL '5' SECOND) FROM wp_posts";
+        let TranslatedSql::Statement { sql: sq, .. } = translate(valid, DatabaseDriver::Sqlite)
+        else {
+            panic!();
+        };
+        assert!(sq.contains("WPRS_DATE_ADD(post_date, 5, 'SECOND')"), "{sq}");
+    }
+
+    #[test]
+    fn create_table_like_escapes_embedded_double_quotes() {
+        let sql = r#"CREATE TABLE `evil"; DROP TABLE wp_users; --` LIKE `wp_posts`"#;
+        for drv in [DatabaseDriver::Sqlite, DatabaseDriver::Postgres] {
+            let TranslatedSql::Statement { sql: out, .. } = translate(sql, drv) else {
+                panic!();
+            };
+            assert!(
+                out.contains(r#""""#),
+                "embedded quote must be doubled in {drv:?}: {out}"
+            );
+            assert!(
+                !out.contains(r#"evil"; DROP"#),
+                "quote breakout occurred in {drv:?}: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn tokenizer_handles_multibyte_escape_unclosed_comment_and_hash_comment() {
+        // Must not panic on backslash + multi-byte UTF-8 inside double quotes.
+        let sql = "SELECT \"\\é\" FROM wp_posts # trailing hash comment\n/* unclosed";
+        let TranslatedSql::Statement { sql: out, .. } = translate(sql, DatabaseDriver::Sqlite)
+        else {
+            panic!();
+        };
+        assert!(!out.contains("trailing"), "hash comment leaked: {out}");
+        assert!(
+            !out.ends_with('d'),
+            "unclosed block comment leaked final byte: {out}"
         );
     }
 }

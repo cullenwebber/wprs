@@ -961,6 +961,18 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
     };
     admin.screen.base = "edit-tags".into();
     admin.screen.post_type = post_type;
+    if let Some(raw_tax) = request.request("taxonomy")
+        && let Some((slug, rel)) = match raw_tax.as_slice() {
+            b"product_cat" => Some(("wc-categories", "admin.php?page=wc-categories")),
+            b"product_tag" => Some(("wc-tags", "admin.php?page=wc-tags")),
+            _ => None,
+        }
+        && ctx.plugin_extensions.find_admin_page(slug).is_some()
+    {
+        let location = login::admin_url(ctx, rel, "admin")?;
+        let headers = page::response_headers(ctx, &admin)?;
+        return login::redirect(ctx, headers, location, 302);
+    }
     let Some(taxonomy) = screen_taxonomy(&request) else {
         admin.screen.id = "edit-".into();
         return super::screens::die(ctx, &admin, "Invalid taxonomy.", None, 500);
@@ -2316,7 +2328,17 @@ fn actions(
                 parent,
             };
             match wprs_rest::wp_update_term(ctx, t, id, &update).map_err(term_failure)? {
-                Ok(_) => add_args(ctx, &[("message", Value::Int(3))], &referer)?,
+                Ok(_) => {
+                    if !ctx.plugin_extensions.meta_boxes.is_empty() {
+                        let boxes = ctx.plugin_extensions.meta_boxes_for("term");
+                        for mb in boxes {
+                            if let Some(save) = mb.save_post {
+                                save(ctx, id, &request.post);
+                            }
+                        }
+                    }
+                    add_args(ctx, &[("message", Value::Int(3))], &referer)?
+                }
                 Err(_) => add_args(
                     ctx,
                     &[("error", Value::Bool(true)), ("message", Value::Int(5))],
@@ -2711,6 +2733,22 @@ pub fn edit_form(ctx: &mut Ctx, request: &Request, tax: &Tax, term: &Row) -> Res
         &[term_obj.clone(), s(t)],
         &mut out,
     );
+    if !ctx.plugin_extensions.meta_boxes.is_empty() {
+        let mb_term = wprs_sdk::MetaBoxPost {
+            id: term_id,
+            post_type: "term".into(),
+            post_status: "publish".into(),
+            post_title: String::new(),
+            page_template: t.to_string(),
+        };
+        let boxes = ctx.plugin_extensions.meta_boxes_for("term");
+        for mb in boxes {
+            let rendered = (mb.render)(ctx, &mb_term);
+            if !rendered.is_empty() {
+                out.push_str(&rendered);
+            }
+        }
+    }
     out.push_str("\t</table>\n");
     // Back compat hooks at the end of the Edit Term form.
     if t == "category" {

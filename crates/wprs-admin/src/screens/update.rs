@@ -82,6 +82,19 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
                     "Sorry, you are not allowed to install themes on this site.",
                 )
             };
+            if ctx
+                .wp_constants
+                .get("DISALLOW_FILE_MODS")
+                .is_some_and(crate::config::Constant::to_bool)
+            {
+                return super::screens::die(
+                    ctx,
+                    &admin,
+                    "File modifications are disabled on this site (DISALLOW_FILE_MODS).",
+                    None,
+                    403,
+                );
+            }
             if !admin.can(ctx, cap)? {
                 return super::screens::die(ctx, &admin, message, None, 500);
             }
@@ -137,6 +150,19 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
                     String::from_utf8_lossy(&wprs_php::functions::urldecode(&raw)).into_owned(),
                 )
             };
+            if ctx
+                .wp_constants
+                .get("DISALLOW_FILE_MODS")
+                .is_some_and(crate::config::Constant::to_bool)
+            {
+                return super::screens::die(
+                    ctx,
+                    &admin,
+                    "File modifications are disabled on this site (DISALLOW_FILE_MODS).",
+                    None,
+                    403,
+                );
+            }
             if !admin.can(ctx, cap)? {
                 let message = if plugin {
                     "Sorry, you are not allowed to update plugins for this site."
@@ -318,6 +344,19 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
             } else {
                 ("upload_themes", "theme-upload")
             };
+            if ctx
+                .wp_constants
+                .get("DISALLOW_FILE_MODS")
+                .is_some_and(crate::config::Constant::to_bool)
+            {
+                return super::screens::die(
+                    ctx,
+                    &admin,
+                    "File modifications are disabled on this site (DISALLOW_FILE_MODS).",
+                    None,
+                    403,
+                );
+            }
             if !admin.can(ctx, cap)? {
                 let message = if plugin {
                     "Sorry, you are not allowed to install plugins on this site."
@@ -326,25 +365,163 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
                 };
                 return super::screens::die(ctx, &admin, message, None, 500);
             }
+            let content_type = ctx
+                .rest_body
+                .1
+                .as_deref()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_default();
+            let is_multipart = content_type.starts_with("multipart/");
+            if is_multipart {
+                let nonce_val =
+                    extract_multipart_field(&ctx.rest_body.0, &content_type, "_wpnonce")
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .unwrap_or_default();
+                if !wprs_sdk::PluginHost::host_verify_nonce(ctx, &nonce_val, nonce_action) {
+                    return super::screens::die(
+                        ctx,
+                        &admin,
+                        "The link you followed has expired.",
+                        None,
+                        403,
+                    );
+                }
+                let field_name = if plugin { "pluginzip" } else { "themezip" };
+                let Some(zip_bytes) =
+                    extract_multipart_field(&ctx.rest_body.0, &content_type, field_name)
+                else {
+                    return super::screens::die(
+                        ctx,
+                        &admin,
+                        "Please select a valid .zip file to upload.",
+                        None,
+                        400,
+                    );
+                };
+                let Some(content_dir) = crate::login::INSTALL_ROOT
+                    .get()
+                    .map(|r| r.join("wp-content"))
+                else {
+                    return super::screens::die(
+                        ctx,
+                        &admin,
+                        "Site root is not configured.",
+                        None,
+                        500,
+                    );
+                };
+                match wprs_runtime::ext_cli::install_dropin_zip(plugin, &zip_bytes, &content_dir) {
+                    Ok(installed) => {
+                        let _ = wprs_runtime::dropin::save_persisted_package(
+                            ctx,
+                            plugin,
+                            &installed.slug,
+                            &installed.version,
+                            &zip_bytes,
+                            &installed.dest_dir,
+                        );
+                        let title = if plugin {
+                            "Installing Plugin from uploaded file"
+                        } else {
+                            "Installing Theme from uploaded file"
+                        };
+                        admin.title = if plugin {
+                            "Upload Plugin".into()
+                        } else {
+                            "Upload Theme".into()
+                        };
+                        admin.parent_file = if plugin {
+                            "plugins.php".into()
+                        } else {
+                            "themes.php".into()
+                        };
+                        admin.submenu_file = Some(if plugin {
+                            "plugin-install.php".into()
+                        } else {
+                            "theme-install.php".into()
+                        });
+                        let (activate_link, secondary_link) = if let Some(ref pfile) =
+                            installed.plugin_file
+                        {
+                            let nonce = page::nonce(ctx, &format!("activate-plugin_{pfile}"))?;
+                            let url = crate::login::admin_url(
+                                ctx,
+                                &format!(
+                                    "plugins.php?action=activate&plugin={}&_wpnonce={nonce}",
+                                    pfile.replace('/', "%2F")
+                                ),
+                                "admin",
+                            )?;
+                            let back_url =
+                                crate::login::admin_url(ctx, "plugin-install.php", "admin")?;
+                            (
+                                format!(
+                                    "<a href=\"{}\" class=\"button button-primary\">Activate Plugin</a>",
+                                    page::esc_attr(ctx, &url)?
+                                ),
+                                format!(
+                                    " <a href=\"{}\" class=\"button\">Go to Plugin Installer</a>",
+                                    page::esc_attr(ctx, &back_url)?
+                                ),
+                            )
+                        } else {
+                            let url = crate::login::admin_url(ctx, "themes.php", "admin")?;
+                            let back_url =
+                                crate::login::admin_url(ctx, "theme-install.php", "admin")?;
+                            (
+                                format!(
+                                    "<a href=\"{}\" class=\"button button-primary\">Go to Themes page</a>",
+                                    page::esc_attr(ctx, &url)?
+                                ),
+                                format!(
+                                    " <a href=\"{}\" class=\"button\">Go to Theme Installer</a>",
+                                    page::esc_attr(ctx, &back_url)?
+                                ),
+                            )
+                        };
+                        let esc_name = page::esc_html(ctx, installed.name.as_bytes())?;
+                        let esc_ver = page::esc_html(ctx, installed.version.as_bytes())?;
+                        let menu_html = super::menu::output(ctx, &mut admin)?;
+                        let mut body = page::header(ctx, &mut admin, &menu_html)?;
+                        body.extend_from_slice(
+                            format!(
+                                "<div class=\"wrap\">\n\
+                                 \t<h1>{title}</h1>\n\
+                                 \t<p>Unpacking the package&#8230;</p>\n\
+                                 \t<p>Installing {kind} <strong>{esc_name}</strong> (v{esc_ver})&#8230;</p>\n\
+                                 \t<p>{kind_cap} installed successfully.</p>\n\
+                                 \t<p>{activate_link}{secondary_link}</p>\n\
+                                 </div>\n",
+                                kind = if plugin { "plugin" } else { "theme" },
+                                kind_cap = if plugin { "Plugin" } else { "Theme" },
+                            )
+                            .as_bytes(),
+                        );
+                        body.extend_from_slice(&page::footer(ctx, &mut admin)?);
+                        let headers = page::response_headers(ctx, &admin)?;
+                        return Ok(Response {
+                            status: 200,
+                            headers,
+                            body,
+                        });
+                    }
+                    Err(err) => {
+                        let safe_err = page::esc_html(ctx, err.as_bytes())?;
+                        return super::screens::die(ctx, &admin, &safe_err, None, 400);
+                    }
+                }
+            }
             if let Some(page) =
                 super::terms::check_admin_referer(ctx, &admin, &request, nonce_action, "_wpnonce")?
             {
                 return Ok(page);
             }
-            // File_Upload_Upgrader: a zip would install code wprs cannot run
-            // (PHP plugins) or load (themes are compiled in).
-            let multipart = ctx
-                .rest_body
-                .1
-                .as_ref()
-                .is_some_and(|t| t.starts_with(b"multipart/"));
-            if multipart
-                || request
-                    .get
-                    .get(&Key::from_bytes(b"package".to_vec()))
-                    .is_some()
+            if request
+                .get
+                .get(&Key::from_bytes(b"package".to_vec()))
+                .is_some()
             {
-                return unsupported("installing uploaded plugins and themes");
+                return unsupported("installing uploaded plugins and themes by package id");
             }
             super::screens::die(ctx, &admin, "Please select a file", None, 500)
         }
@@ -355,6 +532,19 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
             } else {
                 "upload_themes"
             };
+            if ctx
+                .wp_constants
+                .get("DISALLOW_FILE_MODS")
+                .is_some_and(crate::config::Constant::to_bool)
+            {
+                return super::screens::die(
+                    ctx,
+                    &admin,
+                    "File modifications are disabled on this site (DISALLOW_FILE_MODS).",
+                    None,
+                    403,
+                );
+            }
             if !admin.can(ctx, cap)? {
                 let message = if plugin {
                     "Sorry, you are not allowed to install plugins on this site."
@@ -656,4 +846,60 @@ fn bulk_update(
         headers,
         body,
     })
+}
+
+/// Extract a named field's raw bytes from a `multipart/form-data` body.
+fn extract_multipart_field(body: &[u8], content_type: &str, field_name: &str) -> Option<Vec<u8>> {
+    let boundary = content_type.split(';').map(str::trim).find_map(|part| {
+        let val = part
+            .strip_prefix("boundary=")
+            .or_else(|| part.strip_prefix("BOUNDARY="))?;
+        Some(val.trim_matches('"').to_owned())
+    })?;
+    if boundary.is_empty() {
+        return None;
+    }
+    let delim = format!("--{boundary}").into_bytes();
+    let needle = format!("name=\"{field_name}\"");
+    let mut pos = 0;
+    while pos + delim.len() <= body.len() {
+        let Some(rel) = body[pos..]
+            .windows(delim.len())
+            .position(|w| w == delim.as_slice())
+        else {
+            break;
+        };
+        let mut part_start = pos + rel + delim.len();
+        if body[part_start..].starts_with(b"--") {
+            break;
+        }
+        if body[part_start..].starts_with(b"\r\n") {
+            part_start += 2;
+        } else if body[part_start..].starts_with(b"\n") {
+            part_start += 1;
+        }
+        let next_delim = body[part_start..]
+            .windows(delim.len())
+            .position(|w| w == delim.as_slice())
+            .map(|r| part_start + r)
+            .unwrap_or(body.len());
+        let part = &body[part_start..next_delim];
+        let (hdr_end, sep_len) = part
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| (p, 4))
+            .or_else(|| part.windows(2).position(|w| w == b"\n\n").map(|p| (p, 2)))?;
+        let headers = String::from_utf8_lossy(&part[..hdr_end]);
+        if headers.contains(&needle) {
+            let mut data = &part[hdr_end + sep_len..];
+            if let Some(stripped) = data.strip_suffix(b"\r\n") {
+                data = stripped;
+            } else if let Some(stripped) = data.strip_suffix(b"\n") {
+                data = stripped;
+            }
+            return Some(data.to_vec());
+        }
+        pos = next_delim;
+    }
+    None
 }

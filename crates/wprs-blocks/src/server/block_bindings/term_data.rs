@@ -125,11 +125,11 @@ pub(crate) fn block_bindings_term_data_get_value(
     match field.as_str() {
         "id" => {
             let raw = term_id_val.to_string_bytes();
-            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(raw))
+            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(Vec::new()))
         }
         "name" => {
             let raw = prop_bytes("name");
-            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(raw))
+            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(Vec::new()))
         }
         "link" => match get_term_link(ctx, reg, &term, taxonomy_str.as_bytes()) {
             Ok(Value::String(url)) => {
@@ -140,20 +140,25 @@ pub(crate) fn block_bindings_term_data_get_value(
         },
         "slug" => {
             let raw = prop_bytes("slug");
-            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(raw))
+            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(Vec::new()))
         }
         "description" => {
             let raw = prop_bytes("description");
-            let cleaned = wprs_theme::classic::general::wp_kses_post(ctx, &raw).unwrap_or(raw);
+            let cleaned = match wprs_theme::classic::general::wp_kses_post(ctx, &raw) {
+                Ok(c) => c,
+                Err(_) => esc_html(ctx, &raw)
+                    .map(|v| v.to_string_bytes())
+                    .unwrap_or_default(),
+            };
             Value::String(cleaned)
         }
         "parent" => {
             let raw = prop_bytes("parent");
-            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(raw))
+            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(Vec::new()))
         }
         "count" => {
             let raw = prop_bytes("count");
-            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(raw))
+            esc_html(ctx, &raw).unwrap_or_else(|_| Value::String(Vec::new()))
         }
         _ => Value::Null,
     }

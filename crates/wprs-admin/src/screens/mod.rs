@@ -271,6 +271,7 @@ mod users;
 pub(crate) mod utility_ajax;
 #[path = "widgets.rs"]
 mod widgets_screen;
+pub mod wprs_update;
 
 use crate::Ctx;
 use wprs_feeds::Response;
@@ -460,6 +461,50 @@ pub(crate) fn auth_cookie_user(ctx: &mut Ctx) -> Result<Option<u64>> {
     }
 }
 
+/// Dispatch a plugin-registered `admin-ajax.php` action (`wp_ajax_{action}` / `wp_ajax_nopriv_{action}`).
+pub(crate) fn dispatch_plugin_ajax(ctx: &mut Ctx, query: &str, user_id: u64) -> Option<Response> {
+    if ctx.plugin_extensions.ajax_actions.is_empty() {
+        return None;
+    }
+    let get = wprs_php::functions::parse_str_arrays(query.as_bytes());
+    let post = if ctx.method == "POST" {
+        wprs_php::functions::parse_str_arrays(&ctx.rest_body.0)
+    } else {
+        wprs_php::PhpArray::new()
+    };
+    let k = wprs_php::Key::from_bytes(b"action".to_vec());
+    let action_bytes = match post.get(&k).or_else(|| get.get(&k)) {
+        Some(Value::String(s)) => s,
+        _ => return None,
+    };
+    let action = String::from_utf8_lossy(action_bytes).into_owned();
+    let reg = ctx
+        .plugin_extensions
+        .find_ajax_action(&action, user_id != 0)?;
+    let req = wprs_sdk::PluginAjaxRequest {
+        action,
+        method: ctx.method.clone(),
+        query: get,
+        post,
+        raw_query: query.to_owned(),
+        cookies: ctx.cookies.clone(),
+        user_id,
+    };
+    let resp = (reg.handler)(ctx, &req);
+    let mut headers = resp.headers;
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("X-Robots-Tag"))
+    {
+        headers.push(("X-Robots-Tag".into(), "noindex".into()));
+    }
+    Some(Response {
+        status: resp.status,
+        headers,
+        body: resp.body,
+    })
+}
+
 /// wp-admin/admin-ajax.php for a request carrying an auth cookie.
 pub fn ajax(ctx: &mut Ctx, query: &str) -> Result<Response> {
     // The heartbeat runs the whole admin-ajax.php flow in ajax.rs: it
@@ -478,6 +523,9 @@ pub fn ajax(ctx: &mut Ctx, query: &str) -> Result<Response> {
         _ => return unsupported("admin-ajax.php for non-HTTP(S) site URLs"),
     };
     let Some(user_id) = auth_cookie_user(ctx)? else {
+        if let Some(resp) = dispatch_plugin_ajax(ctx, query, 0) {
+            return Ok(resp);
+        }
         return Ok(Response {
             status: 400,
             headers: vec![
@@ -488,6 +536,9 @@ pub fn ajax(ctx: &mut Ctx, query: &str) -> Result<Response> {
         });
     };
     ctx.current_user = user_id;
+    if let Some(resp) = dispatch_plugin_ajax(ctx, query, user_id) {
+        return Ok(resp);
+    }
     // The media actions (query-attachments, save-attachment); every other
     // action goes to the term actions.
     if let Some(response) = screen_ajax::serve(ctx, query)? {

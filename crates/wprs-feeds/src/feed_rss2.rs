@@ -940,7 +940,8 @@ pub fn render<C: FeedContext>(
     out.extend_from_slice(charset);
     out.extend_from_slice(b"\"?>");
     do_action(ctx, "rss_tag_pre", &[text(b"rss2")]);
-    out.extend_from_slice(b"<rss version=\"2.0\"\n\txmlns:content=\"http://purl.org/rss/1.0/modules/content/\"\n\txmlns:wfw=\"http://wellformedweb.org/CommentAPI/\"\n\txmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n\txmlns:atom=\"http://www.w3.org/2005/Atom\"\n\txmlns:sy=\"http://purl.org/rss/1.0/modules/syndication/\"\n\txmlns:slash=\"http://purl.org/rss/1.0/modules/slash/\"\n\t");
+    out.extend_from_slice(b"<rss version=\"2.0\"\n\t");
+    out.extend(crate::content::wp_feed_namespaces(ctx, "rss2")?);
     do_action(ctx, "rss2_ns", &[]);
     out.extend_from_slice(b">\n\n<channel>\n\t<title>");
     let title = document_title(ctx, query)?;
@@ -1036,6 +1037,24 @@ pub fn comments_open<C: FeedContext>(ctx: &mut C, post: &Row) -> Result<bool, Fe
     Ok(out)
 }
 
+fn escape_cdata(bytes: &[u8]) -> Vec<u8> {
+    if !bytes.windows(3).any(|w| w == b"]]>") {
+        return bytes.to_vec();
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 8);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i..i + 3) == Some(b"]]>") {
+            out.extend_from_slice(b"]]&gt;");
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// feed.php::get_the_category_rss( $type ).
 pub fn categories<C: FeedContext>(
     ctx: &mut C,
@@ -1082,7 +1101,7 @@ pub fn categories<C: FeedContext>(
         match kind {
             FeedKind::Rdf => {
                 list.extend_from_slice(b"\t\t<dc:subject><![CDATA[");
-                list.extend_from_slice(&name);
+                list.extend(escape_cdata(&name));
                 list.extend_from_slice(b"]]></dc:subject>\n");
             }
             FeedKind::Atom => {
@@ -1097,7 +1116,8 @@ pub fn categories<C: FeedContext>(
             }
             FeedKind::Rss2 | FeedKind::Rss => {
                 list.extend_from_slice(b"\t\t<category><![CDATA[");
-                list.extend(html_entity_decode_compat(&name)?);
+                let decoded = html_entity_decode_compat(&name)?;
+                list.extend(escape_cdata(&decoded));
                 list.extend_from_slice(b"]]></category>\n");
             }
         }
@@ -1282,7 +1302,7 @@ fn item<C: FeedContext>(ctx: &mut C, post: &Row) -> Result<Vec<u8>, FeedError> {
         wprs_query::cache::get_user_field(ctx, author, "display_name")?.unwrap_or_default();
     let display = bytes(&apply_filters(ctx, "the_author", text(&display), &[]));
     take_error(ctx)?;
-    out.extend_from_slice(&display);
+    out.extend(escape_cdata(&display));
     out.extend_from_slice(b"]]></dc:creator>\n\t\t<pubDate>");
     let gmt = field(post, "post_date_gmt");
     if gmt == b"0000-00-00 00:00:00" {
@@ -1322,13 +1342,14 @@ fn item<C: FeedContext>(ctx: &mut C, post: &Row) -> Result<Vec<u8>, FeedError> {
     }
     let excerpt = content::the_excerpt_rss(ctx, post)?;
     out.extend_from_slice(b"\t\t\t<description><![CDATA[");
-    out.extend_from_slice(&excerpt);
+    out.extend(escape_cdata(&excerpt));
     out.extend_from_slice(b"]]></description>\n\t\t\t\t\t\t\t\t\t\t<content:encoded><![CDATA[");
     let feed_content = get_the_content_feed(ctx, post, b"rss2")?;
     if feed_content.is_empty() {
-        out.extend(content::the_excerpt_rss(ctx, post)?);
+        let fallback_excerpt = content::the_excerpt_rss(ctx, post)?;
+        out.extend(escape_cdata(&fallback_excerpt));
     } else {
-        out.extend_from_slice(&feed_content);
+        out.extend(escape_cdata(&feed_content));
     }
     out.extend_from_slice(b"]]></content:encoded>\n\t\t\t\t\t\n\t\t");
     if show_comments {

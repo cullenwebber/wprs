@@ -48,7 +48,8 @@ impl HookValue for Value {
 impl HookValue for String {
     fn from_value(value: Value) -> Self {
         match value {
-            Value::String(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Value::String(bytes) => String::from_utf8(bytes)
+                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
             Value::Int(n) => n.to_string(),
             Value::Float(f) => f.to_string(),
             Value::Bool(true) => "1".into(),
@@ -406,6 +407,10 @@ where
     C: HookContext,
     T: HookValue,
 {
+    if !cx.hooks().observes_filter(hook.name) {
+        cx.hooks().record_unobserved_filter(hook.name);
+        return value;
+    }
     let out = wprs_hooks::apply_filters(cx, hook.name, value.into_value(), extra_args);
     T::from_value(out)
 }

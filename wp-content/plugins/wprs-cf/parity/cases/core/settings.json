@@ -1,0 +1,5 @@
+{"id": "core/settings", "steps": [
+  {"call": "acf_get_setting", "args": ["url"]},
+  {"call": "acf_get_setting", "args": ["version"]},
+  {"call": "acf_get_url", "args": ["assets/build/js/acf.min.js"]}
+]}

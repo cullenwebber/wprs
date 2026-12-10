@@ -127,12 +127,14 @@ fn check_password_reset_key(
 
 fn format_rp_set_cookie(rp_cookie: &str, value: &str, path: &str, secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
-    format!("{rp_cookie}={value}; path={path}{secure_attr}; HttpOnly")
+    format!("{rp_cookie}={value}; path={path}{secure_attr}; HttpOnly; SameSite=Lax")
 }
 
 fn format_rp_clear_cookie(rp_cookie: &str, expires: &str, path: &str, secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
-    format!("{rp_cookie}=%20; expires={expires}; Max-Age=0; path={path}{secure_attr}; HttpOnly")
+    format!(
+        "{rp_cookie}=%20; expires={expires}; Max-Age=0; path={path}{secure_attr}; HttpOnly; SameSite=Lax"
+    )
 }
 
 /// The cookie, key check, validation and reset_password() steps.
@@ -166,6 +168,7 @@ pub(super) fn prepare(
         "wp-resetpass-{}",
         wprs_auth::cookie::CookieNames::new(&site).hash
     );
+    let rp_secure = secure_cookie || ctx.is_ssl() || site.starts_with(b"https://");
     if query_get.get(&k("key")).is_some() && query_get.get(&k("login")).is_some() {
         let login = string(query_get, "login")?.unwrap_or_default();
         let key = string(query_get, "key")?.unwrap_or_default();
@@ -176,7 +179,7 @@ pub(super) fn prepare(
                 &rp_cookie,
                 &rawurlencode(&value),
                 &lossy(&rp_path),
-                secure_cookie,
+                rp_secure,
             ),
         ));
         // wp_safe_redirect( remove_query_arg( array( 'key', 'login' ) ) ).
@@ -236,7 +239,7 @@ pub(super) fn prepare(
                     &rp_cookie,
                     &httpdate::fmt_http_date(expires),
                     &lossy(&rp_path),
-                    secure_cookie,
+                    rp_secure,
                 ),
             ));
             let error = if code == "expired_key" {
@@ -338,6 +341,15 @@ fn reset_password(ctx: &mut Ctx, user: &wprs_query::Row, password: &[u8]) -> Res
             )
             .map_err(|e| e.to_string())?;
         }
+        // Explicitly clear all stored session_tokens on password reset.
+        ctx.delete_rows(
+            "usermeta",
+            &[
+                ("user_id", Field::Int(id)),
+                ("meta_key", Field::text(b"session_tokens")),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     })();
     match result {
@@ -528,11 +540,14 @@ mod tests {
     #[test]
     fn resetpass_cookie_adds_secure_flag_on_https() {
         let http = format_rp_set_cookie("wp-resetpass-abc", "u%3Ak", "/wp-login.php", false);
-        assert_eq!(http, "wp-resetpass-abc=u%3Ak; path=/wp-login.php; HttpOnly");
+        assert_eq!(
+            http,
+            "wp-resetpass-abc=u%3Ak; path=/wp-login.php; HttpOnly; SameSite=Lax"
+        );
         let https = format_rp_set_cookie("wp-resetpass-abc", "u%3Ak", "/wp-login.php", true);
         assert_eq!(
             https,
-            "wp-resetpass-abc=u%3Ak; path=/wp-login.php; Secure; HttpOnly"
+            "wp-resetpass-abc=u%3Ak; path=/wp-login.php; Secure; HttpOnly; SameSite=Lax"
         );
 
         let clear_http = format_rp_clear_cookie(
@@ -542,12 +557,13 @@ mod tests {
             false,
         );
         assert!(!clear_http.contains("; Secure"));
+        assert!(clear_http.contains("; HttpOnly; SameSite=Lax"));
         let clear_https = format_rp_clear_cookie(
             "wp-resetpass-abc",
             "Thu, 01 Jan 1970 00:00:00 GMT",
             "/wp-login.php",
             true,
         );
-        assert!(clear_https.contains("; Secure; HttpOnly"));
+        assert!(clear_https.contains("; Secure; HttpOnly; SameSite=Lax"));
     }
 }

@@ -915,7 +915,11 @@ pub fn map_meta_cap<C: CapabilityContext>(
             if user_id < 1 {
                 push(&mut caps, "do_not_allow");
             } else if !(cap == b"edit_user" && arg0.is_some_and(|a| user_id == a.to_int())) {
-                push(&mut caps, "edit_users");
+                if ctx.is_multisite() && !is_super_admin(ctx, user_id)? {
+                    push(&mut caps, "do_not_allow");
+                } else {
+                    push(&mut caps, "edit_users");
+                }
             }
         }
         b"delete_post" | b"delete_page" | b"edit_post" | b"edit_page" => {
@@ -1184,7 +1188,9 @@ pub fn map_meta_cap<C: CapabilityContext>(
             }
         }
         b"edit_css" | b"unfiltered_html" => {
-            if ctx.cap_constants().disallow_unfiltered_html {
+            if ctx.cap_constants().disallow_unfiltered_html
+                || (ctx.is_multisite() && !is_super_admin(ctx, user_id)?)
+            {
                 push(&mut caps, "do_not_allow");
             } else {
                 push(&mut caps, "unfiltered_html");
@@ -1193,6 +1199,7 @@ pub fn map_meta_cap<C: CapabilityContext>(
         b"edit_files" | b"edit_plugins" | b"edit_themes" => {
             if ctx.cap_constants().disallow_file_edit
                 || !file_mod_allowed(ctx, "capability_edit_themes")
+                || (ctx.is_multisite() && !is_super_admin(ctx, user_id)?)
             {
                 push(&mut caps, "do_not_allow");
             } else {
@@ -1202,7 +1209,9 @@ pub fn map_meta_cap<C: CapabilityContext>(
         b"update_plugins" | b"delete_plugins" | b"install_plugins" | b"upload_plugins"
         | b"update_themes" | b"delete_themes" | b"install_themes" | b"upload_themes"
         | b"update_core" => {
-            if !file_mod_allowed(ctx, "capability_update_core") {
+            if !file_mod_allowed(ctx, "capability_update_core")
+                || (ctx.is_multisite() && !is_super_admin(ctx, user_id)?)
+            {
                 push(&mut caps, "do_not_allow");
             } else if cap == b"upload_themes" {
                 push(&mut caps, "install_themes");
@@ -1213,7 +1222,9 @@ pub fn map_meta_cap<C: CapabilityContext>(
             }
         }
         b"install_languages" | b"update_languages" => {
-            if !file_mod_allowed(ctx, "can_install_language_pack") {
+            if !file_mod_allowed(ctx, "can_install_language_pack")
+                || (ctx.is_multisite() && !is_super_admin(ctx, user_id)?)
+            {
                 push(&mut caps, "do_not_allow");
             } else {
                 push(&mut caps, "install_languages");
@@ -1224,7 +1235,13 @@ pub fn map_meta_cap<C: CapabilityContext>(
         }
         b"resume_plugin" => push(&mut caps, "resume_plugins"),
         b"resume_theme" => push(&mut caps, "resume_themes"),
-        b"delete_user" | b"delete_users" => push(&mut caps, "delete_users"),
+        b"delete_user" | b"delete_users" => {
+            if ctx.is_multisite() && !is_super_admin(ctx, user_id)? {
+                push(&mut caps, "do_not_allow");
+            } else {
+                push(&mut caps, "delete_users");
+            }
+        }
         b"create_users" => caps.push(cap.to_vec()),
         b"manage_links" => {
             if wprs_options::get(ctx, "link_manager_enabled", None)?.to_bool() {
@@ -1506,8 +1523,8 @@ fn load_user<C: CapabilityContext>(ctx: &mut C, id: u64) -> Result<User, CapErro
         _ => PhpArray::new(),
     };
     let mut roles = Vec::new();
-    for (name, _) in caps.iter() {
-        if crate::roles::role_capabilities(ctx, name)?.is_some() {
+    for (name, val) in caps.iter() {
+        if val.to_bool() && crate::roles::role_capabilities(ctx, name)?.is_some() {
             roles.push(name.clone());
         }
     }
@@ -1542,7 +1559,9 @@ pub fn current_user<C: CapabilityContext>(ctx: &mut C) -> Result<User, CapError>
     Ok(get_userdata(ctx, &Value::Int(id as i64))?.unwrap_or_else(User::anonymous))
 }
 
-fn user_object(user: &User) -> Value {
+/// A `WP_User` object value for a loaded user (its ID, caps, roles and
+/// allcaps), as hooks receive it.
+pub fn user_object(user: &User) -> Value {
     let mut properties = PhpArray::new();
     properties.insert(key(b"ID"), Value::Int(user.id));
     properties.insert(key(b"caps"), Value::Array(user.caps.clone()));
@@ -1924,5 +1943,286 @@ pub fn register_defaults<C: CapabilityContext + 'static>(
             10,
             return_true(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roles::{RoleContext, RoleState};
+    use std::collections::HashMap;
+    use wprs_cache::ObjectCache;
+    use wprs_hooks::Hooks;
+    use wprs_options::{Flags, OptionsContext, Rows};
+
+    struct TestCapCtx {
+        hooks: Hooks<Self>,
+        cache: ObjectCache,
+        roles: RoleState,
+        caps: CapState,
+        options: HashMap<Vec<u8>, Vec<u8>>,
+        user_meta: HashMap<(u64, Vec<u8>), Value>,
+        current_user: u64,
+    }
+
+    impl HookContext for TestCapCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+
+    impl OptionsContext for TestCapCtx {
+        fn cache(&mut self) -> &mut ObjectCache {
+            &mut self.cache
+        }
+        fn option_flags(&self) -> Flags {
+            Flags::default()
+        }
+        fn option_rows(&mut self, _: Option<&[Vec<u8>]>) -> Result<Rows, OptionError> {
+            Ok(self
+                .options
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect())
+        }
+        fn option_rows_named(&mut self, names: &[Vec<u8>]) -> Result<Rows, OptionError> {
+            Ok(names
+                .iter()
+                .filter_map(|n| self.options.get(n).map(|v| (n.clone(), v.clone())))
+                .collect())
+        }
+        fn option_value(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+            Ok(self.options.get(name).cloned())
+        }
+    }
+
+    impl RoleContext for TestCapCtx {
+        fn role_state(&mut self) -> &mut RoleState {
+            &mut self.roles
+        }
+        fn role_key(&self) -> String {
+            "wp_user_roles".into()
+        }
+    }
+
+    impl CapabilityContext for TestCapCtx {
+        fn cap_state(&mut self) -> &mut CapState {
+            &mut self.caps
+        }
+        fn cap_constants(&self) -> CapConstants {
+            CapConstants::default()
+        }
+        fn current_user_id(&self) -> u64 {
+            self.current_user
+        }
+        fn cap_key(&self) -> String {
+            "wp_capabilities".into()
+        }
+        fn cap_post(&mut self, _id: u64) -> Result<Option<CapPost>, CapError> {
+            Ok(None)
+        }
+        fn cap_comment_post_id(&mut self, _id: i64) -> Result<Option<Vec<u8>>, CapError> {
+            Ok(None)
+        }
+        fn cap_term_rows(&mut self, _id: i64) -> Result<Vec<CapTerm>, CapError> {
+            Ok(Vec::new())
+        }
+        fn cap_user_exists(&mut self, id: u64) -> Result<bool, CapError> {
+            Ok(id > 0)
+        }
+        fn cap_meta(
+            &mut self,
+            kind: MetaKind,
+            object_id: u64,
+            meta_key: &[u8],
+        ) -> Result<Option<Value>, CapError> {
+            if kind == MetaKind::User {
+                Ok(self.user_meta.get(&(object_id, meta_key.to_vec())).cloned())
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    fn make_roles_option() -> Vec<u8> {
+        let mut admin_caps = PhpArray::new();
+        admin_caps.insert(key(b"manage_options"), Value::Bool(true));
+        admin_caps.insert(key(b"read"), Value::Bool(true));
+        let mut admin = PhpArray::new();
+        admin.insert(key(b"name"), text(b"Administrator"));
+        admin.insert(key(b"capabilities"), Value::Array(admin_caps));
+
+        let mut sub_caps = PhpArray::new();
+        sub_caps.insert(key(b"read"), Value::Bool(true));
+        let mut sub = PhpArray::new();
+        sub.insert(key(b"name"), text(b"Subscriber"));
+        sub.insert(key(b"capabilities"), Value::Array(sub_caps));
+
+        let mut roles = PhpArray::new();
+        roles.insert(key(b"administrator"), Value::Array(admin));
+        roles.insert(key(b"subscriber"), Value::Array(sub));
+        wprs_php::encode_stored(&Value::Array(roles)).unwrap()
+    }
+
+    #[test]
+    fn explicitly_denied_role_does_not_grant_capabilities() {
+        let mut options = HashMap::new();
+        options.insert(b"wp_user_roles".to_vec(), make_roles_option());
+
+        let mut denied_admin_caps = PhpArray::new();
+        denied_admin_caps.insert(key(b"administrator"), Value::Bool(false));
+        denied_admin_caps.insert(key(b"subscriber"), Value::Bool(true));
+
+        let mut active_admin_caps = PhpArray::new();
+        active_admin_caps.insert(key(b"administrator"), Value::Bool(true));
+
+        let mut user_meta = HashMap::new();
+        user_meta.insert(
+            (2, b"wp_capabilities".to_vec()),
+            Value::Array(denied_admin_caps),
+        );
+        user_meta.insert(
+            (3, b"wp_capabilities".to_vec()),
+            Value::Array(active_admin_caps),
+        );
+
+        let mut ctx = TestCapCtx {
+            hooks: Hooks::default(),
+            cache: ObjectCache::default(),
+            roles: RoleState::default(),
+            caps: CapState::default(),
+            options,
+            user_meta,
+            current_user: 2,
+        };
+
+        let user2 = current_user(&mut ctx).unwrap();
+        assert_eq!(user2.roles, vec![key(b"subscriber")]);
+        assert!(!current_user_can(&mut ctx, b"manage_options", &[]).unwrap());
+        assert!(current_user_can(&mut ctx, b"read", &[]).unwrap());
+
+        ctx.current_user = 3;
+        let user3 = current_user(&mut ctx).unwrap();
+        assert_eq!(user3.roles, vec![key(b"administrator")]);
+        assert!(current_user_can(&mut ctx, b"manage_options", &[]).unwrap());
+    }
+
+    #[test]
+    fn multisite_non_super_admin_is_denied_network_sensitive_caps() {
+        struct MsCtx {
+            hooks: Hooks<Self>,
+            cache: ObjectCache,
+            roles: RoleState,
+            caps: CapState,
+            options: HashMap<Vec<u8>, Vec<u8>>,
+            user_meta: HashMap<(u64, Vec<u8>), Value>,
+            current_user: u64,
+            is_super: bool,
+        }
+        impl HookContext for MsCtx {
+            fn hooks(&mut self) -> &mut Hooks<Self> {
+                &mut self.hooks
+            }
+        }
+        impl OptionsContext for MsCtx {
+            fn cache(&mut self) -> &mut ObjectCache {
+                &mut self.cache
+            }
+            fn option_flags(&self) -> Flags {
+                Flags::default()
+            }
+            fn option_rows(&mut self, _: Option<&[Vec<u8>]>) -> Result<Rows, OptionError> {
+                Ok(Vec::new())
+            }
+            fn option_rows_named(&mut self, _: &[Vec<u8>]) -> Result<Rows, OptionError> {
+                Ok(Vec::new())
+            }
+            fn option_value(&mut self, name: &[u8]) -> Result<Option<Vec<u8>>, OptionError> {
+                Ok(self.options.get(name).cloned())
+            }
+        }
+        impl RoleContext for MsCtx {
+            fn role_state(&mut self) -> &mut RoleState {
+                &mut self.roles
+            }
+            fn role_key(&self) -> String {
+                "wp_user_roles".into()
+            }
+        }
+        impl CapabilityContext for MsCtx {
+            fn cap_state(&mut self) -> &mut CapState {
+                &mut self.caps
+            }
+            fn cap_constants(&self) -> CapConstants {
+                CapConstants::default()
+            }
+            fn is_multisite(&self) -> bool {
+                true
+            }
+            fn cap_user_login(&mut self, _id: u64) -> Result<Option<Vec<u8>>, CapError> {
+                Ok(Some(if self.is_super {
+                    b"admin".to_vec()
+                } else {
+                    b"siteadmin".to_vec()
+                }))
+            }
+            fn current_user_id(&self) -> u64 {
+                self.current_user
+            }
+            fn cap_key(&self) -> String {
+                "wp_capabilities".into()
+            }
+            fn cap_post(&mut self, _id: u64) -> Result<Option<CapPost>, CapError> {
+                Ok(None)
+            }
+            fn cap_comment_post_id(&mut self, _id: i64) -> Result<Option<Vec<u8>>, CapError> {
+                Ok(None)
+            }
+            fn cap_term_rows(&mut self, _id: i64) -> Result<Vec<CapTerm>, CapError> {
+                Ok(Vec::new())
+            }
+            fn cap_user_exists(&mut self, id: u64) -> Result<bool, CapError> {
+                Ok(id > 0)
+            }
+            fn cap_meta(
+                &mut self,
+                kind: MetaKind,
+                object_id: u64,
+                meta_key: &[u8],
+            ) -> Result<Option<Value>, CapError> {
+                if kind == MetaKind::User {
+                    Ok(self.user_meta.get(&(object_id, meta_key.to_vec())).cloned())
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+        let mut ctx = MsCtx {
+            hooks: Hooks::default(),
+            cache: ObjectCache::default(),
+            roles: RoleState::default(),
+            caps: CapState::default(),
+            options: HashMap::new(),
+            user_meta: HashMap::new(),
+            current_user: 2,
+            is_super: false,
+        };
+        for cap in [
+            &b"unfiltered_html"[..],
+            b"edit_plugins",
+            b"install_plugins",
+            b"delete_user",
+        ] {
+            let mapped = map_meta_cap(&mut ctx, cap, 2, &[]).unwrap();
+            assert_eq!(
+                mapped,
+                vec![b"do_not_allow".to_vec()],
+                "multisite non-super-admin must be denied {}",
+                String::from_utf8_lossy(cap)
+            );
+        }
+        ctx.is_super = true;
+        let mapped = map_meta_cap(&mut ctx, b"unfiltered_html", 2, &[]).unwrap();
+        assert_eq!(mapped, vec![b"unfiltered_html".to_vec()]);
     }
 }

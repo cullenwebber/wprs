@@ -282,7 +282,17 @@ pub(crate) fn create<C: RestContext>(ctx: &mut C, args: &PhpArray) -> Outcome {
         _ => None,
     };
     let mut assigned_roles = Vec::new();
-    if let Some(roles) = roles {
+    if let Some(roles) = roles
+        && !roles.is_empty()
+    {
+        if !crate::can(ctx, b"promote_users", &[])? {
+            return Ok(Ok(error_response(
+                403,
+                "rest_cannot_edit_roles",
+                "Sorry, you are not allowed to edit roles of this user.",
+                vec![("status", Value::Int(403))],
+            )));
+        }
         for (_, value) in roles.iter() {
             let Value::String(role) = value else {
                 return unsupported("non-string sanitized role");

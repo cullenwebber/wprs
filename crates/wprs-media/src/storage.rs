@@ -113,16 +113,18 @@ impl fmt::Debug for StorageConfig {
 impl StorageConfig {
     /// Populate unset credentials/endpoints from standard environment variables
     /// (`R2_*`, `S3_*`, `AWS_*`, `BLOB_READ_WRITE_TOKEN`, `WPRS_STORAGE_PUBLIC_URL`).
-    pub fn with_env_defaults(mut self) -> Self {
-        let env_first = |names: &[&str]| -> Option<String> {
+    pub fn with_env_defaults(self) -> Self {
+        self.with_env_lookup(|names| {
             names.iter().find_map(|k| {
                 std::env::var(k)
                     .ok()
                     .map(|v| v.trim().to_owned())
                     .filter(|v| !v.is_empty())
             })
-        };
+        })
+    }
 
+    fn with_env_lookup(mut self, env_first: impl Fn(&[&str]) -> Option<String>) -> Self {
         if self.driver == StorageDriver::Local {
             if let Some(d) = env_first(&["WPRS_STORAGE_DRIVER"]) {
                 match d.to_ascii_lowercase().as_str() {
@@ -139,14 +141,44 @@ impl StorageConfig {
         }
 
         if self.bucket.is_empty()
-            && let Some(v) = env_first(&["WPRS_STORAGE_BUCKET", "R2_BUCKET", "S3_BUCKET"])
+            && let Some(v) = env_first(&[
+                "WPRS_STORAGE_BUCKET",
+                "R2_BUCKET",
+                "S3_BUCKET",
+                "AWS_BUCKET",
+            ])
         {
             self.bucket = v;
         }
+        if (self.region.is_empty() || self.region == "auto")
+            && let Some(v) = env_first(&[
+                "WPRS_STORAGE_REGION",
+                "R2_REGION",
+                "S3_REGION",
+                "AWS_REGION",
+                "AWS_DEFAULT_REGION",
+            ])
+        {
+            self.region = v;
+        }
         if self.endpoint.as_deref().is_none_or(str::is_empty)
-            && let Some(v) = env_first(&["WPRS_STORAGE_ENDPOINT", "R2_ENDPOINT", "S3_ENDPOINT"])
+            && let Some(v) = env_first(&[
+                "WPRS_STORAGE_ENDPOINT",
+                "R2_ENDPOINT",
+                "S3_ENDPOINT",
+                "AWS_ENDPOINT",
+            ])
         {
             self.endpoint = Some(v);
+        }
+        if self.path_style.is_none()
+            && let Some(v) = env_first(&["WPRS_STORAGE_PATH_STYLE", "AWS_USE_PATH_STYLE_ENDPOINT"])
+        {
+            match v.to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" => self.path_style = Some(true),
+                "0" | "false" | "no" => self.path_style = Some(false),
+                _ => {}
+            }
         }
         if self.access_key_id.is_empty()
             && let Some(v) = env_first(&[
@@ -174,7 +206,12 @@ impl StorageConfig {
             self.token = v;
         }
         if self.public_url.as_deref().is_none_or(str::is_empty)
-            && let Some(v) = env_first(&["WPRS_STORAGE_PUBLIC_URL", "R2_PUBLIC_URL"])
+            && let Some(v) = env_first(&[
+                "WPRS_STORAGE_PUBLIC_URL",
+                "R2_PUBLIC_URL",
+                "S3_PUBLIC_URL",
+                "AWS_URL",
+            ])
         {
             self.public_url = Some(v);
         }
@@ -271,7 +308,12 @@ impl UploadStorage {
 
     /// Normalize a relative upload path (e.g. `2026/12/photo.jpg`) and prepend optional `prefix`.
     pub fn object_key(&self, rel_path: &str) -> String {
-        let clean = rel_path.trim_start_matches('/').replace('\\', "/");
+        let clean = rel_path
+            .replace(['\\', '\0'], "/")
+            .split('/')
+            .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+            .collect::<Vec<_>>()
+            .join("/");
         let prefix = self.config.prefix.trim_matches('/');
         if prefix.is_empty() {
             clean
@@ -666,11 +708,18 @@ fn send_http(
         None => host.to_owned(),
     };
 
+    let has_ctl = |s: &str| s.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0));
+    if has_ctl(method) || has_ctl(&path_and_query) || has_ctl(&host_hdr) {
+        return Err("invalid control character in HTTP request line/host".to_owned());
+    }
     let mut req = format!(
         "{method} {path_and_query} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
     );
     for (k, v) in headers {
+        if has_ctl(k) || k.contains(':') || has_ctl(v) {
+            return Err("invalid control character in HTTP header".to_owned());
+        }
         if !k.eq_ignore_ascii_case("host") && !k.eq_ignore_ascii_case("content-length") {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
@@ -681,6 +730,7 @@ fn send_http(
     wire.extend_from_slice(req.as_bytes());
     wire.extend_from_slice(body);
 
+    const MAX_STORAGE_RESP_BYTES: u64 = 32 * 1024 * 1024;
     let raw = if is_https {
         let server_name = ServerName::try_from(host.to_owned())
             .map_err(|_| "invalid TLS server name".to_owned())?;
@@ -691,7 +741,15 @@ fn send_http(
             .and_then(|()| tls.flush())
             .map_err(|e| format!("TLS write error: {e}"))?;
         let mut buf = Vec::new();
-        let _ = tls.read_to_end(&mut buf);
+        let mut limited = tls.take(MAX_STORAGE_RESP_BYTES + 1);
+        match limited.read_to_end(&mut buf) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !buf.is_empty() => {}
+            Err(e) => return Err(format!("TLS read error: {e}")),
+        }
+        if buf.len() as u64 > MAX_STORAGE_RESP_BYTES {
+            return Err("HTTP response from storage exceeded size limit".to_owned());
+        }
         buf
     } else {
         let mut s = tcp;
@@ -699,8 +757,12 @@ fn send_http(
             .and_then(|()| s.flush())
             .map_err(|e| format!("HTTP write error: {e}"))?;
         let mut buf = Vec::new();
-        s.read_to_end(&mut buf)
+        s.take(MAX_STORAGE_RESP_BYTES + 1)
+            .read_to_end(&mut buf)
             .map_err(|e| format!("HTTP read error: {e}"))?;
+        if buf.len() as u64 > MAX_STORAGE_RESP_BYTES {
+            return Err("HTTP response from storage exceeded size limit".to_owned());
+        }
         buf
     };
 
@@ -900,5 +962,59 @@ mod tests {
             .unwrap();
 
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn object_key_strips_path_traversal_and_nul() {
+        let cfg = StorageConfig {
+            driver: StorageDriver::S3,
+            bucket: "wp-uploads".into(),
+            region: "auto".into(),
+            endpoint: Some("https://s3.example.test".into()),
+            access_key_id: "k".into(),
+            secret_access_key: "s".into(),
+            prefix: "media".into(),
+            ..StorageConfig::default()
+        };
+        let s3 = UploadStorage::new(cfg).unwrap();
+        let key = s3.object_key("../../etc/passwd\0.png");
+        assert!(!key.contains(".."));
+        assert!(!key.contains('\0'));
+        assert!(key.starts_with("media/"));
+    }
+
+    #[test]
+    fn env_defaults_support_laravel_cloud_aws_object_storage_vars() {
+        let vars = [
+            ("AWS_BUCKET", "lc-media-bucket"),
+            ("AWS_DEFAULT_REGION", "us-east-1"),
+            ("AWS_ENDPOINT", "https://objects.laravel.cloud"),
+            ("AWS_URL", "https://cdn.example.test"),
+            ("AWS_ACCESS_KEY_ID", "lc-key"),
+            ("AWS_SECRET_ACCESS_KEY", "lc-secret"),
+            ("AWS_USE_PATH_STYLE_ENDPOINT", "true"),
+        ];
+        let cfg = StorageConfig {
+            driver: StorageDriver::S3,
+            ..StorageConfig::default()
+        }
+        .with_env_lookup(|names| {
+            names.iter().find_map(|k| {
+                vars.iter()
+                    .find(|(ek, _)| ek == k)
+                    .map(|(_, v)| (*v).to_owned())
+            })
+        });
+        assert_eq!(cfg.bucket, "lc-media-bucket");
+        assert_eq!(cfg.region, "us-east-1");
+        assert_eq!(
+            cfg.endpoint.as_deref(),
+            Some("https://objects.laravel.cloud")
+        );
+        assert_eq!(cfg.public_url.as_deref(), Some("https://cdn.example.test"));
+        assert_eq!(cfg.access_key_id, "lc-key");
+        assert_eq!(cfg.secret_access_key, "lc-secret");
+        assert_eq!(cfg.path_style, Some(true));
+        assert!(cfg.validate().is_ok());
     }
 }

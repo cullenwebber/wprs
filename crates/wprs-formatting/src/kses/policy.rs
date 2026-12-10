@@ -337,6 +337,10 @@ fn filtered_policy<C: HookContext>(
     };
     Ok(tags)
 }
+/// The global `$allowedposttags` (unfiltered), as plugins read it.
+pub fn allowed_post_tags() -> PhpArray {
+    post_tags()
+}
 /// wp_kses_allowed_html( 'post' ).
 pub fn allowed_html_post<C: HookContext>(ctx: &mut C) -> Result<PhpArray, ProtocolError> {
     policy(ctx, &Value::String(b"post".to_vec()))
@@ -1223,6 +1227,796 @@ pub fn split2<C: KsesContext>(
 ) -> Result<Vec<u8>, ProtocolError> {
     token(ctx, input, context, allowed, 0)
 }
+/// Validate a single CSS `property: value` declaration for global styles JSON.
+fn is_safe_global_styles_css<C: KsesContext>(
+    ctx: &mut C,
+    property: &str,
+    value: &str,
+) -> Result<bool, EscapeError<C::Error>> {
+    if value.is_empty()
+        || value
+            .bytes()
+            .any(|b| matches!(b, b';' | b'{' | b'}' | b'<' | b'>' | 0))
+    {
+        return Ok(false);
+    }
+    let normalized = if let Some(rest) = value.strip_prefix("var:") {
+        let mut out = String::from("var(--wp--");
+        let mut first = true;
+        for part in rest.split('|') {
+            if part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Ok(false);
+            }
+            if !first {
+                out.push_str("--");
+            }
+            first = false;
+            out.push_str(part);
+        }
+        out.push(')');
+        out
+    } else {
+        value.to_owned()
+    };
+    let style = format!("{property}: {normalized}");
+    let filtered = crate::css::safecss_filter_attr(ctx, style.as_bytes())
+        .map_err(|_| EscapeError::Unsupported("global styles CSS sanitization"))?;
+    let Value::String(escaped) = crate::escaping::esc_html(ctx, &filtered)? else {
+        return Ok(false);
+    };
+    let trimmed = protocols::trim(&escaped);
+    Ok(!trimmed.is_empty() && trimmed != b"0")
+}
+
+fn is_safe_gs_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn is_safe_gs_name<C: KsesContext>(ctx: &mut C, name: &str) -> Result<bool, EscapeError<C::Error>> {
+    let Value::String(html) = crate::escaping::esc_html(ctx, name.as_bytes())? else {
+        return Ok(false);
+    };
+    let Value::String(attr) = crate::escaping::esc_attr(ctx, &html)? else {
+        return Ok(false);
+    };
+    Ok(attr == name.as_bytes())
+}
+
+fn is_safe_gs_ref(reference: &str) -> bool {
+    reference.starts_with("styles.")
+        && reference.len() > 7
+        && reference
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+fn sanitize_gs_box_sides<C: KsesContext>(
+    ctx: &mut C,
+    css_prefix: &str,
+    val: &serde_json::Value,
+) -> Result<Option<serde_json::Value>, EscapeError<C::Error>> {
+    match val {
+        serde_json::Value::String(s) => {
+            if is_safe_global_styles_css(ctx, css_prefix, s)? {
+                Ok(Some(serde_json::Value::String(s.clone())))
+            } else {
+                Ok(None)
+            }
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for side in ["top", "right", "bottom", "left"] {
+                if let Some(serde_json::Value::String(s)) = map.get(side) {
+                    let prop = format!("{css_prefix}-{side}");
+                    if is_safe_global_styles_css(ctx, &prop, s)? {
+                        out.insert(side.to_owned(), serde_json::Value::String(s.clone()));
+                    }
+                }
+            }
+            if out.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(serde_json::Value::Object(out)))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn sanitize_gs_border_side<C: KsesContext>(
+    ctx: &mut C,
+    side_prefix: &str,
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<serde_json::Value>, EscapeError<C::Error>> {
+    let mut out = serde_json::Map::new();
+    for (k, prop_suffix) in [("color", "color"), ("style", "style"), ("width", "width")] {
+        if let Some(serde_json::Value::String(s)) = map.get(k) {
+            let prop = format!("{side_prefix}-{prop_suffix}");
+            if is_safe_global_styles_css(ctx, &prop, s)? {
+                out.insert(k.to_owned(), serde_json::Value::String(s.clone()));
+            }
+        }
+    }
+    if out.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(serde_json::Value::Object(out)))
+    }
+}
+
+fn sanitize_gs_style_leaf_group<C: KsesContext>(
+    ctx: &mut C,
+    map: &serde_json::Map<String, serde_json::Value>,
+    depth: usize,
+) -> Result<serde_json::Map<String, serde_json::Value>, EscapeError<C::Error>> {
+    let mut out = serde_json::Map::new();
+    if depth > 16 {
+        return Ok(out);
+    }
+    for (key, value) in map {
+        match key.as_str() {
+            // Raw CSS is strictly stripped for users without unfiltered_html / edit_css.
+            "css" => {}
+            "ref" => {
+                if let serde_json::Value::String(s) = value
+                    && is_safe_gs_ref(s)
+                {
+                    out.insert(key.clone(), serde_json::Value::String(s.clone()));
+                }
+            }
+            "shadow" => {
+                if let serde_json::Value::String(s) = value
+                    && is_safe_global_styles_css(ctx, "box-shadow", s)?
+                {
+                    out.insert(key.clone(), serde_json::Value::String(s.clone()));
+                }
+            }
+            "color" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, prop) in [
+                        ("text", "color"),
+                        ("background", "background-color"),
+                        ("gradient", "background"),
+                    ] {
+                        if let Some(serde_json::Value::String(s)) = sub.get(k)
+                            && is_safe_global_styles_css(ctx, prop, s)?
+                        {
+                            clean.insert(k.to_owned(), serde_json::Value::String(s.clone()));
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "typography" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, prop) in [
+                        ("fontSize", "font-size"),
+                        ("fontFamily", "font-family"),
+                        ("fontStyle", "font-style"),
+                        ("fontWeight", "font-weight"),
+                        ("lineHeight", "line-height"),
+                        ("letterSpacing", "letter-spacing"),
+                        ("textDecoration", "text-decoration"),
+                        ("textTransform", "text-transform"),
+                        ("writingMode", "writing-mode"),
+                        ("textColumns", "column-count"),
+                    ] {
+                        if let Some(v) = sub.get(k) {
+                            let s_opt = match v {
+                                serde_json::Value::String(s) => Some(s.clone()),
+                                serde_json::Value::Number(n) => Some(n.to_string()),
+                                _ => None,
+                            };
+                            if let Some(s) = s_opt
+                                && is_safe_global_styles_css(ctx, prop, &s)?
+                            {
+                                clean.insert(k.to_owned(), v.clone());
+                            }
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "spacing" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, prop) in [("padding", "padding"), ("margin", "margin")] {
+                        if let Some(v) = sub.get(k)
+                            && let Some(c) = sanitize_gs_box_sides(ctx, prop, v)?
+                        {
+                            clean.insert(k.to_owned(), c);
+                        }
+                    }
+                    if let Some(v) = sub.get("blockGap")
+                        && let Some(c) = sanitize_gs_box_sides(ctx, "gap", v)?
+                    {
+                        clean.insert("blockGap".to_owned(), c);
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "border" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, prop) in [
+                        ("color", "border-color"),
+                        ("style", "border-style"),
+                        ("width", "border-width"),
+                    ] {
+                        if let Some(serde_json::Value::String(s)) = sub.get(k)
+                            && is_safe_global_styles_css(ctx, prop, s)?
+                        {
+                            clean.insert(k.to_owned(), serde_json::Value::String(s.clone()));
+                        }
+                    }
+                    if let Some(rad) = sub.get("radius") {
+                        match rad {
+                            serde_json::Value::String(s)
+                                if is_safe_global_styles_css(ctx, "border-radius", s)? =>
+                            {
+                                clean.insert(
+                                    "radius".to_owned(),
+                                    serde_json::Value::String(s.clone()),
+                                );
+                            }
+                            serde_json::Value::Object(rmap) => {
+                                let mut rclean = serde_json::Map::new();
+                                for (ck, prop) in [
+                                    ("topLeft", "border-top-left-radius"),
+                                    ("topRight", "border-top-right-radius"),
+                                    ("bottomLeft", "border-bottom-left-radius"),
+                                    ("bottomRight", "border-bottom-right-radius"),
+                                ] {
+                                    if let Some(serde_json::Value::String(s)) = rmap.get(ck)
+                                        && is_safe_global_styles_css(ctx, prop, s)?
+                                    {
+                                        rclean.insert(
+                                            ck.to_owned(),
+                                            serde_json::Value::String(s.clone()),
+                                        );
+                                    }
+                                }
+                                if !rclean.is_empty() {
+                                    clean.insert(
+                                        "radius".to_owned(),
+                                        serde_json::Value::Object(rclean),
+                                    );
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for side in ["top", "right", "bottom", "left"] {
+                        if let Some(smap) = sub.get(side).and_then(serde_json::Value::as_object)
+                            && let Some(sclean) =
+                                sanitize_gs_border_side(ctx, &format!("border-{side}"), smap)?
+                        {
+                            clean.insert(side.to_owned(), sclean);
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "outline" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, prop) in [
+                        ("color", "outline-color"),
+                        ("offset", "outline-offset"),
+                        ("style", "outline-style"),
+                        ("width", "outline-width"),
+                    ] {
+                        if let Some(serde_json::Value::String(s)) = sub.get(k)
+                            && is_safe_global_styles_css(ctx, prop, s)?
+                        {
+                            clean.insert(k.to_owned(), serde_json::Value::String(s.clone()));
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "dimensions" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, prop) in [("minHeight", "min-height"), ("aspectRatio", "aspect-ratio")]
+                    {
+                        if let Some(serde_json::Value::String(s)) = sub.get(k)
+                            && is_safe_global_styles_css(ctx, prop, s)?
+                        {
+                            clean.insert(k.to_owned(), serde_json::Value::String(s.clone()));
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "background" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, prop) in [
+                        ("backgroundSize", "background-size"),
+                        ("backgroundPosition", "background-position"),
+                        ("backgroundRepeat", "background-repeat"),
+                        ("backgroundAttachment", "background-attachment"),
+                    ] {
+                        if let Some(serde_json::Value::String(s)) = sub.get(k)
+                            && is_safe_global_styles_css(ctx, prop, s)?
+                        {
+                            clean.insert(k.to_owned(), serde_json::Value::String(s.clone()));
+                        }
+                    }
+                    if let Some(bg_img) = sub.get("backgroundImage") {
+                        match bg_img {
+                            serde_json::Value::Object(img_map) => {
+                                if let Some(serde_json::Value::String(u)) = img_map.get("url") {
+                                    let safe_url = crate::url::esc_url(
+                                        ctx,
+                                        Value::String(u.as_bytes().to_vec()),
+                                        Value::Null,
+                                        Value::String(b"db".to_vec()),
+                                    )
+                                    .map_err(|_| {
+                                        EscapeError::Unsupported("global styles URL sanitization")
+                                    })?;
+                                    if let Value::String(bytes) = safe_url
+                                        && !bytes.is_empty()
+                                        && let Ok(s) = std::str::from_utf8(&bytes)
+                                        && !s.bytes().any(|b| {
+                                            matches!(
+                                                b,
+                                                b';' | b'{'
+                                                    | b'}'
+                                                    | b'<'
+                                                    | b'>'
+                                                    | b'"'
+                                                    | b'\''
+                                                    | b'('
+                                                    | b')'
+                                                    | 0
+                                            )
+                                        })
+                                    {
+                                        let mut img_clean = serde_json::Map::new();
+                                        img_clean.insert(
+                                            "url".to_owned(),
+                                            serde_json::Value::String(s.to_owned()),
+                                        );
+                                        if let Some(id @ serde_json::Value::Number(_)) =
+                                            img_map.get("id")
+                                        {
+                                            img_clean.insert("id".to_owned(), id.clone());
+                                        }
+                                        if let Some(serde_json::Value::String(src)) =
+                                            img_map.get("source")
+                                            && matches!(src.as_str(), "file" | "url")
+                                        {
+                                            img_clean.insert(
+                                                "source".to_owned(),
+                                                serde_json::Value::String(src.clone()),
+                                            );
+                                        }
+                                        clean.insert(
+                                            "backgroundImage".to_owned(),
+                                            serde_json::Value::Object(img_clean),
+                                        );
+                                    }
+                                }
+                            }
+                            serde_json::Value::String(s)
+                                if is_safe_global_styles_css(ctx, "background-image", s)? =>
+                            {
+                                clean.insert(
+                                    "backgroundImage".to_owned(),
+                                    serde_json::Value::String(s.clone()),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "blocks" | "elements" | "variations" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (child_key, child_val) in sub {
+                        let valid_key = !child_key.is_empty()
+                            && child_key.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/')
+                            });
+                        if valid_key && let Some(child_map) = child_val.as_object() {
+                            let sanitized_child =
+                                sanitize_gs_style_leaf_group(ctx, child_map, depth + 1)?;
+                            if !sanitized_child.is_empty() {
+                                clean.insert(
+                                    child_key.clone(),
+                                    serde_json::Value::Object(sanitized_child),
+                                );
+                            }
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            ":hover" | ":focus" | ":active" | ":link" | ":visited" | ":any-link"
+            | ":focus-visible" => {
+                if let Some(sub) = value.as_object() {
+                    let sanitized_pseudo = sanitize_gs_style_leaf_group(ctx, sub, depth + 1)?;
+                    if !sanitized_pseudo.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(sanitized_pseudo));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn sanitize_gs_preset_list<C: KsesContext>(
+    ctx: &mut C,
+    list: &serde_json::Value,
+    value_key: &str,
+    css_property: &str,
+) -> Result<Option<serde_json::Value>, EscapeError<C::Error>> {
+    let items: Vec<&serde_json::Value> = match list {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        serde_json::Value::Object(map) => map.values().collect(),
+        _ => return Ok(None),
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(name) = obj.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(slug) = obj.get("slug").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !is_safe_gs_name(ctx, name)? || !is_safe_gs_slug(slug) {
+            continue;
+        }
+        let Some(val) = obj.get(value_key).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !is_safe_global_styles_css(ctx, css_property, val)? {
+            continue;
+        }
+        let mut clean = serde_json::Map::new();
+        clean.insert(
+            "name".to_owned(),
+            serde_json::Value::String(name.to_owned()),
+        );
+        clean.insert(
+            "slug".to_owned(),
+            serde_json::Value::String(slug.to_owned()),
+        );
+        clean.insert(
+            value_key.to_owned(),
+            serde_json::Value::String(val.to_owned()),
+        );
+        out.push(serde_json::Value::Object(clean));
+    }
+    if out.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(serde_json::Value::Array(out)))
+    }
+}
+
+fn sanitize_gs_preset_origins<C: KsesContext>(
+    ctx: &mut C,
+    val: &serde_json::Value,
+    value_key: &str,
+    css_property: &str,
+) -> Result<Option<serde_json::Value>, EscapeError<C::Error>> {
+    match val {
+        serde_json::Value::Array(_) => sanitize_gs_preset_list(ctx, val, value_key, css_property),
+        serde_json::Value::Object(map) => {
+            let mut clean = serde_json::Map::new();
+            for origin in ["default", "blocks", "theme", "custom"] {
+                if let Some(list) = map.get(origin)
+                    && let Some(c) = sanitize_gs_preset_list(ctx, list, value_key, css_property)?
+                {
+                    clean.insert(origin.to_owned(), c);
+                }
+            }
+            if clean.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(serde_json::Value::Object(clean)))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn sanitize_gs_settings<C: KsesContext>(
+    ctx: &mut C,
+    map: &serde_json::Map<String, serde_json::Value>,
+    depth: usize,
+) -> Result<serde_json::Map<String, serde_json::Value>, EscapeError<C::Error>> {
+    let mut out = serde_json::Map::new();
+    if depth > 8 {
+        return Ok(out);
+    }
+    for (key, value) in map {
+        match key.as_str() {
+            "appearanceTools" | "useRootPaddingAwareAlignments" => {
+                if value.is_boolean() {
+                    out.insert(key.clone(), value.clone());
+                }
+            }
+            "layout" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for k in ["contentSize", "wideSize"] {
+                        if let Some(serde_json::Value::String(s)) = sub.get(k)
+                            && is_safe_global_styles_css(ctx, "max-width", s)?
+                        {
+                            clean.insert(k.to_owned(), serde_json::Value::String(s.clone()));
+                        }
+                    }
+                    for k in ["allowEditing", "allowCustomContentAndWideSize"] {
+                        if let Some(b @ serde_json::Value::Bool(_)) = sub.get(k) {
+                            clean.insert(k.to_owned(), b.clone());
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "color" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, v) in sub {
+                        match k.as_str() {
+                            "palette" => {
+                                if let Some(c) =
+                                    sanitize_gs_preset_origins(ctx, v, "color", "color")?
+                                {
+                                    clean.insert(k.clone(), c);
+                                }
+                            }
+                            "gradients" => {
+                                if let Some(c) =
+                                    sanitize_gs_preset_origins(ctx, v, "gradient", "background")?
+                                {
+                                    clean.insert(k.clone(), c);
+                                }
+                            }
+                            "background" | "button" | "caption" | "custom" | "customDuotone"
+                            | "customGradient" | "defaultDuotone" | "defaultGradients"
+                            | "defaultPalette" | "heading" | "link" | "text"
+                                if v.is_boolean() =>
+                            {
+                                clean.insert(k.clone(), v.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "typography" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, v) in sub {
+                        match k.as_str() {
+                            "fontSizes" => {
+                                if let Some(c) =
+                                    sanitize_gs_preset_origins(ctx, v, "size", "font-size")?
+                                {
+                                    clean.insert(k.clone(), c);
+                                }
+                            }
+                            "fontFamilies" => {
+                                if let Some(c) =
+                                    sanitize_gs_preset_origins(ctx, v, "fontFamily", "font-family")?
+                                {
+                                    clean.insert(k.clone(), c);
+                                }
+                            }
+                            "customFontSize" | "defaultFontSizes" | "dropCap" | "fluid"
+                            | "fontStyle" | "fontWeight" | "letterSpacing" | "lineHeight"
+                            | "textAlign" | "textColumns" | "textDecoration" | "textTransform"
+                            | "writingMode"
+                                if v.is_boolean() =>
+                            {
+                                clean.insert(k.clone(), v.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "spacing" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, v) in sub {
+                        match k.as_str() {
+                            "spacingSizes" => {
+                                if let Some(c) =
+                                    sanitize_gs_preset_origins(ctx, v, "size", "padding")?
+                                {
+                                    clean.insert(k.clone(), c);
+                                }
+                            }
+                            "blockGap"
+                            | "customSpacingSize"
+                            | "defaultSpacingSizes"
+                            | "margin"
+                            | "padding"
+                                if v.is_boolean() =>
+                            {
+                                clean.insert(k.clone(), v.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "border" | "background" | "dimensions" | "position" | "lightbox" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, v) in sub {
+                        if v.is_boolean()
+                            && !k.is_empty()
+                            && k.bytes().all(|b| b.is_ascii_alphanumeric())
+                        {
+                            clean.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "shadow" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (k, v) in sub {
+                        match k.as_str() {
+                            "presets" => {
+                                if let Some(c) =
+                                    sanitize_gs_preset_origins(ctx, v, "shadow", "box-shadow")?
+                                {
+                                    clean.insert(k.clone(), c);
+                                }
+                            }
+                            "defaultPresets" if v.is_boolean() => {
+                                clean.insert(k.clone(), v.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            "blocks" => {
+                if let Some(sub) = value.as_object() {
+                    let mut clean = serde_json::Map::new();
+                    for (block_name, block_val) in sub {
+                        let valid_key = !block_name.is_empty()
+                            && block_name.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/')
+                            });
+                        if valid_key && let Some(bmap) = block_val.as_object() {
+                            let sc = sanitize_gs_settings(ctx, bmap, depth + 1)?;
+                            if !sc.is_empty() {
+                                clean.insert(block_name.clone(), serde_json::Value::Object(sc));
+                            }
+                        }
+                    }
+                    if !clean.is_empty() {
+                        out.insert(key.clone(), serde_json::Value::Object(clean));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// `kses.php::wp_filter_global_styles_post( $data )`.
+///
+/// Sanitizes a `wp_global_styles` user theme.json payload by stripping raw `css`
+/// blocks, disallowed/unknown properties, HTML/script breakout payloads, and any
+/// CSS declarations that fail `safecss_filter_attr`, then re-encodes with
+/// `JSON_HEX_TAG | JSON_HEX_AMP` and re-slashes for `content_save_pre`.
+pub fn filter_global_styles_post<C: KsesContext>(
+    ctx: &mut C,
+    slashed: &[u8],
+) -> Result<Vec<u8>, EscapeError<C::Error>> {
+    let unslashed = crate::comment::stripslashes(slashed);
+    let Ok(serde_json::Value::Object(map)) =
+        serde_json::from_slice::<serde_json::Value>(&unslashed)
+    else {
+        return Ok(slashed.to_vec());
+    };
+    let is_user_gs = map
+        .get("isGlobalStylesUserThemeJSON")
+        .is_some_and(|v| match v {
+            serde_json::Value::Bool(b) => *b,
+            serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+            serde_json::Value::String(s) => !s.is_empty() && s != "0",
+            serde_json::Value::Array(a) => !a.is_empty(),
+            serde_json::Value::Object(o) => !o.is_empty(),
+            serde_json::Value::Null => false,
+        });
+    if !is_user_gs {
+        return Ok(slashed.to_vec());
+    }
+
+    let mut sanitized = serde_json::Map::new();
+    if let Some(version @ serde_json::Value::Number(_)) = map.get("version") {
+        sanitized.insert("version".to_owned(), version.clone());
+    }
+    if let Some(styles_map) = map.get("styles").and_then(serde_json::Value::as_object) {
+        let clean_styles = sanitize_gs_style_leaf_group(ctx, styles_map, 0)?;
+        if !clean_styles.is_empty() {
+            sanitized.insert("styles".to_owned(), serde_json::Value::Object(clean_styles));
+        }
+    }
+    if let Some(settings_map) = map.get("settings").and_then(serde_json::Value::as_object) {
+        let clean_settings = sanitize_gs_settings(ctx, settings_map, 0)?;
+        if !clean_settings.is_empty() {
+            sanitized.insert(
+                "settings".to_owned(),
+                serde_json::Value::Object(clean_settings),
+            );
+        }
+    }
+    sanitized.insert(
+        "isGlobalStylesUserThemeJSON".to_owned(),
+        serde_json::Value::Bool(true),
+    );
+    let encoded = serde_json::to_string(&serde_json::Value::Object(sanitized))
+        .unwrap_or_else(|_| "{}".to_owned())
+        .replace('<', "\\u003C")
+        .replace('>', "\\u003E")
+        .replace('&', "\\u0026");
+    Ok(crate::comment::addslashes(encoded.as_bytes()))
+}
+
 /// kses.php::kses_init_filters( $unfiltered_html ): registers KSES input form
 /// content filters on `title_save_pre`, `pre_comment_content`,
 /// `content_save_pre`, `excerpt_save_pre`, and `content_filtered_save_pre`.
@@ -1260,7 +2054,16 @@ pub fn kses_init_filters<C: KsesContext + 'static>(ctx: &mut C, unfiltered_html:
     };
     let global_styles_cb = Callback {
         accepted_args: 1,
-        function: Arc::new(|_ctx: &mut C, args| args.first().cloned().unwrap_or(Value::Null)),
+        function: Arc::new(|ctx: &mut C, args| {
+            let s = args
+                .first()
+                .map(crate::deep::scalar_string)
+                .unwrap_or_default();
+            match filter_global_styles_post(ctx, &s) {
+                Ok(out) => Value::String(out),
+                Err(e) => fail(ctx, e),
+            }
+        }),
     };
     ctx.hooks().add(
         "title_save_pre",
@@ -1708,4 +2511,174 @@ pub fn filter_block_content<C: KsesContext>(
         .collect::<Result<Vec<_>, _>>()?;
     wprs_blocks::serialize::blocks(&blocks)
         .map_err(|_| ProtocolError("block attribute JSON repair/serialization adapter"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::EntityTables;
+    use crate::escaping::EscapeContext;
+    use crate::protocols::{ProtocolContext, ProtocolState};
+    use crate::url::UrlContext;
+    use crate::utf8::Utf8Context;
+    use wprs_hooks::{HookContext, Hooks};
+
+    #[derive(Default)]
+    struct TestKsesCtx {
+        hooks: Hooks<Self>,
+        protocols: ProtocolState,
+        kses: KsesState<std::io::Error>,
+        tables: EntityTables,
+        utf8_cache: Option<bool>,
+    }
+
+    impl HookContext for TestKsesCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+
+    impl Utf8Context for TestKsesCtx {
+        type Error = std::io::Error;
+        fn cached_utf8_charset(&mut self) -> &mut Option<bool> {
+            &mut self.utf8_cache
+        }
+        fn blog_charset(&mut self) -> Result<Value, Self::Error> {
+            Ok(Value::String(b"UTF-8".to_vec()))
+        }
+    }
+
+    impl EscapeContext for TestKsesCtx {
+        fn entity_tables(&self) -> &EntityTables {
+            &self.tables
+        }
+    }
+
+    impl ProtocolContext for TestKsesCtx {
+        fn protocol_state(&mut self) -> &mut ProtocolState {
+            &mut self.protocols
+        }
+    }
+
+    impl UrlContext for TestKsesCtx {
+        fn url_entity_tables(&self) -> &EntityTables {
+            &self.tables
+        }
+    }
+
+    impl KsesContext for TestKsesCtx {
+        fn kses_state(&mut self) -> &mut KsesState<Self::Error> {
+            &mut self.kses
+        }
+    }
+
+    #[test]
+    fn wp72_rc6_kses_preserves_escaped_bracket_entities_in_code_and_p() {
+        let mut ctx = TestKsesCtx::default();
+        assert_eq!(
+            kses_post(&mut ctx, b"<code>&#91;gallery&#93;</code>").unwrap(),
+            b"<code>&#091;gallery&#093;</code>"
+        );
+        assert_eq!(
+            kses_post(&mut ctx, b"<p>&#x5B;shortcode&#x5D;</p>").unwrap(),
+            b"<p>&#x5B;shortcode&#x5D;</p>"
+        );
+        assert_eq!(
+            kses_post(&mut ctx, b"<code>&lbrack;shortcode&rbrack;</code>").unwrap(),
+            b"<code>&lbrack;shortcode&rbrack;</code>"
+        );
+        assert_eq!(
+            kses_post(&mut ctx, b"<p>&lsqb;a&rsqb; &#00091; &#x005B;</p>").unwrap(),
+            b"<p>&lsqb;a&rsqb; &#091; &#x5B;</p>"
+        );
+        // Double-encoded entities stay double-encoded.
+        assert_eq!(
+            kses_post(&mut ctx, b"<p>&amp;#91; &amp;lbrack;</p>").unwrap(),
+            b"<p>&amp;#91; &amp;lbrack;</p>"
+        );
+    }
+
+    #[test]
+    fn kses_init_filters_wires_wp_filter_global_styles_post_to_strip_insecure_properties() {
+        let mut ctx = TestKsesCtx::default();
+        kses_init_filters(&mut ctx, false);
+
+        let payload = serde_json::json!({
+            "version": 3,
+            "isGlobalStylesUserThemeJSON": true,
+            "evilTopLevel": "<script>alert(1)</script>",
+            "styles": {
+                "css": "body { background: url(javascript:alert(1)); }</style><script>alert(1)</script>",
+                "color": {
+                    "text": "#112233",
+                    "background": "expression(alert(1))",
+                    "gradient": "red; } body { display: none"
+                },
+                "blocks": {
+                    "core/paragraph": {
+                        "css": "p { color: red; }",
+                        "typography": {
+                            "fontSize": "var:preset|font-size|large",
+                            "fontFamily": "url(javascript:alert(1))"
+                        }
+                    }
+                }
+            },
+            "settings": {
+                "layout": {
+                    "contentSize": "645px",
+                    "wideSize": "expression(alert(1))"
+                },
+                "color": {
+                    "palette": {
+                        "custom": [
+                            { "name": "Brand", "slug": "brand", "color": "#abcdef" },
+                            { "name": "<script>", "slug": "bad-name", "color": "#000" },
+                            { "name": "BadVal", "slug": "bad-val", "color": "url(javascript:alert(1))" }
+                        ]
+                    }
+                }
+            }
+        });
+        let slashed = crate::comment::addslashes(payload.to_string().as_bytes());
+        let filtered = apply_filters(&mut ctx, "content_save_pre", Value::String(slashed), &[]);
+        let Value::String(out_bytes) = filtered else {
+            panic!("expected filtered string");
+        };
+        let unslashed = crate::comment::stripslashes(&out_bytes);
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&unslashed).expect("valid sanitized json");
+
+        assert_eq!(parsed["isGlobalStylesUserThemeJSON"], true);
+        assert!(parsed.get("evilTopLevel").is_none());
+        assert!(parsed["styles"].get("css").is_none());
+        assert_eq!(parsed["styles"]["color"]["text"], "#112233");
+        assert!(parsed["styles"]["color"].get("background").is_none());
+        assert!(parsed["styles"]["color"].get("gradient").is_none());
+        assert!(
+            parsed["styles"]["blocks"]["core/paragraph"]
+                .get("css")
+                .is_none()
+        );
+        assert_eq!(
+            parsed["styles"]["blocks"]["core/paragraph"]["typography"]["fontSize"],
+            "var:preset|font-size|large"
+        );
+        assert!(
+            parsed["styles"]["blocks"]["core/paragraph"]["typography"]
+                .get("fontFamily")
+                .is_none()
+        );
+        assert_eq!(parsed["settings"]["layout"]["contentSize"], "645px");
+        assert!(parsed["settings"]["layout"].get("wideSize").is_none());
+        let custom_palette = parsed["settings"]["color"]["palette"]["custom"]
+            .as_array()
+            .expect("palette array");
+        assert_eq!(custom_palette.len(), 1);
+        assert_eq!(custom_palette[0]["slug"], "brand");
+
+        // Non-global-styles JSON passes through filter_global_styles_post unchanged.
+        let plain = br#"{\"hello\":\"world\"}"#;
+        assert_eq!(filter_global_styles_post(&mut ctx, plain).unwrap(), plain);
+    }
 }

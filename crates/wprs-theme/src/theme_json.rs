@@ -474,7 +474,7 @@ fn prune(tree: &mut Value, schema: &Value) {
 fn css_variables(tree: &mut Value) {
     match tree {
         Value::String(text) if text.starts_with("var:") => {
-            *text = format!("var(--wp--{})", text[4..].replace('|', "--"));
+            *text = convert_custom_properties(text);
         }
         Value::Object(map) => map.values_mut().for_each(css_variables),
         Value::Array(items) => items.iter_mut().for_each(css_variables),
@@ -946,13 +946,35 @@ fn bundled(bundled: &Bundled) -> Result<Value, ThemeError> {
 /// The default (core theme.json) and blocks (block.json
 /// `__experimentalStyle`) origins.
 fn core_and_blocks(c: &Value, partials: &[Value]) -> Result<(Value, Value), ThemeError> {
-    let mut core = normalize(
+    let mut raw_core: Value =
         serde_json::from_str(include_str!("../../../assets/wp-includes/theme.json"))
-            .expect("pinned core theme.json"),
-        "default",
-        c,
-        partials,
-    )?;
+            .expect("pinned core theme.json");
+    // WordPress 7.2 core theme.json defaults for native typography.textShadow
+    // (Light and Strong presets). Populate when the pinned core theme.json asset
+    // does not yet include them so 7.2 presets work immediately and idempotently.
+    if let Some(typo) = raw_core
+        .pointer_mut("/settings/typography")
+        .and_then(Value::as_object_mut)
+    {
+        typo.entry("textShadow").or_insert(Value::Bool(true));
+        typo.entry("defaultTextShadowPresets")
+            .or_insert(Value::Bool(true));
+        typo.entry("textShadowPresets").or_insert_with(|| {
+            json!([
+                {
+                    "name": "Light",
+                    "slug": "light",
+                    "textShadow": "0.05em 0.05em 0.1em rgba(0, 0, 0, 0.3)"
+                },
+                {
+                    "name": "Strong",
+                    "slug": "strong",
+                    "textShadow": "0.1em 0.1em 0.25em rgba(0, 0, 0, 0.5)"
+                }
+            ])
+        });
+    }
+    let mut core = normalize(raw_core, "default", c, partials)?;
     let scale = &core["settings"]["spacing"]["spacingScale"]["default"];
     let sizes = spacing_sizes(scale)?;
     set(
@@ -1434,21 +1456,29 @@ pub(crate) fn bundled_template_part_area(
         .map(|(_, area)| area.as_str())
 }
 
-/// WP_Theme_JSON_Resolver::get_theme_data( array(), array( 'with_supports' => false ) )
-/// raw data for a bundled theme (theme.json normalized without classic theme supports).
-pub fn theme_raw_data(theme: &'static Bundled) -> Result<Value, ThemeError> {
-    static CACHE: OnceLock<RwLock<std::collections::HashMap<&'static str, Value>>> =
+/// Shared `Arc<Value>` version of [`theme_raw_data`] to avoid deep-cloning the
+/// normalized `theme.json` tree on read-only lookups.
+pub(crate) fn theme_raw_data_arc(theme: &'static Bundled) -> Result<Arc<Value>, ThemeError> {
+    static CACHE: OnceLock<RwLock<std::collections::HashMap<&'static str, Arc<Value>>>> =
         OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(hit) = cache.read().expect("theme_raw_data").get(theme.stylesheet) {
-        return Ok(hit.clone());
+        return Ok(Arc::clone(hit));
     }
     let c = constants();
     let partials = partials(theme);
     let raw: Value = serde_json::from_str(theme.theme_json).expect("pinned theme.json");
-    let normalized = normalize(raw, "theme", c, &partials)?;
+    let normalized = Arc::new(normalize(raw, "theme", c, &partials)?);
     let mut guard = cache.write().expect("theme_raw_data");
-    Ok(guard.entry(theme.stylesheet).or_insert(normalized).clone())
+    Ok(Arc::clone(
+        guard.entry(theme.stylesheet).or_insert(normalized),
+    ))
+}
+
+/// WP_Theme_JSON_Resolver::get_theme_data( array(), array( 'with_supports' => false ) )
+/// raw data for a bundled theme (theme.json normalized without classic theme supports).
+pub fn theme_raw_data(theme: &'static Bundled) -> Result<Value, ThemeError> {
+    Ok((*theme_raw_data_arc(theme)?).clone())
 }
 
 /// `WP_Theme_JSON_Resolver::get_theme_data( array(), array( 'with_supports' => false ) )`
@@ -2511,12 +2541,19 @@ pub fn has_same_registered_blocks(cached_blocks: &[String]) -> bool {
 /// `WP_Theme_JSON::convert_custom_properties( $value )`.
 pub fn convert_custom_properties(input: &str) -> String {
     let prefix = "var:";
-    let prefix_len = prefix.len();
-    let token_in = "|";
+    let token_in = '|';
     let token_out = "--";
     if let Some(rest) = input.strip_prefix(prefix) {
-        let _ = prefix_len;
-        format!("var(--wp--{})", rest.replace(token_in, token_out))
+        let mut parts: Vec<String> = rest.split(token_in).map(str::to_owned).collect();
+        // WordPress 7.2: kebab-case preset reference slugs so they match the
+        // generated custom property names.
+        if parts.len() == 3
+            && parts[0] == "preset"
+            && let Ok(kebab) = crate::stylesheet::kebab_case(&parts[2])
+        {
+            parts[2] = kebab;
+        }
+        format!("var(--wp--{})", parts.join(token_out))
     } else {
         input.to_owned()
     }

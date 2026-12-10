@@ -1,0 +1,60 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wprs-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "observability": {
+    "enabled": true
+  },
+  "routes": [
+    {
+      "pattern": "staging.wprs.dev",
+      "custom_domain": true
+    }
+  ],
+  "containers": [
+    {
+      "class_name": "WprsContainer",
+      "image": "registry.cloudflare.com/0d2ad906a261f25e755a41e80bd44f15/wprs-staging-wprscontainer@sha256:20fd785de977426dbea655081d9a4b6a44bc35d15f8197344f05bb1f096699e2",
+      "max_instances": 1,
+      "instance_type": "basic",
+      "constraints": {
+        "regions": ["OC", "APAC"]
+      }
+    },
+    {
+      "class_name": "WprsContainerNext",
+      "image": "registry.cloudflare.com/0d2ad906a261f25e755a41e80bd44f15/wprs-staging-wprscontainer@sha256:1b008c51029476b263bc311bb2d181cbd235fd89c9d9f43d23178554a8957f14",
+      "max_instances": 1,
+      "instance_type": "basic",
+      "constraints": {
+        "regions": ["OC", "APAC"]
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WPRS",
+        "class_name": "WprsContainer"
+      },
+      {
+        "name": "WPRS_NEXT",
+        "class_name": "WprsContainerNext"
+      }
+    ]
+  },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WprsContainer"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["WprsContainerNext"]
+    }
+  ]
+}

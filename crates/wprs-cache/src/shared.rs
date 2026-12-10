@@ -721,7 +721,7 @@ impl PageDepMask {
         {
             return None;
         }
-        if contains_ascii_icase(sql, "temporary") {
+        if is_temporary_table_ddl(sql) {
             return None;
         }
         let mut mask = Self::EMPTY;
@@ -1726,6 +1726,46 @@ fn leading_sql_keyword(sql: &str) -> &str {
     rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .next()
         .unwrap_or("")
+}
+
+/// Returns true only for `CREATE TEMPORARY ...` or `DROP TEMPORARY ...` DDL
+/// statements (checked strictly on the leading SQL tokens outside comments and
+/// string literals, never by substring search across literal values).
+fn is_temporary_table_ddl(sql: &str) -> bool {
+    fn skip_ws_and_comments(mut s: &str) -> &str {
+        loop {
+            s = s.trim_start();
+            if let Some(after) = s.strip_prefix("/*") {
+                if let Some(end) = after.find("*/") {
+                    s = &after[end + 2..];
+                    continue;
+                }
+                return "";
+            }
+            if let Some(after) = s.strip_prefix("--") {
+                if let Some(nl) = after.find('\n') {
+                    s = &after[nl + 1..];
+                    continue;
+                }
+                return "";
+            }
+            break;
+        }
+        s
+    }
+    let rest = skip_ws_and_comments(sql);
+    let first_end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    let first = &rest[..first_end];
+    if !first.eq_ignore_ascii_case("CREATE") && !first.eq_ignore_ascii_case("DROP") {
+        return false;
+    }
+    let after_first = skip_ws_and_comments(&rest[first_end..]);
+    let second_end = after_first
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(after_first.len());
+    after_first[..second_end].eq_ignore_ascii_case("TEMPORARY")
 }
 
 impl PersistentCache for SharedObjectCache {
@@ -2812,7 +2852,7 @@ impl PersistentCache for SharedObjectCache {
             return;
         }
         // Scratch temporary-table probes do not modify persistent WordPress tables.
-        if contains_ascii_icase(sql, "temporary") {
+        if is_temporary_table_ddl(sql) {
             return;
         }
         let mut matched = false;

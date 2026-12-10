@@ -1,8 +1,70 @@
 //! WP_Block_Type_Registry for core blocks: block.json metadata parsed once
 //! per process. Plugin and theme block registration is not ported yet.
 use crate::core_blocks::{CORE_BLOCK_JSON, DYNAMIC, WITHOUT_METADATA};
+use std::collections::HashMap;
 use std::sync::OnceLock;
-use wprs_php::{PhpArray, Value};
+use wprs_php::{FastBuildHasher, PhpArray, Value};
+
+/// Precomputed boolean block-support flags derived once from immutable `supports`
+/// so hot-path block rendering avoids ~15 nested `PhpArray` hash lookups per block.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SupportFlags {
+    pub custom_css: bool,
+    pub experimental_settings: bool,
+    pub layout: bool,
+    pub position: bool,
+    pub dimensions_aspect_ratio: bool,
+    pub duotone: bool,
+    pub background_image: bool,
+    pub background_gradient: bool,
+    pub background_clip: bool,
+    pub visibility: bool,
+    pub interactive: bool,
+}
+
+impl SupportFlags {
+    fn compute(supports: &PhpArray) -> Self {
+        let has = |path: &[&str], default: bool| match array_get(supports, path) {
+            Some(Value::Bool(true)) | Some(Value::Array(_)) => true,
+            Some(_) => false,
+            None => default,
+        };
+        let skip = |feature_set: &str, feature: &str| match array_get(
+            supports,
+            &[feature_set, "__experimentalSkipSerialization"],
+        ) {
+            Some(Value::Array(list)) => list
+                .iter()
+                .any(|(_, v)| matches!(v, Value::String(s) if s == feature.as_bytes())),
+            Some(value) => value.to_bool(),
+            None => false,
+        };
+        let interactivity = array_get(supports, &["interactivity"]);
+        let interactive = matches!(interactivity, Some(Value::Bool(true)))
+            || array_get(supports, &["interactivity", "interactive"]).is_some_and(|v| {
+                !matches!(v, Value::Null | Value::Bool(false) | Value::Int(0))
+                    && !matches!(v, Value::String(s) if s.is_empty() || s == b"0")
+                    && !matches!(v, Value::Array(a) if a.is_empty())
+            });
+        let bg_img = has(&["background", "backgroundImage"], false);
+        let bg_grad = has(&["background", "gradient"], false);
+        let bg_clip = has(&["background", "backgroundClip"], false);
+        Self {
+            custom_css: has(&["customCSS"], true),
+            experimental_settings: has(&["__experimentalSettings"], false),
+            layout: has(&["layout"], false) || has(&["__experimentalLayout"], false),
+            position: has(&["position"], false),
+            dimensions_aspect_ratio: has(&["dimensions", "aspectRatio"], false)
+                && !skip("dimensions", "aspectRatio"),
+            duotone: has(&["filter", "duotone"], false),
+            background_image: bg_img && !skip("background", "backgroundImage"),
+            background_gradient: bg_grad && !skip("background", "gradient"),
+            background_clip: bg_clip && !skip("background", "backgroundClip"),
+            visibility: has(&["visibility"], true),
+            interactive,
+        }
+    }
+}
 
 const LEGACY_POST_COMMENTS_SUPPORTS: &str = r#"{"html":false,"align":["wide","full"],"typography":{"fontSize":true,"lineHeight":true,"__experimentalFontStyle":true,"__experimentalFontWeight":true,"__experimentalLetterSpacing":true,"__experimentalTextTransform":true,"__experimentalDefaultControls":{"fontSize":true}},"color":{"gradients":true,"link":true,"__experimentalDefaultControls":{"background":true,"text":true}},"inserter":false}"#;
 
@@ -22,6 +84,8 @@ pub struct BlockType {
     /// block.json `selectors` (WP_Block_Type::$selectors; empty object when
     /// absent), in source order.
     pub selectors: serde_json::Map<String, serde_json::Value>,
+    /// Precomputed static support checks for zero-lookup rendering.
+    pub flags: SupportFlags,
 }
 
 fn registry() -> &'static Vec<BlockType> {
@@ -30,8 +94,38 @@ fn registry() -> &'static Vec<BlockType> {
         let mut types: Vec<BlockType> = CORE_BLOCK_JSON
             .iter()
             .map(|(name, source)| {
-                let json: serde_json::Value =
+                let mut json: serde_json::Value =
                     serde_json::from_str(source).expect("pinned core block.json");
+                // WordPress 7.2: core/heading and core/paragraph opt in to
+                // typography.textShadow and background.backgroundClip.
+                if matches!(*name, "core/heading" | "core/paragraph")
+                    && let Some(supports_obj) = json
+                        .get_mut("supports")
+                        .and_then(serde_json::Value::as_object_mut)
+                {
+                    if let Some(typo) = supports_obj
+                        .entry("typography")
+                        .or_insert_with(|| serde_json::json!({}))
+                        .as_object_mut()
+                    {
+                        typo.entry("textShadow")
+                            .or_insert(serde_json::Value::Bool(true));
+                    }
+                    if let Some(bg) = supports_obj
+                        .entry("background")
+                        .or_insert_with(|| serde_json::json!({}))
+                        .as_object_mut()
+                    {
+                        bg.entry("backgroundClip")
+                            .or_insert(serde_json::Value::Bool(true));
+                        bg.entry("backgroundImage")
+                            .or_insert(serde_json::Value::Bool(true));
+                        bg.entry("backgroundSize")
+                            .or_insert(serde_json::Value::Bool(true));
+                        bg.entry("gradient")
+                            .or_insert(serde_json::Value::Bool(true));
+                    }
+                }
                 let supports = match Value::from_json(json["supports"].clone()) {
                     Value::Array(list) => list,
                     _ => PhpArray::new(),
@@ -75,6 +169,7 @@ fn registry() -> &'static Vec<BlockType> {
                     }
                 }
                 let selectors = json["selectors"].as_object().cloned().unwrap_or_default();
+                let flags = SupportFlags::compute(&supports);
                 BlockType {
                     name,
                     supports,
@@ -83,6 +178,7 @@ fn registry() -> &'static Vec<BlockType> {
                     style_handles,
                     provides_context,
                     attribute_defaults,
+                    flags,
                 }
             })
             .collect();
@@ -94,12 +190,14 @@ fn registry() -> &'static Vec<BlockType> {
             // blocks/comments.php::register_legacy_post_comments_block metadata.
             let supports: serde_json::Value =
                 serde_json::from_str(LEGACY_POST_COMMENTS_SUPPORTS).expect("legacy supports");
+            let supports_arr = match Value::from_json(supports) {
+                Value::Array(list) => list,
+                _ => PhpArray::new(),
+            };
+            let flags = SupportFlags::compute(&supports_arr);
             types.push(BlockType {
                 name,
-                supports: match Value::from_json(supports) {
-                    Value::Array(list) => list,
-                    _ => PhpArray::new(),
-                },
+                supports: supports_arr,
                 dynamic: DYNAMIC.contains(name),
                 provides_context: Vec::new(),
                 attribute_defaults: PhpArray::new(),
@@ -109,6 +207,7 @@ fn registry() -> &'static Vec<BlockType> {
                     "wp-block-buttons".into(),
                     "wp-block-button".into(),
                 ],
+                flags,
             });
         }
         types
@@ -117,13 +216,15 @@ fn registry() -> &'static Vec<BlockType> {
 
 /// WP_Block_Type_Registry::get_registered.
 pub fn get_registered(name: &[u8]) -> Option<&'static BlockType> {
-    static INDEX: OnceLock<std::collections::HashMap<&'static [u8], &'static BlockType>> =
+    static INDEX: OnceLock<HashMap<&'static [u8], &'static BlockType, FastBuildHasher>> =
         OnceLock::new();
     let index = INDEX.get_or_init(|| {
-        registry()
-            .iter()
-            .map(|block_type| (block_type.name.as_bytes(), block_type))
-            .collect()
+        let reg = registry();
+        let mut map = HashMap::with_capacity_and_hasher(reg.len(), FastBuildHasher);
+        for block_type in reg {
+            map.insert(block_type.name.as_bytes(), block_type);
+        }
+        map
     });
     index.get(name).copied()
 }
@@ -191,21 +292,45 @@ pub fn registration_order() -> impl Iterator<Item = &'static BlockType> {
 
 /// A core block's pinned block.json, parsed once per process.
 pub fn metadata(name: &str) -> Option<&'static serde_json::Value> {
-    static PARSED: std::sync::OnceLock<Vec<(&'static str, serde_json::Value)>> =
-        std::sync::OnceLock::new();
+    static PARSED: OnceLock<HashMap<&'static str, serde_json::Value, FastBuildHasher>> =
+        OnceLock::new();
     PARSED
         .get_or_init(|| {
-            CORE_BLOCK_JSON
-                .iter()
-                .map(|(name, source)| {
-                    (
-                        *name,
-                        serde_json::from_str(source).expect("pinned block metadata"),
-                    )
-                })
-                .collect()
+            let mut map = HashMap::with_capacity_and_hasher(CORE_BLOCK_JSON.len(), FastBuildHasher);
+            for (name, source) in CORE_BLOCK_JSON {
+                map.insert(
+                    *name,
+                    serde_json::from_str(source).expect("pinned block metadata"),
+                );
+            }
+            map
         })
-        .iter()
-        .find(|(registered, _)| *registered == name)
-        .map(|(_, value)| value)
+        .get(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wp72_heading_and_paragraph_support_text_shadow_and_background_clip() {
+        for name in [b"core/heading".as_slice(), b"core/paragraph".as_slice()] {
+            let bt = get_registered(name).expect("core block registered");
+            assert!(
+                block_has_support(Some(bt), &["typography", "textShadow"], false),
+                "{} should support typography.textShadow",
+                bt.name
+            );
+            assert!(
+                block_has_support(Some(bt), &["background", "backgroundClip"], false),
+                "{} should support background.backgroundClip",
+                bt.name
+            );
+            assert!(
+                bt.flags.background_clip,
+                "{} should have flags.background_clip",
+                bt.name
+            );
+        }
+    }
 }

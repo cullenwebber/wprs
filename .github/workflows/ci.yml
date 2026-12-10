@@ -40,7 +40,32 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: 'true'
           CARGO_INCREMENTAL: '0'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude wprs-e2e --locked
+
+  e2e:
+    name: Full E2E Regression Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+
+      - name: Build wprs binary
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: 'true'
+          CARGO_INCREMENTAL: '0'
+        run: cargo build --locked -p wprs --bin wprs
+
+      - name: Run full WPRS E2E regression harness
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: 'true'
+          CARGO_INCREMENTAL: '0'
+          WPRS_E2E_CONCURRENCY: '4'
+        run: cargo test --locked -p wprs-e2e --test e2e
 
   windows:
     name: Windows Clippy & Test
@@ -66,7 +91,7 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: 'true'
           CARGO_INCREMENTAL: '0'
-        run: cargo test --workspace --locked --no-fail-fast
+        run: cargo test --workspace --exclude wprs-e2e --locked --no-fail-fast
 
   db-e2e:
     name: Live SQLite, PostgreSQL 17 & MySQL 8.0 E2E

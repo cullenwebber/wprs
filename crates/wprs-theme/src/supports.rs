@@ -128,7 +128,34 @@ pub fn colors<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Applied, Th
     }
     let mut styles = wprs_php::PhpArray::new();
     styles.insert(key("color"), Value::Array(color));
-    let styles = style_engine::get_styles(ctx, &Value::Array(styles), None, false, true)?;
+    let mut styles = style_engine::get_styles(ctx, &Value::Array(styles), None, false, true)?;
+    // WordPress 7.2: a background color clipped to the text paints the glyphs,
+    // not the box, so only a gradient still adds `has-background`.
+    let clips_to_text = matches!(
+        attribute(block, &["style", "background", "backgroundClip"]),
+        Some(Value::String(s)) if s == b"text"
+    ) && registry::block_has_support(
+        Some(block_type),
+        &["background", "backgroundClip"],
+        false,
+    ) && !registry::should_skip_serialization(
+        Some(block_type),
+        "background",
+        Some("backgroundClip"),
+    );
+    let color_has_gradient = has_gradients
+        && !registry::should_skip_serialization(Some(block_type), "color", Some("gradients"))
+        && !(background_gradient_support && background_gradient_value)
+        && (attribute(block, &["gradient"]).is_some_and(Value::to_bool)
+            || attribute(block, &["style", "color", "gradient"]).is_some_and(Value::to_bool));
+    if clips_to_text && !styles.classnames.is_empty() && !color_has_gradient {
+        let filtered: Vec<&[u8]> = styles
+            .classnames
+            .split(|b| *b == b' ')
+            .filter(|c| !c.is_empty() && *c != b"has-background")
+            .collect();
+        styles.classnames = filtered.join(&b' ');
+    }
     Ok(styles_to_applied(styles))
 }
 
@@ -284,6 +311,7 @@ pub fn font_size_value<C: ThemeContext>(ctx: &mut C, size: &Value) -> Result<Val
 pub fn typography<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Applied, ThemeError> {
     if attribute(block, &["fontSize"]).is_none()
         && attribute(block, &["fontFamily"]).is_none()
+        && attribute(block, &["textShadow"]).is_none()
         && attribute(block, &["style", "typography"]).is_none()
     {
         return Ok(Applied::default());
@@ -382,6 +410,13 @@ pub fn typography<C: ThemeContext>(ctx: &mut C, block: &Block) -> Result<Applied
     }
     if has("textIndent") && !skip("textIndent") && isset(stored("textIndent")) {
         styles.push(("textIndent", stored("textIndent").unwrap().clone()));
+    }
+    if has("textShadow") && !skip("textShadow") {
+        let value = match preset_attribute(block, "textShadow") {
+            Some(slug) => Value::String([b"var:preset|text-shadow|".to_vec(), slug].concat()),
+            None => stored("textShadow").cloned().unwrap_or(Value::Null),
+        };
+        styles.push(("textShadow", value));
     }
     let engine = if styles.is_empty() {
         style_engine::Styles::default()
@@ -580,21 +615,31 @@ pub fn render_background<C: ThemeContext>(
     };
     let image = registry::block_has_support(block_type, &["background", "backgroundImage"], false);
     let gradient = registry::block_has_support(block_type, &["background", "gradient"], false);
+    let clip = registry::block_has_support(block_type, &["background", "backgroundClip"], false);
     let skip_image = !image
         || registry::should_skip_serialization(block_type, "background", Some("backgroundImage"));
     let skip_gradient = !gradient
         || registry::should_skip_serialization(block_type, "background", Some("gradient"));
+    let skip_clip = !clip
+        || registry::should_skip_serialization(block_type, "background", Some("backgroundClip"));
+    if skip_image && skip_gradient && skip_clip {
+        return Ok(content.to_vec());
+    }
     let stored = |name: &str| {
         style_engine::array_get(&attrs, &["style", "background", name])
             .cloned()
             .unwrap_or(Value::Null)
     };
     let mut styles: Vec<(&str, Value)> = Vec::new();
+    let mut has_bg_image = false;
+    let mut has_bg_gradient = false;
+    let mut bg_clip_value: Option<Vec<u8>> = None;
     if !skip_image {
         let image = stored("backgroundImage");
         let mut size = stored("backgroundSize");
         let mut position = stored("backgroundPosition");
         if image.to_bool() {
+            has_bg_image = true;
             if matches!(size, Value::Null) {
                 size = Value::String(b"cover".to_vec());
             }
@@ -609,7 +654,18 @@ pub fn render_background<C: ThemeContext>(
         styles.push(("backgroundAttachment", stored("backgroundAttachment")));
     }
     if !skip_gradient {
-        styles.push(("gradient", stored("gradient")));
+        let grad = stored("gradient");
+        if grad.to_bool() {
+            has_bg_gradient = true;
+        }
+        styles.push(("gradient", grad));
+    }
+    if !skip_clip {
+        let clip_val = stored("backgroundClip");
+        if let Value::String(ref bytes) = clip_val {
+            bg_clip_value = Some(bytes.clone());
+        }
+        styles.push(("backgroundClip", clip_val));
     }
     let engine = style_engine::get_styles(ctx, &group("background", styles), None, false, false)?;
     if engine.css.is_empty() {
@@ -628,43 +684,39 @@ pub fn render_background<C: ThemeContext>(
             b"style",
             wprs_html::tag_processor::AttributeValue::Text(updated),
         );
-        tags.add_class(b"has-background");
+        // WordPress 7.2: only add `has-background` when there is a background
+        // image or gradient and it is not clipped to text.
+        let clips_to_text = bg_clip_value.as_deref() == Some(b"text");
+        if (has_bg_image || has_bg_gradient) && !clips_to_text {
+            tags.add_class(b"has-background");
+        }
     }
     Ok(tags.get_updated_html())
 }
 
-/// block-supports/position.php::wp_render_position_support, after the
-/// support check in the render filter.
-pub fn render_position<C: ThemeContext>(
-    ctx: &mut C,
-    block: &Value,
-    content: &[u8],
-) -> Result<Vec<u8>, ThemeError> {
-    let data = crate::global_styles::data(ctx)?;
-    let mut allowed: Vec<&[u8]> = Vec::new();
-    if data["settings"]["position"]["sticky"] == serde_json::Value::Bool(true) {
-        allowed.push(b"sticky");
-    }
-    if data["settings"]["position"]["fixed"] == serde_json::Value::Bool(true) {
-        allowed.push(b"fixed");
-    }
-    // wp_unique_id( 'wp-container-' ).
-    ctx.theme_state().unique_id += 1;
-    let class_name = format!("wp-container-{}", ctx.theme_state().unique_id);
-    let selector = format!(".{class_name}");
-    let position =
-        |name: &str| style_engine::array_get(block, &["attrs", "style", "position", name]);
-    let position_type = match position("type") {
+type PositionDeclarations = Vec<Vec<(&'static str, Value)>>;
+
+/// block-supports/position.php::wp_get_position_support_styles (WordPress 7.2).
+fn position_support_rules(
+    position: Option<&wprs_php::PhpArray>,
+    allowed: &[&[u8]],
+) -> Result<Option<(Vec<u8>, PositionDeclarations)>, ThemeError> {
+    let Some(pos) = position else {
+        return Ok(None);
+    };
+    let position_type = match pos.get_bytes(b"type") {
         Some(Value::String(kind)) => kind.clone(),
-        None | Some(Value::Null) => Vec::new(),
-        Some(_) => return Ok(content.to_vec()),
+        _ => return Ok(None),
     };
     if !allowed.contains(&position_type.as_slice()) {
-        return Ok(content.to_vec());
+        return Ok(None);
     }
-    let mut rules: Vec<Vec<(&str, Value)>> = Vec::new();
+    let mut rules: Vec<Vec<(&'static str, Value)>> = Vec::new();
     for side in ["top", "right", "bottom", "left"] {
-        let Some(value) = position(side).filter(|v| !matches!(v, Value::Null)) else {
+        let Some(value) = pos
+            .get_bytes(side.as_bytes())
+            .filter(|v| !matches!(v, Value::Null))
+        else {
             continue;
         };
         let mut value = value.clone();
@@ -688,14 +740,102 @@ pub fn render_position<C: ThemeContext>(
         ("position", Value::String(position_type.clone())),
         ("z-index", Value::String(b"10".to_vec())),
     ]);
-    for rule in rules {
+    Ok(Some((position_type, rules)))
+}
+
+/// block-supports/position.php::wp_render_position_support, after the
+/// support check in the render filter (WordPress 7.2: adds viewport state support).
+pub fn render_position<C: ThemeContext>(
+    ctx: &mut C,
+    block: &Value,
+    content: &[u8],
+) -> Result<Vec<u8>, ThemeError> {
+    let Some(Value::Array(style_attr)) = style_engine::array_get(block, &["attrs", "style"]) else {
+        return Ok(content.to_vec());
+    };
+    let data = crate::global_styles::data(ctx)?;
+    let mut allowed: Vec<&[u8]> = Vec::new();
+    if data["settings"]["position"]["sticky"] == serde_json::Value::Bool(true) {
+        allowed.push(b"sticky");
+    }
+    if data["settings"]["position"]["fixed"] == serde_json::Value::Bool(true) {
+        allowed.push(b"fixed");
+    }
+    let queries = crate::theme_json::viewport_media_queries(&data["settings"]["viewport"], false);
+    // wp_unique_id( 'wp-container-' ).
+    ctx.theme_state().unique_id += 1;
+    let class_name = format!("wp-container-{}", ctx.theme_state().unique_id);
+    let selector = format!(".{class_name}");
+
+    let base_position = match style_attr.get_bytes(b"position") {
+        Some(Value::Array(pos)) => Some(pos),
+        _ => None,
+    };
+
+    // (rules_group, rule_declarations)
+    let mut all_rules: Vec<(String, Vec<(&'static str, Value)>)> = Vec::new();
+    let mut wrapper_classes: Vec<Vec<u8>> = Vec::new();
+    let has_base_styles =
+        if let Some((pos_type, rules)) = position_support_rules(base_position, &allowed)? {
+            for rule in rules {
+                all_rules.push((String::new(), rule));
+            }
+            wrapper_classes.push([b"is-position-".as_slice(), &pos_type].concat());
+            true
+        } else {
+            false
+        };
+
+    // WordPress 7.2: responsive viewport state position styles.
+    for (breakpoint, media_query) in queries.iter().map(|(b, q)| (*b, q.as_str())) {
+        let Some(Value::Array(vp_style)) = style_attr.get_bytes(breakpoint.as_bytes()) else {
+            continue;
+        };
+        let Some(Value::Array(vp_pos_style)) = vp_style.get_bytes(b"position") else {
+            continue;
+        };
+        if vp_pos_style.is_empty() {
+            continue;
+        }
+        let merged = if let Some(base) = base_position {
+            let mut m = base.clone();
+            for (k, v) in vp_pos_style.iter() {
+                m.insert(k.clone(), v.clone());
+            }
+            m
+        } else {
+            vp_pos_style.clone()
+        };
+        if let Some((pos_type, rules)) = position_support_rules(Some(&merged), &allowed)? {
+            let cls = [b"is-position-".as_slice(), &pos_type].concat();
+            if !wrapper_classes.contains(&cls) {
+                wrapper_classes.push(cls);
+            }
+            for rule in rules {
+                all_rules.push((media_query.to_string(), rule));
+            }
+        } else if has_base_styles {
+            // Viewport state can explicitly clear the inherited position type.
+            all_rules.push((
+                media_query.to_string(),
+                vec![("position", Value::String(b"static".to_vec()))],
+            ));
+        }
+    }
+
+    if all_rules.is_empty() {
+        return Ok(content.to_vec());
+    }
+    for (rules_group, rule) in all_rules {
         let declarations =
             style_engine::declarations_object(ctx, &style_engine::declarations_from(rule))?;
-        style_engine::store_rule(ctx, &selector, &declarations)?;
+        style_engine::store_grouped_rule(ctx, &selector, &rules_group, &declarations)?;
     }
     let mut tags = wprs_html::tag_processor::TagProcessor::new(content.to_vec());
     tags.next_tag(None);
     tags.add_class(class_name.as_bytes());
-    tags.add_class(&[b"is-position-".as_slice(), &position_type].concat());
+    for cls in &wrapper_classes {
+        tags.add_class(cls);
+    }
     Ok(tags.get_updated_html())
 }

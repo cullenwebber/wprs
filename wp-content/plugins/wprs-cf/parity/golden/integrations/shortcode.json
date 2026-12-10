@@ -1,0 +1,174 @@
+{
+    "id": "integrations/shortcode",
+    "results": [
+        {
+            "step": 0,
+            "call": "acf_add_local_field_group",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 1,
+            "call": "update_field",
+            "ret": "i:3;",
+            "json": 3,
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "update_field",
+            "ret": "i:5;",
+            "json": 5,
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "update_field",
+            "ret": "i:7;",
+            "json": 7,
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "update_field",
+            "ret": "i:9;",
+            "json": 9,
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "acf_shortcode",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "acf_shortcode",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "acf_shortcode",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "acf_bindings_flatten_value",
+            "ret": "s:9:\"red, blue\";",
+            "json": "red, blue",
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "acf_bindings_flatten_value",
+            "ret": "s:5:\"plain\";",
+            "json": "plain",
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "acf_bindings_flatten_value",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [
+            {
+                "object_id": "1",
+                "meta_key": "sc_allowed",
+                "meta_value": "Hello <b>world</b><script>alert(1)</script>"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "_sc_allowed",
+                "meta_value": "field_sc_allowed"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "sc_blocked",
+                "meta_value": "Secret"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "_sc_blocked",
+                "meta_value": "field_sc_blocked"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "sc_select",
+                "meta_value": "a"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "_sc_select",
+                "meta_value": "field_sc_select"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "sc_check",
+                "meta_value": "a:2:{i:0;s:1:\"r\";i:1;s:1:\"g\";}"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "_sc_check",
+                "meta_value": "field_sc_check"
+            }
+        ],
+        "termmeta": [],
+        "usermeta": [],
+        "commentmeta": [],
+        "terms": [],
+        "options": []
+    }
+}

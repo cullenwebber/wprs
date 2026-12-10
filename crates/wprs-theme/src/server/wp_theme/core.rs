@@ -47,6 +47,7 @@ const DEFAULT_THEMES: &[(&str, &str)] = &[
     ("twentytwentythree", "Twenty Twenty-Three"),
     ("twentytwentyfour", "Twenty Twenty-Four"),
     ("twentytwentyfive", "Twenty Twenty-Five"),
+    ("ipsum", "Ipsum"),
 ];
 
 /// A WP_Error with one or more codes.
@@ -582,7 +583,7 @@ impl WpTheme {
 
 /// PHP_VERSION the way wprs reports it for requirement checks.
 const PHP_VERSION: &str = "8.4.28";
-const WP_VERSION: &str = "7.1.4";
+const WP_VERSION: &str = "7.2";
 
 /// wp_is_block_theme()
 pub(crate) fn wp_is_block_theme(ctx: &mut Ctx) -> Result<bool> {

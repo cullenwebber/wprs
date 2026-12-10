@@ -67,6 +67,43 @@ fn parameter<'a>(matched: &'a Matched, query: &'a crate::params::Query, name: &s
         .unwrap_or_default()
 }
 
+fn build_plugin_block(name: &str, title: &str) -> PhpArray {
+    let mut b = PhpArray::new();
+    b.insert(key("api_version"), Value::Int(3));
+    b.insert(key("title"), text(title.as_bytes()));
+    b.insert(key("name"), text(name.as_bytes()));
+    b.insert(key("description"), text(title.as_bytes()));
+    b.insert(key("icon"), Value::Null);
+    b.insert(key("is_dynamic"), Value::Bool(true));
+    b.insert(key("category"), text(b"widgets"));
+    b.insert(key("attributes"), Value::Array(PhpArray::new()));
+    b.insert(key("provides_context"), Value::Array(PhpArray::new()));
+    b.insert(key("uses_context"), Value::Array(PhpArray::new()));
+    b.insert(key("supports"), Value::Array(PhpArray::new()));
+    b.insert(key("styles"), Value::Array(PhpArray::new()));
+    b.insert(key("variations"), Value::Array(PhpArray::new()));
+    b.insert(key("keywords"), Value::Array(PhpArray::new()));
+    b
+}
+
+fn find_plugin<C: RestContext>(
+    ctx: &C,
+    matched: &Matched,
+    query: &crate::params::Query,
+) -> Option<PhpArray> {
+    let namespace = parameter(matched, query, "namespace");
+    let name = parameter(matched, query, "name");
+    let target = format!(
+        "{}/{}",
+        String::from_utf8_lossy(namespace),
+        String::from_utf8_lossy(name)
+    );
+    ctx.plugin_dynamic_blocks()
+        .into_iter()
+        .find(|(n, _)| n == &target)
+        .map(|(n, t)| build_plugin_block(&n, &t))
+}
+
 fn find(matched: &Matched, query: &crate::params::Query) -> Option<&'static PhpArray> {
     let namespace = parameter(matched, query, "namespace");
     let name = parameter(matched, query, "name");
@@ -94,7 +131,10 @@ fn check_read<C: RestContext>(ctx: &mut C, check: &Check<'_>) -> Verdict {
             status: crate::auth_required_code(ctx),
         }));
     }
-    if check.route == ITEM && find(check.matched, check.query).is_none() {
+    if check.route == ITEM
+        && find(check.matched, check.query).is_none()
+        && find_plugin(ctx, check.matched, check.query).is_none()
+    {
         return Ok(Err(invalid_block()));
     }
     Ok(Ok(()))
@@ -193,14 +233,33 @@ fn items<C: RestContext>(ctx: &mut C, call: &Call<'_>) -> Outcome {
         }
         items.push(response.data);
     }
+    for (pname, ptitle) in ctx.plugin_dynamic_blocks() {
+        if !matches!(namespace, b"" | b"0")
+            && pname.as_bytes().split(|&b| b == b'/').next() != Some(namespace)
+        {
+            continue;
+        }
+        let block = build_plugin_block(&pname, &ptitle);
+        let mut response = prepare(ctx, call, &block)?;
+        if !response.links.is_empty() {
+            let links = crate::compact_links(ctx, &response.links)?;
+            if let Value::Array(data) = &mut response.data {
+                data.insert(key("_links"), links);
+            }
+        }
+        items.push(response.data);
+    }
     Ok(Ok(RestResponse::new(list(items))))
 }
 
 fn item<C: RestContext>(ctx: &mut C, call: &Call<'_>) -> Outcome {
-    let Some(block) = find(call.matched, call.query) else {
-        return Ok(Err(invalid_block()));
-    };
-    Ok(Ok(prepare(ctx, call, block)?))
+    if let Some(block) = find(call.matched, call.query) {
+        return Ok(Ok(prepare(ctx, call, block)?));
+    }
+    if let Some(block) = find_plugin(ctx, call.matched, call.query) {
+        return Ok(Ok(prepare(ctx, call, &block)?));
+    }
+    Ok(Err(invalid_block()))
 }
 
 pub(crate) fn handlers<C: RestContext>() -> Vec<Handler<C>> {

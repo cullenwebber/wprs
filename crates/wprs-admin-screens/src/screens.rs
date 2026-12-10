@@ -4,7 +4,7 @@ use wprs_runtime::admin::{
     comments_list, content_subdir, cron, customize, dashboard, edit, edit_form_blocks,
     iframe_assets, list_table, media, media_ajax, media_enqueue, menu, multisite_ops, options,
     page, permalink, profile, require_unhooked, routes, screens, site_health, terms, text,
-    theme_dir, theme_switch, themes, unsupported,
+    theme_dir, theme_switch, themes, unsupported, wprs_update,
 };
 
 #[path = "../../wprs-admin/src/screens/about.rs"]

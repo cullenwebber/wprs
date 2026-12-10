@@ -429,6 +429,11 @@ pub struct PostStatusRegistry {
 impl PostStatusRegistry {
     /// Initial `$wp_post_statuses` registered by WordPress 7.1.4 `create_initial_post_types()`.
     pub fn initial() -> Self {
+        static INITIAL: std::sync::OnceLock<PostStatusRegistry> = std::sync::OnceLock::new();
+        INITIAL.get_or_init(Self::build_initial).clone()
+    }
+
+    fn build_initial() -> Self {
         let mut r = Self::default();
         let mut insert_status = |name: &str,
                                  label: &str,

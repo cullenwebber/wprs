@@ -9,6 +9,8 @@
 #[path = "formatting.rs"]
 pub mod accents;
 pub mod avif;
+#[path = "media/client_side.rs"]
+pub mod client_side;
 #[path = "media/editor.rs"]
 pub mod editor;
 #[path = "media/embed.rs"]

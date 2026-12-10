@@ -263,7 +263,15 @@ fn prepare_type<C: RestContext>(
         ("template", list(Vec::new())),
         ("template_lock", Value::Bool(false)),
     ]);
-    let data = assoc(fields);
+    let mut data = assoc(fields);
+    let extra_type_fields = ctx.plugin_rest_type_fields(ty.name, edit)?;
+    if !extra_type_fields.is_empty()
+        && let Value::Array(ref mut map) = data
+    {
+        for (name, value) in extra_type_fields {
+            map.insert(Key::from_bytes(name.into_bytes()), value);
+        }
+    }
     let mut links = Links::new();
     let href = rest_url(ctx, b"wp/v2/types")?;
     add_link(&mut links, "collection", href, Vec::new());

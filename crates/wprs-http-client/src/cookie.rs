@@ -172,12 +172,24 @@ impl WpHttpCookie {
         }
         if let Some(ref path) = self.path {
             let req_path = parsed.path();
-            if !req_path.starts_with(path.as_str()) {
+            if !cookie_path_matches(req_path, path.as_str()) {
                 return false;
             }
         }
         true
     }
+}
+
+/// RFC 6265 Section 5.1.4 path-match: `cookie_path` matches `req_path` only when
+/// identical, `cookie_path` ends with `/`, or the next byte of `req_path` is `/`.
+fn cookie_path_matches(req_path: &str, cookie_path: &str) -> bool {
+    if req_path == cookie_path {
+        return true;
+    }
+    if !req_path.starts_with(cookie_path) {
+        return false;
+    }
+    cookie_path.ends_with('/') || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/')
 }
 
 /// Build the `Cookie` request header value from a slice of cookies.
@@ -191,5 +203,42 @@ pub fn build_cookie_header(cookies: &[WpHttpCookie], url: &str) -> Option<String
         None
     } else {
         Some(pairs.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_path_matching_enforces_rfc6265_segment_boundary() {
+        let cookie = WpHttpCookie {
+            name: "sid".into(),
+            value: "abc".into(),
+            domain: Some("example.com".into()),
+            path: Some("/app".into()),
+            host_only: true,
+            ..Default::default()
+        };
+        assert!(cookie.test("https://example.com/app"));
+        assert!(cookie.test("https://example.com/app/"));
+        assert!(cookie.test("https://example.com/app/profile"));
+        assert!(!cookie.test("https://example.com/app-evil"));
+        assert!(!cookie.test("https://example.com/application/login"));
+
+        let slash_cookie = WpHttpCookie {
+            path: Some("/app/".into()),
+            ..cookie.clone()
+        };
+        assert!(slash_cookie.test("https://example.com/app/"));
+        assert!(slash_cookie.test("https://example.com/app/profile"));
+        assert!(!slash_cookie.test("https://example.com/app"));
+
+        let root_cookie = WpHttpCookie {
+            path: Some("/".into()),
+            ..cookie
+        };
+        assert!(root_cookie.test("https://example.com/"));
+        assert!(root_cookie.test("https://example.com/anything"));
     }
 }

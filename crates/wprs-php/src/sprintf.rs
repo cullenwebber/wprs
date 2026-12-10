@@ -253,9 +253,13 @@ pub fn vsprintf(format: &[u8], args: &[Value]) -> Result<Vec<u8>, SprintfError> 
             }
         }
         // Width.
+        const MAX_SPRINTF_WIDTH: usize = 16 * 1024 * 1024;
         let mut width = 0usize;
         while let Some(d) = format.get(at).filter(|b| b.is_ascii_digit()) {
             width = width.saturating_mul(10).saturating_add((d - b'0') as usize);
+            if width > MAX_SPRINTF_WIDTH {
+                return Err(SprintfError::Format("Width too large".into()));
+            }
             at += 1;
         }
         // Precision.

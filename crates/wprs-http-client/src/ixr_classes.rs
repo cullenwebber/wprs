@@ -578,6 +578,9 @@ pub fn request_get_length(request: &Value) -> Value {
     Value::Int(prop(request, "xml").to_string_bytes().len() as i64)
 }
 
+/// Maximum container (`<array><data>` / `<struct>`) nesting depth allowed in XML-RPC payloads.
+pub const MAX_XMLRPC_NESTING_DEPTH: usize = 64;
+
 /// `IXR_Message`: an XML-RPC message and the expat handlers that fill it in.
 #[derive(Clone, Debug)]
 pub struct Message {
@@ -594,6 +597,8 @@ pub struct Message {
     current_tag_contents: Value,
     /// `unset( $this->_parser )` has run.
     parser_unset: bool,
+    /// Set when container nesting exceeds [`MAX_XMLRPC_NESTING_DEPTH`].
+    depth_exceeded: bool,
 }
 
 /// `base64_decode( $data )`, not strict: characters outside the alphabet are skipped.
@@ -650,6 +655,7 @@ impl Message {
             current_tag: Value::Null,
             current_tag_contents: Value::Null,
             parser_unset: false,
+            depth_exceeded: false,
         }
     }
 
@@ -711,6 +717,9 @@ impl Message {
 
     /// `tag_open( $parser, $tag, $attr )`.
     pub fn tag_open(&mut self, tag: &[u8]) {
+        if self.depth_exceeded {
+            return;
+        }
         self.current_tag_contents = Value::String(Vec::new());
         self.current_tag = Value::String(tag.to_vec());
         match tag {
@@ -718,10 +727,18 @@ impl Message {
                 self.message_type = Value::String(tag.to_vec());
             }
             b"data" => {
+                if self.arraystructs.len() >= MAX_XMLRPC_NESTING_DEPTH {
+                    self.depth_exceeded = true;
+                    return;
+                }
                 self.arraystructstypes.push("array");
                 self.arraystructs.push(PhpArray::new());
             }
             b"struct" => {
+                if self.arraystructs.len() >= MAX_XMLRPC_NESTING_DEPTH {
+                    self.depth_exceeded = true;
+                    return;
+                }
                 self.arraystructstypes.push("struct");
                 self.arraystructs.push(PhpArray::new());
             }
@@ -899,21 +916,23 @@ impl Message {
         }
         // The chunked read: the message is consumed before the parser finishes.
         self.message = Value::String(Vec::new());
+        self.depth_exceeded = false;
         let ok = {
             struct Feed<'a>(&'a mut Message, Option<Thrown>);
             impl crate::ixr::XmlHandler for Feed<'_> {
                 fn open(&mut self, name: &str) {
-                    if self.1.is_none() {
+                    if self.1.is_none() && !self.0.depth_exceeded {
                         self.0.tag_open(name.as_bytes());
                     }
                 }
                 fn text(&mut self, text: &[u8]) {
-                    if self.1.is_none() {
+                    if self.1.is_none() && !self.0.depth_exceeded {
                         self.0.cdata(text);
                     }
                 }
                 fn close(&mut self, name: &str) {
                     if self.1.is_none()
+                        && !self.0.depth_exceeded
                         && let Err(e) = self.0.tag_close(name.as_bytes())
                     {
                         self.1 = Some(e);
@@ -928,7 +947,7 @@ impl Message {
             ok
         };
         self.parser_unset = true;
-        if !ok {
+        if !ok || self.depth_exceeded {
             return Ok(false);
         }
         if self.message_type == Value::String(b"fault".to_vec()) {
@@ -954,5 +973,40 @@ impl Message {
             self.fault_string = string;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_nested_array_xml(depth: usize) -> Vec<u8> {
+        let mut xml =
+            b"<methodCall><methodName>pingback.ping</methodName><params><param><value>".to_vec();
+        for _ in 0..depth {
+            xml.extend_from_slice(b"<array><data><value>");
+        }
+        xml.extend_from_slice(b"<string>x</string>");
+        for _ in 0..depth {
+            xml.extend_from_slice(b"</value></data></array>");
+        }
+        xml.extend_from_slice(b"</value></param></params></methodCall>");
+        xml
+    }
+
+    #[test]
+    fn message_parse_enforces_nesting_depth_limit() {
+        let ok_xml = build_nested_array_xml(MAX_XMLRPC_NESTING_DEPTH);
+        let mut msg = Message::new(&Value::String(ok_xml));
+        assert!(msg.parse().unwrap());
+
+        let too_deep_xml = build_nested_array_xml(MAX_XMLRPC_NESTING_DEPTH + 1);
+        let mut msg = Message::new(&Value::String(too_deep_xml));
+        assert!(!msg.parse().unwrap());
+
+        // Extreme nesting (e.g., 2000 levels) must fail cleanly without stack overflow.
+        let extreme_xml = build_nested_array_xml(2000);
+        let mut msg = Message::new(&Value::String(extreme_xml));
+        assert!(!msg.parse().unwrap());
     }
 }

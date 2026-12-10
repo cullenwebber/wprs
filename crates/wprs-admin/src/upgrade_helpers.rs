@@ -1901,7 +1901,7 @@ pub fn upgrade_all<C: UpgradeDbContext>(ctx: &mut C, wp_db_version: i64) -> Resu
 
 /// `wp-admin/includes/upgrade.php::wp_upgrade()`.
 pub fn wp_upgrade<C: UpgradeDbContext>(ctx: &mut C) -> Result<(), ModelError> {
-    let wp_db_version: i64 = wprs_db::DB_VERSION.parse().unwrap_or(61833);
+    let wp_db_version: i64 = wprs_db::DB_VERSION.parse().unwrap_or(64486);
     let current_db_version = __get_option(ctx, "db_version")?.to_int();
     if wp_db_version == current_db_version {
         return Ok(());

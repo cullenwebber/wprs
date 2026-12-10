@@ -1037,3 +1037,151 @@ pub fn edit_user<C: UpgradeDbContext>(
 
     Ok(Value::Int(final_id))
 }
+
+/// Sends WordPress 7.2's automated security alert email via `wprs_mail::wp_mail()` when a
+/// new application password is created (`wp-includes/functions.php::wp_application_password_created_notification()`).
+///
+/// Honors `wp_send_application_password_created_email` (default `true`) and
+/// `wp_application_password_created_email` (`to`, `subject`, `message`, `headers`).
+pub fn wp_application_password_created_notification_mail<
+    C: UpgradeDbContext + wprs_mail::MailContext,
+>(
+    ctx: &mut C,
+    user_id: i64,
+    new_item: &PhpArray,
+) -> Result<bool, ModelError> {
+    use wprs_auth::class_wp_application_passwords::{
+        APPLICATION_PASSWORD_CREATED_EMAIL_SUBJECT, APPLICATION_PASSWORD_CREATED_EMAIL_TEMPLATE,
+    };
+    use wprs_mail::notify::{Quotes, wp_specialchars_decode};
+
+    let users_table = ctx.upgrade_table("users")?;
+    let rows = ctx.upgrade_query_rows(&format!(
+        "SELECT ID, user_login, user_email, display_name FROM {users_table} WHERE ID = {user_id} LIMIT 1"
+    ))?;
+    let Some(row) = rows.first() else {
+        return Ok(false);
+    };
+    let col = |idx: usize| -> String {
+        row.get(idx)
+            .and_then(|(_, v)| v.as_deref())
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
+    };
+    let user_login = col(1);
+    let user_email = col(2);
+    let display_name = col(3);
+
+    if user_email.trim().is_empty()
+        || !user_email.contains('@')
+        || !user_email
+            .split_once('@')
+            .is_some_and(|(l, d)| !l.is_empty() && d.contains('.') && !d.contains('@'))
+    {
+        return Ok(false);
+    }
+
+    let app_name = match new_item.get(&key("name")) {
+        Some(Value::String(b)) if !b.is_empty() => String::from_utf8_lossy(b).into_owned(),
+        _ => return Ok(false),
+    };
+
+    let mut user_props = PhpArray::new();
+    user_props.insert(key("ID"), Value::Int(user_id));
+    user_props.insert(key("user_login"), str_val(&user_login));
+    user_props.insert(key("user_email"), str_val(&user_email));
+    user_props.insert(key("display_name"), str_val(&display_name));
+    let user_val = Value::Object {
+        class: "WP_User".into(),
+        properties: user_props,
+    };
+    let item_val = Value::Array(new_item.clone());
+
+    let send = apply_filters(
+        ctx,
+        "wp_send_application_password_created_email",
+        Value::Bool(true),
+        &[user_val.clone(), item_val.clone()],
+    );
+    if !send.to_bool() {
+        return Ok(false);
+    }
+
+    let raw_blogname = wprs_options::get(ctx, "blogname", Some(str_val("")))?.to_string_bytes();
+    let site_name_bytes = wp_specialchars_decode(&raw_blogname, Quotes::Both);
+    let site_name = String::from_utf8_lossy(&site_name_bytes).into_owned();
+    let admin_email = String::from_utf8_lossy(
+        &wprs_options::get(ctx, "admin_email", Some(str_val("")))?.to_string_bytes(),
+    )
+    .into_owned();
+    let home_url = String::from_utf8_lossy(
+        &wprs_options::get(ctx, "home", Some(str_val("")))?.to_string_bytes(),
+    )
+    .into_owned();
+
+    let mut email_arr = PhpArray::new();
+    email_arr.insert(key("to"), str_val(&user_email));
+    email_arr.insert(
+        key("subject"),
+        str_val(APPLICATION_PASSWORD_CREATED_EMAIL_SUBJECT),
+    );
+    email_arr.insert(
+        key("message"),
+        str_val(APPLICATION_PASSWORD_CREATED_EMAIL_TEMPLATE),
+    );
+    email_arr.insert(key("headers"), str_val(""));
+
+    let filtered = apply_filters(
+        ctx,
+        "wp_application_password_created_email",
+        Value::Array(email_arr.clone()),
+        &[user_val, item_val],
+    );
+    let filtered_arr = match filtered {
+        Value::Array(arr) => arr,
+        _ => email_arr,
+    };
+
+    let field_str = |k: &str, fallback: &str| -> String {
+        filtered_arr
+            .get(&key(k))
+            .map(|v| String::from_utf8_lossy(&v.to_string_bytes()).into_owned())
+            .unwrap_or_else(|| fallback.to_owned())
+    };
+
+    let to = field_str("to", &user_email);
+    let subject_tpl = field_str("subject", APPLICATION_PASSWORD_CREATED_EMAIL_SUBJECT);
+    let raw_message = field_str("message", APPLICATION_PASSWORD_CREATED_EMAIL_TEMPLATE);
+    let headers = field_str("headers", "");
+
+    let message = raw_message
+        .replace("###USERNAME###", &display_name)
+        .replace("###APPLICATION_PASSWORD_NAME###", &app_name)
+        .replace("###ADMIN_EMAIL###", &admin_email)
+        .replace("###EMAIL###", &user_email)
+        .replace("###SITENAME###", &site_name)
+        .replace("###SITEURL###", &home_url);
+
+    let subject = if let Some(pos) = subject_tpl.find("%s") {
+        format!(
+            "{}{site_name}{}",
+            &subject_tpl[..pos],
+            &subject_tpl[pos + 2..]
+        )
+    } else {
+        subject_tpl
+    };
+
+    wprs_mail::wp_mail(
+        ctx,
+        str_val(&to),
+        str_val(&subject),
+        str_val(&message),
+        str_val(&headers),
+        Value::Array(PhpArray::new()),
+    )
+    .map(|v| v.to_bool())
+    .map_err(|_| {
+        ModelError::Unsupported("application password notification email (wp_mail refused)")
+    })
+}

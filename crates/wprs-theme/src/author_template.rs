@@ -67,13 +67,13 @@ fn php_str_truthy(s: &str) -> bool {
 fn escape_url<C: UrlContext>(ctx: &mut C, s: &str) -> String {
     esc_url(ctx, text(s), Value::Null, text("display"))
         .map(|v| String::from_utf8_lossy(&v.to_string_bytes()).into_owned())
-        .unwrap_or_else(|_| s.to_string())
+        .unwrap_or_default()
 }
 
 fn escape_attr<C: EscapeContext>(ctx: &mut C, s: &str) -> String {
     esc_attr(ctx, s.as_bytes())
         .map(|v| String::from_utf8_lossy(&v.to_string_bytes()).into_owned())
-        .unwrap_or_else(|_| s.to_string())
+        .unwrap_or_default()
 }
 
 fn find_user(env: &AuthorEnv, id: i64) -> Option<&AuthorUser> {

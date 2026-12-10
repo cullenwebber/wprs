@@ -25,10 +25,13 @@ use std::{
 };
 use wprs_cache::page_cache::{
     AcceptedEncodings, ContentEncoding, brotli_compress_bytes, compute_etag, gzip_compress_bytes,
+    if_none_match_matches,
 };
 
 /// Fast Brotli quality for static assets and combined bundles (cached in memory).
-const ASSET_BROTLI_QUALITY: u32 = 5;
+const ASSET_BROTLI_QUALITY: u32 = 4;
+/// Fast Gzip level for static assets and combined bundles (cached in memory).
+const ASSET_GZIP_LEVEL: u32 = 4;
 
 const ASSET_SHARDS: usize = 16;
 const ASSET_SHARD_MASK: usize = ASSET_SHARDS - 1;
@@ -92,6 +95,19 @@ fn decode_cow(path: &str) -> Option<Cow<'_, str>> {
     decode(path).map(Cow::Owned)
 }
 
+/// `/wp-content/plugins/<upstream-slug>/...` for a compiled-in plugin that
+/// declares that upstream folder name, as the path of its own folder.
+fn plugin_alias_path(path: &str) -> Option<String> {
+    alias_path_with(path, crate::plugin_folder_for_alias)
+}
+
+fn alias_path_with(path: &str, folder_for: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let rest = path.strip_prefix("/wp-content/plugins/")?;
+    let (segment, tail) = rest.split_once('/')?;
+    let folder = folder_for(segment)?;
+    Some(format!("/wp-content/plugins/{folder}/{tail}"))
+}
+
 fn decode(path: &str) -> Option<String> {
     if !path.as_bytes().contains(&b'%') {
         return Some(path.to_owned());
@@ -143,23 +159,26 @@ fn is_public_extension_asset(rest: &str) -> bool {
         return false;
     }
     let segments: Vec<&str> = rel.split('/').collect();
+    let in_assets = segments.first().copied() == Some("assets");
     if segments.iter().any(|seg| {
         seg.is_empty()
             || seg.starts_with('.')
-            || matches!(
-                *seg,
-                "src"
-                    | "target"
-                    | "tests"
-                    | "benches"
-                    | "examples"
-                    | "wprs-cf-json"
-                    | "acf-json"
-                    | "templates"
-                    | "parts"
-                    | "patterns"
-                    | "styles"
-            )
+            || (!in_assets
+                && matches!(
+                    *seg,
+                    "src"
+                        | "target"
+                        | "tests"
+                        | "benches"
+                        | "examples"
+                        | "wprs-cf-json"
+                        | "acf-json"
+                        | "templates"
+                        | "parts"
+                        | "patterns"
+                        | "styles"
+                        | "views"
+                ))
     }) {
         return false;
     }
@@ -253,6 +272,34 @@ fn cached_expires_header() -> HeaderValue {
     formatted
 }
 
+fn is_immutable_asset_extension(extension: &str) -> bool {
+    matches!(
+        extension,
+        "js" | "css"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "svg"
+            | "webp"
+            | "avif"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "ico"
+    )
+}
+
+fn is_immutable_asset_path(path: &str, ext_lower: &str) -> bool {
+    is_immutable_asset_extension(ext_lower)
+        && (path.starts_with("/wp-includes/")
+            || path.contains("/assets/client/")
+            || path.contains("/assets/fonts/"))
+}
+
+type EncodedVariant = Option<(Bytes, HeaderValue)>;
+
 #[derive(Clone)]
 struct CachedFileEntry {
     mtime: Option<SystemTime>,
@@ -260,15 +307,51 @@ struct CachedFileEntry {
     content_type: HeaderValue,
     content_length: HeaderValue,
     body: Bytes,
-    gzip: Option<Bytes>,
-    gzip_length: Option<HeaderValue>,
-    brotli: Option<Bytes>,
-    brotli_length: Option<HeaderValue>,
-    #[allow(dead_code)]
+    compressible: bool,
+    immutable_path: bool,
+    gzip: Arc<OnceLock<EncodedVariant>>,
+    brotli: Arc<OnceLock<EncodedVariant>>,
     etag: Arc<str>,
+    etag_header: HeaderValue,
     validated_at_ms: Arc<AtomicU64>,
     seq: u64,
-    byte_size: usize,
+    byte_size: Arc<AtomicUsize>,
+}
+
+impl CachedFileEntry {
+    fn get_or_init_gzip(&self, cache: Option<&AssetCache>) -> Option<&(Bytes, HeaderValue)> {
+        if !self.compressible {
+            return None;
+        }
+        self.gzip
+            .get_or_init(|| {
+                let gz = gzip_compress_bytes(&self.body, Compression::new(ASSET_GZIP_LEVEL))?;
+                let len = gz.len();
+                self.byte_size.fetch_add(len, Ordering::Relaxed);
+                if let Some(c) = cache {
+                    c.total_bytes.fetch_add(len, Ordering::Relaxed);
+                }
+                Some((gz, len.into()))
+            })
+            .as_ref()
+    }
+
+    fn get_or_init_brotli(&self, cache: Option<&AssetCache>) -> Option<&(Bytes, HeaderValue)> {
+        if !self.compressible {
+            return None;
+        }
+        self.brotli
+            .get_or_init(|| {
+                let br = brotli_compress_bytes(&self.body, ASSET_BROTLI_QUALITY)?;
+                let len = br.len();
+                self.byte_size.fetch_add(len, Ordering::Relaxed);
+                if let Some(c) = cache {
+                    c.total_bytes.fetch_add(len, Ordering::Relaxed);
+                }
+                Some((br, len.into()))
+            })
+            .as_ref()
+    }
 }
 
 type FileStamp = (PathBuf, Option<SystemTime>, u64);
@@ -426,9 +509,11 @@ impl AssetCache {
             return;
         }
         let start = self.evict_cursor.fetch_add(1, Ordering::Relaxed) & ASSET_SHARD_MASK;
-        for step in 0..ASSET_SHARDS {
-            if self.file_count.load(Ordering::Relaxed) < self.max_file_entries
-                && self.total_bytes.load(Ordering::Relaxed) + incoming_bytes <= self.max_total_bytes
+        for step in 0..(ASSET_SHARDS * 4) {
+            if self.file_count.load(Ordering::Relaxed) == 0
+                || (self.file_count.load(Ordering::Relaxed) < self.max_file_entries
+                    && self.total_bytes.load(Ordering::Relaxed) + incoming_bytes
+                        <= self.max_total_bytes)
             {
                 return;
             }
@@ -444,7 +529,7 @@ impl AssetCache {
                 && let Some(removed) = guard.remove(&oldest_key)
             {
                 self.file_count.fetch_sub(1, Ordering::Relaxed);
-                self.sub_bytes(removed.byte_size);
+                self.sub_bytes(removed.byte_size.load(Ordering::Relaxed));
             }
         }
     }
@@ -470,15 +555,15 @@ impl AssetCache {
     }
 
     fn put_file(&self, key: PathBuf, entry: CachedFileEntry) {
-        if entry.byte_size > MAX_CACHED_FILE_BYTES {
+        let new_bytes = entry.byte_size.load(Ordering::Relaxed);
+        if new_bytes > MAX_CACHED_FILE_BYTES {
             return;
         }
-        self.evict_files_if_needed(entry.byte_size);
+        self.evict_files_if_needed(new_bytes);
         let shard = &self.file_shards[shard_for_path(&key)];
         let mut guard = shard.entries.write().expect("asset shard lock");
-        let new_bytes = entry.byte_size;
         if let Some(prev) = guard.insert(key, entry) {
-            self.sub_bytes(prev.byte_size);
+            self.sub_bytes(prev.byte_size.load(Ordering::Relaxed));
         } else {
             self.file_count.fetch_add(1, Ordering::Relaxed);
         }
@@ -490,7 +575,7 @@ impl AssetCache {
         let mut guard = shard.entries.write().expect("asset shard lock");
         if let Some(removed) = guard.remove(key) {
             self.file_count.fetch_sub(1, Ordering::Relaxed);
-            self.sub_bytes(removed.byte_size);
+            self.sub_bytes(removed.byte_size.load(Ordering::Relaxed));
         }
     }
 
@@ -599,7 +684,15 @@ impl AssetCache {
                 .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
             return Some(response);
         }
-        Some(build_file_response(&cached, method, query, range, accepted))
+        Some(build_file_response(
+            &cached,
+            Some(self),
+            method,
+            query,
+            if_none_match,
+            range,
+            accepted,
+        ))
     }
 
     fn try_serve_combined_cached(
@@ -648,25 +741,96 @@ impl AssetCache {
     }
 }
 
-fn file_cache_control(query: &str) -> HeaderValue {
-    let has_ver = query
-        .split('&')
-        .any(|pair| pair.strip_prefix("ver=").is_some_and(|v| !v.is_empty()));
-    if has_ver {
+fn file_cache_control(immutable_path: bool, query: &str) -> HeaderValue {
+    let has_ver = !query.is_empty()
+        && query
+            .split('&')
+            .any(|pair| pair.strip_prefix("ver=").is_some_and(|v| !v.is_empty()));
+    if has_ver || immutable_path {
         HeaderValue::from_static("public, max-age=31536000, immutable")
     } else {
-        HeaderValue::from_static("public, max-age=3600")
+        HeaderValue::from_static("public, max-age=86400")
+    }
+}
+
+fn file_if_none_match_matches(if_none_match: &[u8], etag: &str) -> bool {
+    if_none_match_matches(if_none_match, etag)
+        || if_none_match_stripslashes_matches(if_none_match, etag)
+}
+
+fn is_svg_content_type(ct: &HeaderValue) -> bool {
+    ct.to_str().ok().is_some_and(|s| {
+        s.split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case("image/svg+xml")
+    })
+}
+
+fn apply_security_headers(headers: &mut axum::http::HeaderMap, content_type: &HeaderValue) {
+    headers.insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    if is_svg_content_type(content_type) {
+        headers.insert(
+            HeaderName::from_static("content-security-policy"),
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        );
+    }
+}
+
+fn safe_remote_content_type(remote_ct: Option<&str>, default_mime: &'static str) -> HeaderValue {
+    let Some(remote) = remote_ct else {
+        return HeaderValue::from_static(default_mime);
+    };
+    let remote_base = remote.split(';').next().unwrap_or("").trim();
+    let default_base = default_mime.split(';').next().unwrap_or("").trim();
+    if remote_base.eq_ignore_ascii_case(default_base) {
+        return HeaderValue::from_static(default_mime);
+    }
+    let is_active_type = remote_base.eq_ignore_ascii_case("text/html")
+        || remote_base.eq_ignore_ascii_case("application/xhtml+xml")
+        || remote_base.eq_ignore_ascii_case("image/svg+xml")
+        || remote_base.eq_ignore_ascii_case("text/javascript")
+        || remote_base.eq_ignore_ascii_case("application/javascript")
+        || remote_base.eq_ignore_ascii_case("application/x-javascript")
+        || remote_base.eq_ignore_ascii_case("text/ecmascript")
+        || remote_base.eq_ignore_ascii_case("application/ecmascript")
+        || remote_base.eq_ignore_ascii_case("text/xml")
+        || remote_base.eq_ignore_ascii_case("application/xml");
+    if is_active_type {
+        HeaderValue::from_static("application/octet-stream")
+    } else {
+        HeaderValue::from_static(default_mime)
     }
 }
 
 fn build_file_response(
     cached: &CachedFileEntry,
+    cache: Option<&AssetCache>,
     method: &str,
     query: &str,
+    if_none_match: Option<&[u8]>,
     range: Option<&[u8]>,
     accepted: AcceptedEncodings,
 ) -> Response {
-    let cache_control = file_cache_control(query);
+    let cache_control = file_cache_control(cached.immutable_path, query);
+    if range.is_none()
+        && let Some(inm) = if_none_match
+        && file_if_none_match_matches(inm, &cached.etag)
+    {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        let headers = response.headers_mut();
+        headers.insert(header::ETAG, cached.etag_header.clone());
+        headers.insert(header::CACHE_CONTROL, cache_control);
+        if cached.compressible && accepted.accepts_any() {
+            headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        }
+        return response;
+    }
     let length = cached.body.len();
     if let Some(range_header) = range {
         match parse_byte_range(range_header, length) {
@@ -686,11 +850,9 @@ fn build_file_response(
                     format!("bytes {start}-{end}/{length}").parse().unwrap(),
                 );
                 headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                headers.insert(header::ETAG, cached.etag_header.clone());
                 headers.insert(header::CACHE_CONTROL, cache_control);
-                headers.insert(
-                    HeaderName::from_static("x-content-type-options"),
-                    HeaderValue::from_static("nosniff"),
-                );
+                apply_security_headers(headers, &cached.content_type);
                 return response;
             }
             ParsedRange::Unsatisfiable => {
@@ -706,17 +868,13 @@ fn build_file_response(
             ParsedRange::Ignore => {}
         }
     }
-    let encoding = accepted.choose(cached.brotli.is_some(), cached.gzip.is_some());
+    let encoding = accepted.choose(cached.compressible, cached.compressible);
     let encoded_payload = match encoding {
         ContentEncoding::Brotli => cached
-            .brotli
-            .as_ref()
-            .zip(cached.brotli_length.as_ref())
+            .get_or_init_brotli(cache)
             .map(|(b, l)| (b, l, HeaderValue::from_static("br"))),
         ContentEncoding::Gzip => cached
-            .gzip
-            .as_ref()
-            .zip(cached.gzip_length.as_ref())
+            .get_or_init_gzip(cache)
             .map(|(b, l)| (b, l, HeaderValue::from_static("gzip"))),
         ContentEncoding::Identity => None,
     };
@@ -732,11 +890,9 @@ fn build_file_response(
         headers.insert(header::CONTENT_ENCODING, ce_header);
         headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
         headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        headers.insert(header::ETAG, cached.etag_header.clone());
         headers.insert(header::CACHE_CONTROL, cache_control);
-        headers.insert(
-            HeaderName::from_static("x-content-type-options"),
-            HeaderValue::from_static("nosniff"),
-        );
+        apply_security_headers(headers, &cached.content_type);
         return response;
     }
     let mut response = Response::new(if method == "HEAD" {
@@ -748,11 +904,9 @@ fn build_file_response(
     headers.insert(header::CONTENT_TYPE, cached.content_type.clone());
     headers.insert(header::CONTENT_LENGTH, cached.content_length.clone());
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(header::ETAG, cached.etag_header.clone());
     headers.insert(header::CACHE_CONTROL, cache_control);
-    headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
+    apply_security_headers(headers, &cached.content_type);
     response
 }
 
@@ -970,10 +1124,7 @@ fn serve_remote_upload(
         return Some(response);
     }
     let (bytes, ct) = storage.get(rel).ok()??;
-    let content_type = ct
-        .as_deref()
-        .and_then(|v| HeaderValue::from_str(v).ok())
-        .unwrap_or_else(|| HeaderValue::from_static(default_mime));
+    let content_type = safe_remote_content_type(ct.as_deref(), default_mime);
     let len = bytes.len();
     let mut response = Response::new(if method == "HEAD" {
         Body::empty()
@@ -981,7 +1132,7 @@ fn serve_remote_upload(
         Body::from(bytes)
     });
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, content_type);
+    headers.insert(header::CONTENT_TYPE, content_type.clone());
     headers.insert(
         header::CONTENT_LENGTH,
         HeaderValue::from_str(&len.to_string()).unwrap(),
@@ -990,10 +1141,7 @@ fn serve_remote_upload(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000"),
     );
-    headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
+    apply_security_headers(headers, &content_type);
     Some(response)
 }
 
@@ -1008,13 +1156,19 @@ pub fn serve_with_cache(
     range: Option<&[u8]>,
     accepted: AcceptedEncodings,
 ) -> Option<Response> {
-    let path = match decode(raw_path) {
-        Some(path) => path,
+    if !raw_path.as_bytes().contains(&b'%') && !is_asset_candidate(raw_path) {
+        return None;
+    }
+    let path = match decode_cow(raw_path) {
+        Some(path) => match plugin_alias_path(&path) {
+            Some(aliased) => Cow::Owned(aliased),
+            None => path,
+        },
         None if namespace(raw_path) => return Some(empty(StatusCode::NOT_FOUND)),
         None => return None,
     };
     if matches!(
-        path.as_str(),
+        path.as_ref(),
         "/wp-admin/load-scripts.php" | "/wp-admin/load-styles.php"
     ) {
         let asset_root = match cache {
@@ -1110,7 +1264,15 @@ pub fn serve_with_cache(
             .filter(|e| e.len == len && e.mtime == mtime)
             .cloned()
         {
-            return Some(build_file_response(&cached, method, query, range, accepted));
+            return Some(build_file_response(
+                &cached,
+                Some(asset_cache),
+                method,
+                query,
+                etag,
+                range,
+                accepted,
+            ));
         }
     }
 
@@ -1121,34 +1283,30 @@ pub fn serve_with_cache(
     let body = Bytes::from(raw_bytes);
     let content_type: HeaderValue = content_type_str.parse().unwrap();
     let content_length: HeaderValue = body.len().into();
-    let (gzip, brotli) = if is_compressible_extension(&ext_lower) {
-        (
-            gzip_compress_bytes(&body, Compression::new(5)),
-            brotli_compress_bytes(&body, ASSET_BROTLI_QUALITY),
-        )
-    } else {
-        (None, None)
-    };
-    let gzip_length = gzip.as_ref().map(|g| g.len().into());
-    let brotli_length = brotli.as_ref().map(|b| b.len().into());
-    let byte_size =
-        body.len() + gzip.as_ref().map_or(0, Bytes::len) + brotli.as_ref().map_or(0, Bytes::len);
+    let compressible = is_compressible_extension(&ext_lower);
+    let immutable_path = is_immutable_asset_path(&path, &ext_lower);
+    let etag_str = compute_etag(200, &body);
+    let etag_header: HeaderValue = etag_str.parse().unwrap();
+    let initial_bytes = body.len();
     let entry = CachedFileEntry {
         mtime,
         len,
         content_type,
         content_length,
-        etag: Arc::from(compute_etag(200, &body)),
+        etag: Arc::from(etag_str),
+        etag_header,
         validated_at_ms: Arc::new(AtomicU64::new(monotonic_ms())),
         body,
-        gzip,
-        gzip_length,
-        brotli,
-        brotli_length,
+        compressible,
+        immutable_path,
+        gzip: Arc::new(OnceLock::new()),
+        brotli: Arc::new(OnceLock::new()),
         seq: cache.map_or(0, AssetCache::next_seq),
-        byte_size,
+        byte_size: Arc::new(AtomicUsize::new(initial_bytes)),
     };
-    let response = build_file_response(&entry, method, query, range, accepted);
+    // Pass `None` for `cache` before `put_file` so any lazy encoding size is
+    // folded into `entry.byte_size` and accounted once by `put_file`.
+    let response = build_file_response(&entry, None, method, query, etag, range, accepted);
     if let Some(asset_cache) = cache {
         asset_cache.put_file(file, entry);
     }
@@ -1383,7 +1541,7 @@ fn combined(
     }
     let body = Bytes::from(out);
     let content_length: HeaderValue = body.len().into();
-    let gzip = gzip_compress_bytes(&body, Compression::new(5));
+    let gzip = gzip_compress_bytes(&body, Compression::new(ASSET_GZIP_LEVEL));
     let gzip_length = gzip.as_ref().map(|g| g.len().into());
     let brotli = brotli_compress_bytes(&body, ASSET_BROTLI_QUALITY);
     let brotli_length = brotli.as_ref().map(|b| b.len().into());
@@ -1421,7 +1579,7 @@ fn combined(
 /// assets (`crates/wprs/src/server/js_bundle.rs`).
 pub(crate) fn compress_js(body: &Bytes) -> (Option<Bytes>, Option<Bytes>) {
     (
-        gzip_compress_bytes(body, Compression::new(5)),
+        gzip_compress_bytes(body, Compression::new(ASSET_GZIP_LEVEL)),
         brotli_compress_bytes(body, ASSET_BROTLI_QUALITY),
     )
 }
@@ -1433,6 +1591,7 @@ pub(crate) fn read_script_bytes(cache: &AssetCache, path: &str, query: &str) -> 
     use wprs_php::{Key, Value};
 
     let decoded = decode(path)?;
+    let decoded = plugin_alias_path(&decoded).unwrap_or(decoded);
     if decoded == "/wp-admin/load-scripts.php" {
         let key = (cache.static_root.clone(), false, query.to_owned());
         if let Some(entry) = cache
@@ -1541,6 +1700,33 @@ pub(crate) fn read_script_bytes(cache: &AssetCache, path: &str, query: &str) -> 
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn upstream_plugin_folder_aliases_the_plugin_folder() {
+        let folder_for =
+            |segment: &str| (segment == "secure-custom-fields").then(|| "wprs-cf".to_string());
+        assert_eq!(
+            alias_path_with(
+                "/wp-content/plugins/secure-custom-fields/assets/build/js/acf.min.js",
+                folder_for
+            )
+            .as_deref(),
+            Some("/wp-content/plugins/wprs-cf/assets/build/js/acf.min.js")
+        );
+        assert_eq!(
+            alias_path_with("/wp-content/plugins/wprs-cf/assets/x.js", folder_for),
+            None
+        );
+        assert_eq!(
+            alias_path_with("/wp-content/themes/secure-custom-fields/x.js", folder_for),
+            None
+        );
+        assert_eq!(
+            alias_path_with("/wp-content/plugins/secure-custom-fields", folder_for),
+            None
+        );
+    }
+
     use super::*;
     fn serve(root: &Path, method: &str, path: &str) -> Option<Response> {
         super::serve(root, method, path, "", None, None)
@@ -1890,5 +2076,269 @@ mod tests {
         assert!(!public("/wp-content/themes/my-brand/acf-json/group.json"));
         assert!(!public("/wp-content/plugins/my-plugin/src/lib.rs"));
         assert!(!public("/wp-content/plugins/my-plugin/target/debug/out.js"));
+    }
+
+    #[tokio::test]
+    async fn static_files_emit_strong_etag_and_304_on_if_none_match() {
+        let site = Site::new();
+        let cache = AssetCache::new(&site.0);
+        let br_gzip = AcceptedEncodings::parse(Some(b"gzip, br"));
+
+        // Cold load populates cache and emits strong ETag.
+        let first = serve_with_cache(
+            &site.0,
+            Some(&cache),
+            "GET",
+            "/wp-includes/js/example.js",
+            "",
+            None,
+            None,
+            br_gzip,
+        )
+        .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first
+            .headers()
+            .get(header::ETAG)
+            .expect("ETag header present")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(etag.starts_with("\"wprs-") && etag.ends_with('"'));
+        // /wp-includes/ JS asset gets immutable Cache-Control even without ?ver=.
+        assert_eq!(
+            first.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+
+        // Warm edge hit with matching ETag returns 304 Not Modified with empty body.
+        for inm in [
+            etag.as_str(),
+            &format!("W/{etag}"),
+            &format!("\"other\", {etag}"),
+            "*",
+        ] {
+            let not_mod = cache
+                .try_serve_edge(
+                    "GET",
+                    "/wp-includes/js/example.js",
+                    "",
+                    Some(inm.as_bytes()),
+                    None,
+                    br_gzip,
+                )
+                .expect("warm 304 edge hit");
+            assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED, "inm={inm}");
+            assert_eq!(not_mod.headers()[header::ETAG], etag.as_str());
+            assert_eq!(
+                not_mod.headers()[header::CACHE_CONTROL],
+                "public, max-age=31536000, immutable"
+            );
+            assert!(
+                axum::body::to_bytes(not_mod.into_body(), 1024)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+
+        // Non-matching ETag returns full 200 OK.
+        let mismatch = cache
+            .try_serve_edge(
+                "GET",
+                "/wp-includes/js/example.js",
+                "",
+                Some(b"\"stale-etag\""),
+                None,
+                br_gzip,
+            )
+            .expect("warm 200 mismatch");
+        assert_eq!(mismatch.status(), StatusCode::OK);
+
+        // Unversioned theme CSS gets 24h Cache-Control; ?ver= or /assets/client/ gets immutable.
+        assert_eq!(
+            file_cache_control(
+                is_immutable_asset_path("/wp-content/themes/my-theme/style.css", "css"),
+                ""
+            ),
+            "public, max-age=86400"
+        );
+        assert_eq!(
+            file_cache_control(
+                is_immutable_asset_path("/wp-content/themes/my-theme/style.css", "css"),
+                "ver=1.2.3"
+            ),
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(
+            file_cache_control(
+                is_immutable_asset_path(
+                    "/wp-content/plugins/wprs-commerce/assets/client/blocks/cart.js",
+                    "js"
+                ),
+                ""
+            ),
+            "public, max-age=31536000, immutable"
+        );
+    }
+
+    #[tokio::test]
+    async fn asset_cache_lazy_compression_only_encodes_requested_variant() {
+        let site = Site::new();
+        let big_js = "function lazyCompress() { return 'fast'; }\n".repeat(40);
+        fs::write(site.0.join("wp-includes/js/lazy.js"), big_js.as_bytes()).unwrap();
+        let cache = AssetCache::new(&site.0);
+
+        // Identity load does not populate gzip or brotli variants.
+        let _ = serve_with_cache(
+            &site.0,
+            Some(&cache),
+            "GET",
+            "/wp-includes/js/lazy.js",
+            "",
+            None,
+            None,
+            AcceptedEncodings::IDENTITY,
+        )
+        .unwrap();
+        let file = site.0.join("wp-includes/js/lazy.js");
+        let entry = cache.file_shards[shard_for_path(&file)]
+            .entries
+            .read()
+            .unwrap()
+            .get(&file)
+            .cloned()
+            .unwrap();
+        assert!(entry.gzip.get().is_none());
+        assert!(entry.brotli.get().is_none());
+
+        // Brotli request initializes only brotli, leaving gzip unallocated.
+        let br_resp = cache
+            .try_serve_edge(
+                "GET",
+                "/wp-includes/js/lazy.js",
+                "",
+                None,
+                None,
+                AcceptedEncodings::parse(Some(b"gzip, br")),
+            )
+            .unwrap();
+        assert_eq!(br_resp.headers()[header::CONTENT_ENCODING], "br");
+        assert!(entry.brotli.get().is_some());
+        assert!(entry.gzip.get().is_none());
+
+        // Subsequent gzip-only request lazily initializes gzip.
+        let gz_resp = cache
+            .try_serve_edge(
+                "GET",
+                "/wp-includes/js/lazy.js",
+                "",
+                None,
+                None,
+                AcceptedEncodings::parse(Some(b"gzip")),
+            )
+            .unwrap();
+        assert_eq!(gz_resp.headers()[header::CONTENT_ENCODING], "gzip");
+        assert!(entry.gzip.get().is_some());
+    }
+
+    #[test]
+    fn svg_responses_include_sandbox_csp_and_views_dir_is_blocked() {
+        let site = Site::new();
+        let uploads = site.0.join("wp-content/uploads/2026");
+        fs::create_dir_all(&uploads).unwrap();
+        let svg_body =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".repeat(10);
+        fs::write(uploads.join("logo.svg"), svg_body.as_bytes()).unwrap();
+
+        // Identity response
+        let resp = super::serve(
+            &site.0,
+            "GET",
+            "/wp-content/uploads/2026/logo.svg",
+            "",
+            None,
+            None,
+        )
+        .expect("svg served");
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            resp.headers()["content-security-policy"],
+            "default-src 'none'; sandbox"
+        );
+
+        // Compressed response
+        let gz_resp = serve_with_cache(
+            &site.0,
+            None,
+            "GET",
+            "/wp-content/uploads/2026/logo.svg",
+            "",
+            None,
+            None,
+            AcceptedEncodings::parse(Some(b"gzip")),
+        )
+        .expect("gzipped svg served");
+        assert_eq!(
+            gz_resp.headers()["content-security-policy"],
+            "default-src 'none'; sandbox"
+        );
+
+        // Range response
+        let range_resp = super::serve(
+            &site.0,
+            "GET",
+            "/wp-content/uploads/2026/logo.svg",
+            "",
+            None,
+            Some(b"bytes=0-15"),
+        )
+        .expect("ranged svg served");
+        assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            range_resp.headers()["content-security-policy"],
+            "default-src 'none'; sandbox"
+        );
+
+        // Non-SVG image does not receive sandbox CSP
+        fs::write(uploads.join("pic.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let png_resp = super::serve(
+            &site.0,
+            "GET",
+            "/wp-content/uploads/2026/pic.png",
+            "",
+            None,
+            None,
+        )
+        .expect("png served");
+        assert!(png_resp.headers().get("content-security-policy").is_none());
+
+        // Remote upload Content-Type cannot override extension with active types
+        assert_eq!(
+            safe_remote_content_type(Some("text/html; charset=utf-8"), "image/png"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            safe_remote_content_type(Some("image/svg+xml"), "image/png"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            safe_remote_content_type(Some("application/javascript"), "image/jpeg"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            safe_remote_content_type(Some("image/png"), "image/png"),
+            "image/png"
+        );
+        assert_eq!(
+            safe_remote_content_type(Some("binary/octet-stream"), "image/png"),
+            "image/png"
+        );
+
+        // Extension `views/` directories are private
+        assert!(!public("/wp-content/themes/mytheme/views/index.txt"));
+        assert!(!public("/wp-content/plugins/myplugin/views/template.json"));
+        assert!(public("/wp-content/themes/mytheme/assets/views/icon.svg"));
     }
 }

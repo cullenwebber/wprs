@@ -1127,6 +1127,113 @@ impl WpRestMetaFields for WpRestPostMetaFields {
     }
 }
 
+/// Port of `WP_REST_Revision_Meta_Fields` from
+/// `wp-includes/rest-api/fields/class-wp-rest-revision-meta-fields.php` (`@since 7.2.0`).
+///
+/// Exposes only registered post meta keys whose `revisions_enabled` flag is
+/// truthy (matching `wp_post_revision_meta_keys( $post_type )`) when reading
+/// revision meta.
+#[derive(Clone, Debug)]
+pub struct WpRestRevisionMetaFields {
+    pub post_type: String,
+}
+
+impl WpRestRevisionMetaFields {
+    /// `WP_REST_Revision_Meta_Fields::__construct( $post_type )`.
+    pub fn new(post_type: impl Into<String>) -> Self {
+        Self {
+            post_type: post_type.into(),
+        }
+    }
+
+    pub fn get_meta_type(&self) -> &str {
+        "post"
+    }
+
+    pub fn get_meta_subtype(&self) -> &str {
+        &self.post_type
+    }
+
+    pub fn get_rest_field_type(&self) -> &str {
+        &self.post_type
+    }
+
+    /// Returns the revisioned meta keys registered for `post_type`, passed
+    /// through the `wp_post_revision_meta_keys` filter.
+    pub fn revisioned_meta_keys<C: RestMetaFieldsContext>(&self, ctx: &mut C) -> Vec<Vec<u8>> {
+        let mut meta_keys = get_registered_meta_keys(ctx, "post", "");
+        if !self.post_type.is_empty() && self.post_type != "0" {
+            let sub_keys = get_registered_meta_keys(ctx, "post", &self.post_type);
+            meta_keys = array_merge(&meta_keys, &sub_keys);
+        }
+        let mut revisioned = PhpArray::new();
+        let mut idx = 0i64;
+        for (k, v) in meta_keys.iter() {
+            if let Value::Array(args) = v
+                && args
+                    .get_bytes(b"revisions_enabled")
+                    .is_some_and(Value::to_bool)
+            {
+                let name = match k {
+                    Key::String(b) => b.clone(),
+                    Key::Int(n) => n.to_string().into_bytes(),
+                };
+                revisioned.insert(Key::Int(idx), Value::String(name));
+                idx += 1;
+            }
+        }
+        let filtered = wprs_hooks::apply_filters(
+            ctx,
+            "wp_post_revision_meta_keys",
+            Value::Array(revisioned),
+            &[text(&self.post_type)],
+        );
+        let Value::Array(arr) = filtered else {
+            return Vec::new();
+        };
+        arr.iter()
+            .filter_map(|(_, v)| match v {
+                Value::String(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl WpRestMetaFields for WpRestRevisionMetaFields {
+    fn php_class_name(&self) -> &str {
+        "WP_REST_Revision_Meta_Fields"
+    }
+
+    fn get_meta_type(&self) -> &str {
+        WpRestRevisionMetaFields::get_meta_type(self)
+    }
+
+    fn get_meta_subtype(&self) -> &str {
+        WpRestRevisionMetaFields::get_meta_subtype(self)
+    }
+
+    fn get_rest_field_type(&self) -> &str {
+        WpRestRevisionMetaFields::get_rest_field_type(self)
+    }
+
+    fn get_registered_fields<C: RestMetaFieldsContext>(&self, ctx: &mut C) -> PhpArray {
+        let revisioned = self.revisioned_meta_keys(ctx);
+        let parent = WpRestPostMetaFields::new(self.post_type.clone()).get_registered_fields(ctx);
+        let mut out = PhpArray::new();
+        for (k, v) in parent.iter() {
+            let name = match k {
+                Key::String(b) => b.as_slice(),
+                Key::Int(_) => continue,
+            };
+            if revisioned.iter().any(|rk| rk.as_slice() == name) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+}
+
 /// Port of `WP_REST_Term_Meta_Fields` from
 /// `wp-includes/rest-api/fields/class-wp-rest-term-meta-fields.php`.
 #[derive(Clone, Debug)]

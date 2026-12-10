@@ -2,7 +2,7 @@
 //! `wp_is_application_passwords_supported` / `wp_authenticate_application_password`.
 
 use base64::Engine as _;
-use wprs_hooks::{HookContext, do_action};
+use wprs_hooks::{HookContext, apply_filters, do_action};
 use wprs_php::{Key, PhpArray, Value};
 
 use crate::fast_hash::{wp_fast_hash, wp_verify_fast_hash};
@@ -34,6 +34,40 @@ impl AppPasswordError {
     }
 }
 
+/// Minimal user metadata needed by [`wp_application_password_created_notification`] (`@since 7.2.0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPasswordUserInfo {
+    pub id: i64,
+    pub display_name: String,
+    pub user_email: String,
+    pub user_login: String,
+}
+
+/// Prepared security notification email sent when an application password is created (`@since 7.2.0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPasswordCreatedEmail {
+    pub to: String,
+    pub subject: String,
+    pub message: String,
+    pub headers: String,
+}
+
+/// Default subject template for WordPress 7.2's `wp_application_password_created_notification()`.
+pub const APPLICATION_PASSWORD_CREATED_EMAIL_SUBJECT: &str = "[%s] Application Password Created";
+
+/// Default message body template for WordPress 7.2's `wp_application_password_created_notification()`.
+pub const APPLICATION_PASSWORD_CREATED_EMAIL_TEMPLATE: &str = "Hi ###USERNAME###,\n\n\
+A new application password was added to your account on ###SITENAME###. This password allows access to your account via the REST API.\n\n\
+If you did not expect this, please contact the Site Administrator at\n\
+###ADMIN_EMAIL###\n\n\
+Application password name: ###APPLICATION_PASSWORD_NAME###\n\
+Site: ###SITEURL###\n\n\
+You can manage your application passwords in your account settings.\n\n\
+This email has been sent to ###EMAIL###\n\n\
+Regards,\n\
+All at ###SITENAME###\n\
+###SITEURL###";
+
 /// Persistence and environment hooks required by [`WpApplicationPasswords`].
 pub trait AppPasswordStore: HookContext {
     /// `get_user_meta( $user_id, '_application_passwords', true )`.
@@ -51,6 +85,42 @@ pub trait AppPasswordStore: HookContext {
     /// Look up user ID by `user_login` or `user_email`.
     /// Returns `(user_id, matched_by_email)`.
     fn lookup_app_password_user(&mut self, username: &str) -> Result<Option<i64>, String>;
+
+    /// Look up user info (`get_userdata( $user_id )`) for the WP 7.2 creation email alert.
+    ///
+    /// Default returns `Ok(None)` so existing store adapters without mail wiring continue
+    /// to compile without breaking changes.
+    fn get_app_password_user_info(
+        &mut self,
+        _user_id: i64,
+    ) -> Result<Option<AppPasswordUserInfo>, String> {
+        Ok(None)
+    }
+
+    /// Site title (`get_option( 'blogname' )`) for the WP 7.2 creation email alert.
+    fn app_passwords_site_name(&mut self) -> String {
+        String::new()
+    }
+
+    /// Site admin email (`get_option( 'admin_email' )`) for the WP 7.2 creation email alert.
+    fn app_passwords_admin_email(&mut self) -> String {
+        String::new()
+    }
+
+    /// Site home URL (`home_url()`) for the WP 7.2 creation email alert.
+    fn app_passwords_home_url(&mut self) -> String {
+        String::new()
+    }
+
+    /// Dispatch the prepared notification email via `wp_mail()`.
+    ///
+    /// Default is a no-op returning `Ok(false)`.
+    fn send_app_password_email(
+        &mut self,
+        _email: &AppPasswordCreatedEmail,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// `wp_get_environment_type()` from `WP_ENVIRONMENT_TYPE` (default `"production"`).
@@ -290,6 +360,10 @@ impl WpApplicationPasswords {
                 Value::Array(args),
             ],
         );
+
+        // WordPress 7.2 default-filters.php hooks wp_application_password_created_notification()
+        // onto wp_create_application_password. Best-effort: mail failure never rolls back creation.
+        let _ = wp_application_password_created_notification(ctx, user_id, &item);
 
         Ok((new_password, item))
     }
@@ -631,11 +705,174 @@ fn random_uuid4() -> Result<String, AppPasswordError> {
     ))
 }
 
+/// Sends an automated security alert email to a user when a new application password is created.
+///
+/// Port of WordPress 7.2 `wp-includes/functions.php::wp_application_password_created_notification()`.
+///
+/// Honors both WordPress 7.2 filters:
+/// - `wp_send_application_password_created_email` (default `true`; receives `($send, $user, $new_item)`)
+/// - `wp_application_password_created_email` (receives `($email, $user, $new_item)` where `$email`
+///   has `to`, `subject`, `message`, `headers`).
+pub fn wp_application_password_created_notification<C: AppPasswordStore>(
+    ctx: &mut C,
+    user_id: i64,
+    new_item: &PhpArray,
+) -> Result<Option<AppPasswordCreatedEmail>, String> {
+    let Some(user) = ctx.get_app_password_user_info(user_id)? else {
+        return Ok(None);
+    };
+
+    if !is_valid_email(&user.user_email) {
+        return Ok(None);
+    }
+
+    let Some(app_name) = item_str(new_item, "name").filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+
+    let mut user_props = PhpArray::new();
+    user_props.insert(key("ID"), Value::Int(user.id));
+    user_props.insert(
+        key("display_name"),
+        Value::String(user.display_name.as_bytes().to_vec()),
+    );
+    user_props.insert(
+        key("user_email"),
+        Value::String(user.user_email.as_bytes().to_vec()),
+    );
+    user_props.insert(
+        key("user_login"),
+        Value::String(user.user_login.as_bytes().to_vec()),
+    );
+    let user_val = Value::Object {
+        class: "WP_User".into(),
+        properties: user_props,
+    };
+    let item_val = Value::Array(new_item.clone());
+
+    let send = apply_filters(
+        ctx,
+        "wp_send_application_password_created_email",
+        Value::Bool(true),
+        &[user_val.clone(), item_val.clone()],
+    );
+    if !send.to_bool() {
+        return Ok(None);
+    }
+
+    let raw_site_name = ctx.app_passwords_site_name();
+    let site_name = decode_specialchars_quotes(&raw_site_name);
+    let admin_email = ctx.app_passwords_admin_email();
+    let home_url = ctx.app_passwords_home_url();
+
+    let mut email_arr = PhpArray::new();
+    email_arr.insert(
+        key("to"),
+        Value::String(user.user_email.as_bytes().to_vec()),
+    );
+    email_arr.insert(
+        key("subject"),
+        Value::String(
+            APPLICATION_PASSWORD_CREATED_EMAIL_SUBJECT
+                .as_bytes()
+                .to_vec(),
+        ),
+    );
+    email_arr.insert(
+        key("message"),
+        Value::String(
+            APPLICATION_PASSWORD_CREATED_EMAIL_TEMPLATE
+                .as_bytes()
+                .to_vec(),
+        ),
+    );
+    email_arr.insert(key("headers"), Value::String(Vec::new()));
+
+    let filtered = apply_filters(
+        ctx,
+        "wp_application_password_created_email",
+        Value::Array(email_arr.clone()),
+        &[user_val, item_val],
+    );
+
+    let filtered_arr = match filtered {
+        Value::Array(arr) => arr,
+        _ => email_arr,
+    };
+
+    let to = item_str(&filtered_arr, "to").unwrap_or_else(|| user.user_email.clone());
+    let subject_tpl = item_str(&filtered_arr, "subject")
+        .unwrap_or_else(|| APPLICATION_PASSWORD_CREATED_EMAIL_SUBJECT.to_owned());
+    let raw_message = item_str(&filtered_arr, "message")
+        .unwrap_or_else(|| APPLICATION_PASSWORD_CREATED_EMAIL_TEMPLATE.to_owned());
+    let headers = item_str(&filtered_arr, "headers").unwrap_or_default();
+
+    let message = raw_message
+        .replace("###USERNAME###", &user.display_name)
+        .replace("###APPLICATION_PASSWORD_NAME###", &app_name)
+        .replace("###ADMIN_EMAIL###", &admin_email)
+        .replace("###EMAIL###", &user.user_email)
+        .replace("###SITENAME###", &site_name)
+        .replace("###SITEURL###", &home_url);
+
+    let subject = sprintf_single_str(&subject_tpl, &site_name);
+
+    let email = AppPasswordCreatedEmail {
+        to,
+        subject,
+        message,
+        headers,
+    };
+
+    ctx.send_app_password_email(&email)?;
+
+    Ok(Some(email))
+}
+
+fn is_valid_email(email: &str) -> bool {
+    let trimmed = email.trim();
+    if trimmed.len() < 3 || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+fn decode_specialchars_quotes(input: &str) -> String {
+    input
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn sprintf_single_str(template: &str, arg: &str) -> String {
+    if let Some(pos) = template.find("%s") {
+        let mut out = String::with_capacity(template.len() + arg.len());
+        out.push_str(&template[..pos]);
+        out.push_str(arg);
+        out.push_str(&template[pos + 2..]);
+        out
+    } else {
+        template.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use wprs_hooks::Hooks;
+    use std::sync::Arc;
+    use wprs_hooks::{Callback, Hooks};
 
     #[derive(Default)]
     struct MemStore {
@@ -645,6 +882,11 @@ mod tests {
         now: i64,
         ip: Option<String>,
         users: HashMap<String, i64>,
+        user_infos: HashMap<i64, AppPasswordUserInfo>,
+        site_name: String,
+        admin_email: String,
+        home_url: String,
+        sent_emails: Vec<AppPasswordCreatedEmail>,
     }
 
     impl HookContext for MemStore {
@@ -680,6 +922,28 @@ mod tests {
         }
         fn lookup_app_password_user(&mut self, username: &str) -> Result<Option<i64>, String> {
             Ok(self.users.get(username).copied())
+        }
+        fn get_app_password_user_info(
+            &mut self,
+            user_id: i64,
+        ) -> Result<Option<AppPasswordUserInfo>, String> {
+            Ok(self.user_infos.get(&user_id).cloned())
+        }
+        fn app_passwords_site_name(&mut self) -> String {
+            self.site_name.clone()
+        }
+        fn app_passwords_admin_email(&mut self) -> String {
+            self.admin_email.clone()
+        }
+        fn app_passwords_home_url(&mut self) -> String {
+            self.home_url.clone()
+        }
+        fn send_app_password_email(
+            &mut self,
+            email: &AppPasswordCreatedEmail,
+        ) -> Result<bool, String> {
+            self.sent_emails.push(email.clone());
+            Ok(true)
         }
     }
 
@@ -813,6 +1077,144 @@ mod tests {
             b"FastAppPass1234567890123",
             &fast
         ));
+    }
+
+    fn store_with_user() -> MemStore {
+        let mut store = MemStore {
+            now: 1_700_000_000,
+            site_name: "Tom &amp; Jerry&#039;s Blog".into(),
+            admin_email: "admin@example.com".into(),
+            home_url: "https://example.com".into(),
+            ..Default::default()
+        };
+        store.user_infos.insert(
+            7,
+            AppPasswordUserInfo {
+                id: 7,
+                display_name: "Alice Example".into(),
+                user_email: "alice@example.com".into(),
+                user_login: "alice".into(),
+            },
+        );
+        store
+    }
+
+    #[test]
+    fn create_application_password_sends_wp_7_2_security_alert_email() {
+        let mut store = store_with_user();
+        let (_plain, _item) =
+            WpApplicationPasswords::create_and_save(&mut store, 7, "Mobile Sync", "").unwrap();
+
+        assert_eq!(store.sent_emails.len(), 1);
+        let email = &store.sent_emails[0];
+        assert_eq!(email.to, "alice@example.com");
+        assert_eq!(
+            email.subject,
+            "[Tom & Jerry's Blog] Application Password Created"
+        );
+        assert!(email.message.contains("Hi Alice Example,"));
+        assert!(email.message.contains(
+            "A new application password was added to your account on Tom & Jerry's Blog. This password allows access to your account via the REST API."
+        ));
+        assert!(email.message.contains("admin@example.com"));
+        assert!(
+            email
+                .message
+                .contains("Application password name: Mobile Sync")
+        );
+        assert!(email.message.contains("Site: https://example.com"));
+        assert!(
+            email
+                .message
+                .contains("This email has been sent to alice@example.com")
+        );
+        assert!(email.headers.is_empty());
+    }
+
+    #[test]
+    fn send_filter_false_suppresses_application_password_email() {
+        let mut store = store_with_user();
+        store.hooks.add(
+            "wp_send_application_password_created_email",
+            "suppress",
+            10,
+            Callback {
+                function: Arc::new(|_ctx, _args| Value::Bool(false)),
+                accepted_args: 3,
+            },
+        );
+
+        let (_plain, _item) =
+            WpApplicationPasswords::create_and_save(&mut store, 7, "CI Token", "").unwrap();
+        assert!(store.sent_emails.is_empty());
+    }
+
+    #[test]
+    fn email_filter_customizes_to_subject_message_and_headers() {
+        let mut store = store_with_user();
+        store.hooks.add(
+            "wp_application_password_created_email",
+            "customize",
+            10,
+            Callback {
+                function: Arc::new(|_ctx, args| {
+                    let mut arr = match args.first() {
+                        Some(Value::Array(a)) => a.clone(),
+                        _ => PhpArray::new(),
+                    };
+                    arr.insert(key("to"), Value::String(b"security@example.com".to_vec()));
+                    arr.insert(
+                        key("subject"),
+                        Value::String(b"Alert (%s): New App Password".to_vec()),
+                    );
+                    arr.insert(
+                        key("message"),
+                        Value::String(
+                            b"User ###USERNAME### created ###APPLICATION_PASSWORD_NAME### on ###SITEURL###"
+                                .to_vec(),
+                        ),
+                    );
+                    arr.insert(
+                        key("headers"),
+                        Value::String(b"X-Security-Alert: 1".to_vec()),
+                    );
+                    Value::Array(arr)
+                }),
+                accepted_args: 3,
+            },
+        );
+
+        let (_plain, _item) =
+            WpApplicationPasswords::create_and_save(&mut store, 7, "Deploy Bot", "").unwrap();
+        assert_eq!(store.sent_emails.len(), 1);
+        let email = &store.sent_emails[0];
+        assert_eq!(email.to, "security@example.com");
+        assert_eq!(
+            email.subject,
+            "Alert (Tom & Jerry's Blog): New App Password"
+        );
+        assert_eq!(
+            email.message,
+            "User Alice Example created Deploy Bot on https://example.com"
+        );
+        assert_eq!(email.headers, "X-Security-Alert: 1");
+    }
+
+    #[test]
+    fn invalid_email_or_missing_user_skips_notification() {
+        let mut store = store_with_user();
+        store.user_infos.insert(
+            8,
+            AppPasswordUserInfo {
+                id: 8,
+                display_name: "Bad Email".into(),
+                user_email: "not-an-email".into(),
+                user_login: "bademail".into(),
+            },
+        );
+        WpApplicationPasswords::create_and_save(&mut store, 8, "App 1", "").unwrap();
+        WpApplicationPasswords::create_and_save(&mut store, 999, "App 2", "").unwrap();
+        assert!(store.sent_emails.is_empty());
     }
 
     #[test]

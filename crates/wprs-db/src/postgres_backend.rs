@@ -14,17 +14,26 @@ use crate::dialect::{
 use crate::params::{DbParam, QueryOutcome};
 use rustls::{ClientConfig as RustlsConfig, RootCertStore};
 use std::{
+    collections::HashMap,
     future::Future,
     sync::{Arc, Condvar, Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 use tokio::runtime::{Builder as RtBuilder, Handle, Runtime};
 use tokio_postgres::{
-    Client, Config as PgConfig, NoTls, Row as PgRow,
+    Client, Config as PgConfig, NoTls, Row as PgRow, Statement,
+    config::SslMode as TokioSslMode,
     types::{FromSql, ToSql, Type},
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 use url::Url;
+
+/// Maximum prepared statements cached per pooled PostgreSQL connection.
+const PG_STMT_CACHE_CAPACITY: usize = 256;
+/// Maximum cached MySQL->PostgreSQL SQL translations per pooled connection.
+const MAX_TRANSLATE_CACHE_ENTRIES: usize = 512;
+/// Skip caching translations and prepared statements for very large literal bulk SQL.
+const MAX_TRANSLATE_CACHE_SQL_LEN: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PgSslMode {
@@ -63,6 +72,89 @@ where
     }
 }
 
+struct PooledRawPostgres {
+    client: Arc<Client>,
+    translate_cache: HashMap<String, Arc<TranslatedSql>>,
+    stmt_cache: Arc<Mutex<HashMap<String, Statement>>>,
+    last_used: Instant,
+}
+
+impl PooledRawPostgres {
+    fn new(client: Arc<Client>) -> Self {
+        Self {
+            client,
+            translate_cache: HashMap::with_capacity(64),
+            stmt_cache: Arc::new(Mutex::new(HashMap::with_capacity(64))),
+            last_used: Instant::now(),
+        }
+    }
+
+    fn translate_cached(&mut self, original_sql: &str) -> Arc<TranslatedSql> {
+        translate_cached_in_map(&mut self.translate_cache, original_sql)
+    }
+}
+
+fn translate_cached_in_map(
+    cache: &mut HashMap<String, Arc<TranslatedSql>>,
+    original_sql: &str,
+) -> Arc<TranslatedSql> {
+    if original_sql.len() <= MAX_TRANSLATE_CACHE_SQL_LEN {
+        if let Some(hit) = cache.get(original_sql) {
+            return Arc::clone(hit);
+        }
+        let translated = Arc::new(translate(original_sql, DatabaseDriver::Postgres));
+        if cache.len() >= MAX_TRANSLATE_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(original_sql.to_owned(), Arc::clone(&translated));
+        return translated;
+    }
+    Arc::new(translate(original_sql, DatabaseDriver::Postgres))
+}
+
+fn insert_bounded_stmt<V>(cache: &mut HashMap<String, V>, sql: &str, value: V) {
+    if sql.len() > MAX_TRANSLATE_CACHE_SQL_LEN {
+        return;
+    }
+    if cache.len() >= PG_STMT_CACHE_CAPACITY && !cache.contains_key(sql) {
+        cache.clear();
+    }
+    cache.insert(sql.to_owned(), value);
+}
+
+#[inline]
+fn clear_stmt_cache(stmt_cache: &Mutex<HashMap<String, Statement>>) {
+    if let Ok(mut guard) = stmt_cache.lock() {
+        guard.clear();
+    }
+}
+
+async fn prepare_cached(
+    client: &Client,
+    stmt_cache: &Mutex<HashMap<String, Statement>>,
+    sql: &str,
+) -> Result<Statement, tokio_postgres::Error> {
+    if sql.len() <= MAX_TRANSLATE_CACHE_SQL_LEN
+        && let Ok(guard) = stmt_cache.lock()
+        && let Some(stmt) = guard.get(sql)
+    {
+        return Ok(stmt.clone());
+    }
+    let stmt = match client.prepare(sql).await {
+        Ok(stmt) => stmt,
+        Err(err) => {
+            clear_stmt_cache(stmt_cache);
+            return Err(err);
+        }
+    };
+    if sql.len() <= MAX_TRANSLATE_CACHE_SQL_LEN
+        && let Ok(mut guard) = stmt_cache.lock()
+    {
+        insert_bounded_stmt(&mut guard, sql, stmt.clone());
+    }
+    Ok(stmt)
+}
+
 #[derive(Clone)]
 pub struct PostgresPool {
     inner: Arc<PostgresPoolInner>,
@@ -73,7 +165,7 @@ struct PostgresPoolInner {
     ssl_mode: PgSslMode,
     max_conns: usize,
     timeout: Duration,
-    idle: Mutex<Vec<(Arc<Client>, Instant)>>,
+    idle: Mutex<Vec<PooledRawPostgres>>,
     checked_out: Mutex<usize>,
     available: Condvar,
 }
@@ -214,10 +306,11 @@ fn percent_decode(input: &str) -> String {
 }
 
 fn connect_pg_client(cfg: &PgConfig, ssl_mode: PgSslMode) -> Result<Arc<Client>, DbError> {
-    let cfg = cfg.clone();
+    let mut cfg = cfg.clone();
     run_pg(async move {
         let client: Result<Arc<Client>, DbError> = match ssl_mode {
             PgSslMode::Disable => {
+                cfg.ssl_mode(TokioSslMode::Disable);
                 let (client, conn) = cfg.connect(NoTls).await.map_err(|_| DbError::Connection)?;
                 tokio::spawn(async move {
                     let _ = conn.await;
@@ -225,6 +318,7 @@ fn connect_pg_client(cfg: &PgConfig, ssl_mode: PgSslMode) -> Result<Arc<Client>,
                 Ok(Arc::new(client))
             }
             PgSslMode::Require => {
+                cfg.ssl_mode(TokioSslMode::Require);
                 let tls = MakeRustlsConnect::new(shared_rustls_config());
                 let (client, conn) = cfg.connect(tls).await.map_err(|_| DbError::Connection)?;
                 tokio::spawn(async move {
@@ -233,23 +327,17 @@ fn connect_pg_client(cfg: &PgConfig, ssl_mode: PgSslMode) -> Result<Arc<Client>,
                 Ok(Arc::new(client))
             }
             PgSslMode::Prefer => {
+                // Delegate Prefer negotiation to tokio-postgres's native SslMode::Prefer:
+                // it falls back to plaintext ONLY when the PostgreSQL server explicitly
+                // declines SSL negotiation ('N' reply to SSLRequest), and NEVER silently
+                // downgrades on TLS handshake or certificate verification failures.
+                cfg.ssl_mode(TokioSslMode::Prefer);
                 let tls = MakeRustlsConnect::new(shared_rustls_config());
-                match cfg.connect(tls).await {
-                    Ok((client, conn)) => {
-                        tokio::spawn(async move {
-                            let _ = conn.await;
-                        });
-                        Ok(Arc::new(client))
-                    }
-                    Err(_) => {
-                        let (client, conn) =
-                            cfg.connect(NoTls).await.map_err(|_| DbError::Connection)?;
-                        tokio::spawn(async move {
-                            let _ = conn.await;
-                        });
-                        Ok(Arc::new(client))
-                    }
-                }
+                let (client, conn) = cfg.connect(tls).await.map_err(|_| DbError::Connection)?;
+                tokio::spawn(async move {
+                    let _ = conn.await;
+                });
+                Ok(Arc::new(client))
             }
         };
         let client = client?;
@@ -279,7 +367,7 @@ impl PostgresPool {
                 ssl_mode,
                 max_conns: max_conns.max(1),
                 timeout,
-                idle: Mutex::new(vec![(initial, Instant::now())]),
+                idle: Mutex::new(vec![PooledRawPostgres::new(initial)]),
                 checked_out: Mutex::new(0),
                 available: Condvar::new(),
             }),
@@ -295,23 +383,23 @@ impl PostgresPool {
             .map_err(|_| DbError::Connection)?;
         loop {
             let popped = self.inner.idle.lock().ok().and_then(|mut idle| idle.pop());
-            if let Some((client, last_used)) = popped {
-                let stale = last_used.elapsed() >= Duration::from_secs(30);
-                let healthy = if client.is_closed() {
+            if let Some(pooled) = popped {
+                let stale = pooled.last_used.elapsed() >= Duration::from_secs(30);
+                let healthy = if pooled.client.is_closed() {
                     false
                 } else if stale {
-                    let c = Arc::clone(&client);
+                    let c = Arc::clone(&pooled.client);
                     run_pg(async move { c.simple_query("SELECT 1").await.is_ok() })
                 } else {
                     true
                 };
                 if !healthy {
-                    drop(client);
+                    drop(pooled);
                     continue;
                 }
                 *checked_out += 1;
                 return Ok(PostgresPooledConn {
-                    client: Some(client),
+                    conn: Some(pooled),
                     pool: Arc::clone(&self.inner),
                     dirty: false,
                 });
@@ -322,7 +410,7 @@ impl PostgresPool {
                 match connect_pg_client(&self.inner.pg_config, self.inner.ssl_mode) {
                     Ok(client) => {
                         return Ok(PostgresPooledConn {
-                            client: Some(client),
+                            conn: Some(PooledRawPostgres::new(client)),
                             pool: Arc::clone(&self.inner),
                             dirty: false,
                         });
@@ -354,26 +442,38 @@ impl PostgresPool {
 }
 
 pub struct PostgresPooledConn {
-    client: Option<Arc<Client>>,
+    conn: Option<PooledRawPostgres>,
     pool: Arc<PostgresPoolInner>,
     dirty: bool,
 }
 
 impl Drop for PostgresPooledConn {
     fn drop(&mut self) {
-        if let Some(client) = self.client.take()
-            && !client.is_closed()
+        if let Some(mut pooled) = self.conn.take()
+            && !pooled.client.is_closed()
         {
             if self.dirty {
-                let c = Arc::clone(&client);
-                run_pg(async move {
-                    let _ = c.simple_query("ROLLBACK; DISCARD TEMP;").await;
-                });
+                // `DISCARD ALL` deallocates server-side prepared statements, so
+                // clear the per-connection prepared statement cache too.
+                clear_stmt_cache(&pooled.stmt_cache);
+                let c = Arc::clone(&pooled.client);
+                let ok =
+                    run_pg(async move { c.simple_query("ROLLBACK; DISCARD ALL;").await.is_ok() });
+                if !ok {
+                    // Drop the dirty connection rather than returning un-reset session state.
+                    drop(pooled);
+                    if let Ok(mut co) = self.pool.checked_out.lock() {
+                        *co = co.saturating_sub(1);
+                        self.pool.available.notify_one();
+                    }
+                    return;
+                }
             }
-            if !client.is_closed()
+            if !pooled.client.is_closed()
                 && let Ok(mut idle) = self.pool.idle.lock()
             {
-                idle.push((client, Instant::now()));
+                pooled.last_used = Instant::now();
+                idle.push(pooled);
             }
         }
         if let Ok(mut co) = self.pool.checked_out.lock() {
@@ -635,8 +735,9 @@ impl PostgresPooledConn {
         last_found_rows: u64,
         last_insert_id: u64,
     ) -> Result<QueryOutcome, (u16, String)> {
-        let translated = translate(original_sql, DatabaseDriver::Postgres);
-        match translated {
+        let pooled = self.conn.as_mut().ok_or((2006, "Postgres closed".into()))?;
+        let translated = pooled.translate_cached(original_sql);
+        match translated.as_ref() {
             TranslatedSql::FoundRows => Ok(QueryOutcome {
                 columns: vec!["FOUND_ROWS()".to_owned()],
                 rows: vec![vec![Some(last_found_rows.to_string().into_bytes())]],
@@ -646,46 +747,65 @@ impl PostgresPooledConn {
                 found_rows: None,
             }),
             TranslatedSql::LastInsertId { alias } => Ok(QueryOutcome {
-                columns: vec![alias],
+                columns: vec![alias.clone()],
                 rows: vec![vec![Some(last_insert_id.to_string().into_bytes())]],
                 has_result_set: true,
                 affected: 0,
                 insert_id: last_insert_id,
                 found_rows: None,
             }),
-            TranslatedSql::Multi(stmts) => {
-                let client = self
-                    .client
-                    .as_ref()
-                    .map(Arc::clone)
-                    .ok_or((2006, "Postgres closed".into()))?;
+            TranslatedSql::Multi(_) => {
+                clear_stmt_cache(&pooled.stmt_cache);
+                let client = Arc::clone(&pooled.client);
+                let stmt_cache = Arc::clone(&pooled.stmt_cache);
+                let translated = Arc::clone(&translated);
                 run_pg(async move {
+                    let TranslatedSql::Multi(stmts) = translated.as_ref() else {
+                        unreachable!();
+                    };
                     for stmt in stmts {
-                        client.batch_execute(&stmt).await.map_err(map_pg_err)?;
+                        if let Err(err) = client.batch_execute(stmt).await {
+                            clear_stmt_cache(&stmt_cache);
+                            return Err(map_pg_err(err));
+                        }
                     }
                     Ok(QueryOutcome::default())
                 })
             }
-            TranslatedSql::Statement {
-                sql,
-                found_rows_sql,
-                returning_pk,
-            } => {
-                let client = self
-                    .client
-                    .as_ref()
-                    .map(Arc::clone)
-                    .ok_or((2006, "Postgres closed".into()))?;
+            TranslatedSql::Statement { .. } => {
+                let client = Arc::clone(&pooled.client);
+                let stmt_cache = Arc::clone(&pooled.stmt_cache);
+                let translated = Arc::clone(&translated);
                 let original = original_sql.to_owned();
                 let owned_params = params.to_vec();
                 run_pg(async move {
-                    let mut outcome =
-                        run_single_pg(&client, &original, &sql, &owned_params, returning_pk)
-                            .await?;
+                    let TranslatedSql::Statement {
+                        sql,
+                        found_rows_sql,
+                        returning_pk,
+                    } = translated.as_ref()
+                    else {
+                        unreachable!();
+                    };
+                    let mut outcome = run_single_pg(
+                        &client,
+                        &stmt_cache,
+                        &original,
+                        sql,
+                        &owned_params,
+                        *returning_pk,
+                    )
+                    .await?;
                     if let Some(count_sql) = found_rows_sql {
-                        let count_out =
-                            run_single_pg(&client, &count_sql, &count_sql, &owned_params, None)
-                                .await?;
+                        let count_out = run_single_pg(
+                            &client,
+                            &stmt_cache,
+                            count_sql,
+                            count_sql,
+                            &owned_params,
+                            None,
+                        )
+                        .await?;
                         let cnt = count_out
                             .rows
                             .first()
@@ -703,18 +823,22 @@ impl PostgresPooledConn {
     }
 
     pub fn exec_raw_ddl(&mut self, sql: &str) -> Result<(), (u16, String)> {
-        let client = self
-            .client
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or((2006, "Postgres closed".into()))?;
+        let pooled = self.conn.as_mut().ok_or((2006, "Postgres closed".into()))?;
+        clear_stmt_cache(&pooled.stmt_cache);
+        let client = Arc::clone(&pooled.client);
+        let stmt_cache = Arc::clone(&pooled.stmt_cache);
         let owned = sql.to_owned();
-        run_pg(async move { client.batch_execute(&owned).await.map_err(map_pg_err) })
+        run_pg(async move {
+            let res = client.batch_execute(&owned).await.map_err(map_pg_err);
+            clear_stmt_cache(&stmt_cache);
+            res
+        })
     }
 }
 
 async fn run_single_pg(
     client: &Client,
+    stmt_cache: &Mutex<HashMap<String, Statement>>,
     original_sql: &str,
     sql: &str,
     params: &[DbParam],
@@ -723,17 +847,23 @@ async fn run_single_pg(
     let trimmed = sql.trim();
     let upper = trimmed.to_ascii_uppercase();
 
-    // Transaction control / DDL statements with no parameters
-    if params.is_empty()
-        && (upper == "BEGIN"
-            || upper == "COMMIT"
-            || upper == "ROLLBACK"
-            || upper.starts_with("DROP ")
-            || upper.starts_with("CREATE ")
-            || upper.starts_with("ALTER ")
-            || upper.starts_with("TRUNCATE "))
+    // Transaction control / DDL statements with no parameters — use single-statement
+    // `execute` rather than `batch_execute` so no stacked statement can run.
+    let is_ddl = upper.starts_with("DROP ")
+        || upper.starts_with("CREATE ")
+        || upper.starts_with("ALTER ")
+        || upper.starts_with("TRUNCATE ")
+        || upper.starts_with("DISCARD ")
+        || upper.starts_with("DEALLOCATE ");
+    if params.is_empty() && (upper == "BEGIN" || upper == "COMMIT" || upper == "ROLLBACK" || is_ddl)
     {
-        client.batch_execute(trimmed).await.map_err(map_pg_err)?;
+        if is_ddl {
+            clear_stmt_cache(stmt_cache);
+        }
+        client.execute(trimmed, &[]).await.map_err(|e| {
+            clear_stmt_cache(stmt_cache);
+            map_pg_err(e)
+        })?;
         return Ok(QueryOutcome::default());
     }
 
@@ -744,7 +874,7 @@ async fn run_single_pg(
     {
         let base = trimmed.trim_end_matches(';').trim_end();
         let with_returning = format!("{base} RETURNING {pk}");
-        if let Ok(stmt) = client.prepare(&with_returning).await {
+        if let Ok(stmt) = prepare_cached(client, stmt_cache, &with_returning).await {
             let boxed: Vec<PgBoxedParam> = params
                 .iter()
                 .zip(stmt.params().iter())
@@ -752,7 +882,10 @@ async fn run_single_pg(
                 .collect();
             let refs: Vec<&(dyn ToSql + Sync)> =
                 boxed.iter().map(PgBoxedParam::as_to_sql).collect();
-            let rows = client.query(&stmt, &refs).await.map_err(map_pg_err)?;
+            let rows = client.query(&stmt, &refs).await.map_err(|e| {
+                clear_stmt_cache(stmt_cache);
+                map_pg_err(e)
+            })?;
             let affected = rows.len() as u64;
             let insert_id = rows
                 .last()
@@ -787,7 +920,9 @@ async fn run_single_pg(
         }
     }
 
-    let stmt = client.prepare(trimmed).await.map_err(map_pg_err)?;
+    let stmt = prepare_cached(client, stmt_cache, trimmed)
+        .await
+        .map_err(map_pg_err)?;
     let boxed: Vec<PgBoxedParam> = params
         .iter()
         .zip(stmt.params().iter())
@@ -796,7 +931,10 @@ async fn run_single_pg(
     let refs: Vec<&(dyn ToSql + Sync)> = boxed.iter().map(PgBoxedParam::as_to_sql).collect();
 
     if stmt.columns().is_empty() {
-        let affected = client.execute(&stmt, &refs).await.map_err(map_pg_err)?;
+        let affected = client.execute(&stmt, &refs).await.map_err(|e| {
+            clear_stmt_cache(stmt_cache);
+            map_pg_err(e)
+        })?;
         return Ok(QueryOutcome {
             columns: Vec::new(),
             rows: Vec::new(),
@@ -816,7 +954,10 @@ async fn run_single_pg(
         visible_indices.push(idx);
         columns.push(canonical_pg_column_name(original_sql, col.name()).into_owned());
     }
-    let pg_rows = client.query(&stmt, &refs).await.map_err(map_pg_err)?;
+    let pg_rows = client.query(&stmt, &refs).await.map_err(|e| {
+        clear_stmt_cache(stmt_cache);
+        map_pg_err(e)
+    })?;
     let mut rows = Vec::with_capacity(pg_rows.len());
     for row in &pg_rows {
         let mut vals = Vec::with_capacity(visible_indices.len());
@@ -931,6 +1072,207 @@ mod tests {
         assert_eq!(
             decode_pg_numeric(&mk(0, 0xC000, 0, &[])).as_deref(),
             Some("NaN")
+        );
+    }
+
+    #[test]
+    fn translate_cache_reuses_entries_skips_oversized_and_bounds_size() {
+        let mut cache: HashMap<String, Arc<TranslatedSql>> = HashMap::new();
+        let sql = "SELECT option_name, option_value FROM wp_options WHERE autoload = 'yes'";
+        let first = translate_cached_in_map(&mut cache, sql);
+        let second = translate_cached_in_map(&mut cache, sql);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(cache.len(), 1);
+
+        // Oversized SQL (> 4 KiB) is translated on demand without polluting the cache.
+        let huge = format!("SELECT '{}'", "x".repeat(MAX_TRANSLATE_CACHE_SQL_LEN + 10));
+        let _ = translate_cached_in_map(&mut cache, &huge);
+        assert_eq!(cache.len(), 1);
+
+        // Exceeding MAX_TRANSLATE_CACHE_ENTRIES resets cleanly instead of growing unbounded.
+        for i in 0..MAX_TRANSLATE_CACHE_ENTRIES {
+            let q = format!("SELECT {i}");
+            let _ = translate_cached_in_map(&mut cache, &q);
+        }
+        assert!(cache.len() <= MAX_TRANSLATE_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn stmt_cache_bounds_capacity_and_skips_oversized_sql() {
+        let mut cache: HashMap<String, usize> = HashMap::new();
+        let huge = "x".repeat(MAX_TRANSLATE_CACHE_SQL_LEN + 1);
+        insert_bounded_stmt(&mut cache, &huge, 999);
+        assert!(cache.is_empty());
+
+        for i in 0..PG_STMT_CACHE_CAPACITY {
+            insert_bounded_stmt(&mut cache, &format!("SELECT $1 + {i}"), i);
+        }
+        assert_eq!(cache.len(), PG_STMT_CACHE_CAPACITY);
+
+        // Updating an existing key does not clear the cache.
+        insert_bounded_stmt(&mut cache, "SELECT $1 + 0", 42);
+        assert_eq!(cache.len(), PG_STMT_CACHE_CAPACITY);
+
+        // Inserting a new key past capacity clears and retains the fresh entry.
+        insert_bounded_stmt(&mut cache, "SELECT $1 + 9999", 9999);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.get("SELECT $1 + 9999"), Some(&9999));
+    }
+
+    #[test]
+    fn prefer_ssl_mode_does_not_downgrade_on_tls_handshake_failure() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock pg");
+        let port = listener.local_addr().expect("local addr").port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_bg = Arc::clone(&accepted);
+
+        let handle = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(false);
+            if let Ok((mut stream, _)) = listener.accept() {
+                accepted_bg.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                // Read 8-byte PostgreSQL SSLRequest header.
+                let mut ssl_req = [0u8; 8];
+                if stream.read_exact(&mut ssl_req).is_ok() {
+                    // Advertise TLS support ('S'), then send invalid TLS record bytes
+                    // to simulate a TLS handshake / certificate verification failure.
+                    let _ = stream.write_all(b"S");
+                    let _ = stream.write_all(b"\x15\x03\x03\x00\x02\x02\x28");
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let (cfg, ssl_mode) = build_pg_config(
+            None,
+            "127.0.0.1",
+            port,
+            "testdb",
+            "testuser",
+            "secret",
+            Some("prefer"),
+            Duration::from_secs(2),
+        )
+        .expect("build_pg_config");
+        assert_eq!(ssl_mode, PgSslMode::Prefer);
+        let res = connect_pg_client(&cfg, ssl_mode);
+        let _ = handle.join();
+        assert!(
+            matches!(res, Err(DbError::Connection)),
+            "Prefer must fail rather than downgrade on TLS handshake failure"
+        );
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "Prefer must not retry with a second plaintext NoTls connection"
+        );
+    }
+
+    #[test]
+    fn prefer_allows_explicit_ssl_decline_while_require_rejects_it() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn spawn_decline_server() -> (u16, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock pg");
+            let port = listener.local_addr().expect("local addr").port();
+            let handle = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut ssl_req = [0u8; 8];
+                    if stream.read_exact(&mut ssl_req).is_ok() {
+                        // Explicitly decline SSL ('N').
+                        let _ = stream.write_all(b"N");
+                        let _ = stream.flush();
+                        // If client proceeds with plaintext StartupMessage, complete
+                        // minimal PG v3 handshake (AuthenticationOk + ReadyForQuery).
+                        let mut len_buf = [0u8; 4];
+                        if stream.read_exact(&mut len_buf).is_ok() {
+                            let len = u32::from_be_bytes(len_buf) as usize;
+                            if (4..=4096).contains(&len) {
+                                let mut body = vec![0u8; len - 4];
+                                if stream.read_exact(&mut body).is_ok() {
+                                    // AuthenticationOk: 'R', len=8, status=0
+                                    let _ = stream.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0]);
+                                    // ReadyForQuery: 'Z', len=5, 'I'
+                                    let _ = stream.write_all(&[b'Z', 0, 0, 0, 5, b'I']);
+                                    let _ = stream.flush();
+                                    // Answer the post-connect `SET standard_conforming_strings = on`
+                                    // simple query (`Q`) with CommandComplete + ReadyForQuery.
+                                    let mut q_hdr = [0u8; 5];
+                                    if stream.read_exact(&mut q_hdr).is_ok() && q_hdr[0] == b'Q' {
+                                        let q_len = u32::from_be_bytes([
+                                            q_hdr[1], q_hdr[2], q_hdr[3], q_hdr[4],
+                                        ])
+                                            as usize;
+                                        if (4..=4096).contains(&q_len) {
+                                            let mut q_body = vec![0u8; q_len - 4];
+                                            if stream.read_exact(&mut q_body).is_ok() {
+                                                assert!(
+                                                    String::from_utf8_lossy(&q_body).contains(
+                                                        "standard_conforming_strings = on"
+                                                    )
+                                                );
+                                                let _ = stream.write_all(&[
+                                                    b'C', 0, 0, 0, 8, b'S', b'E', b'T', 0,
+                                                ]);
+                                                let _ = stream.write_all(&[b'Z', 0, 0, 0, 5, b'I']);
+                                                let _ = stream.flush();
+                                            }
+                                        }
+                                    }
+                                    // Keep connection open briefly until client drops.
+                                    let mut drain = [0u8; 16];
+                                    let _ = stream.read(&mut drain);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            (port, handle)
+        }
+
+        // Prefer mode succeeds when server explicitly declines SSL ('N').
+        let (port_prefer, h1) = spawn_decline_server();
+        let (cfg_prefer, _) = build_pg_config(
+            None,
+            "127.0.0.1",
+            port_prefer,
+            "testdb",
+            "testuser",
+            "",
+            Some("prefer"),
+            Duration::from_secs(2),
+        )
+        .expect("cfg prefer");
+        let client = connect_pg_client(&cfg_prefer, PgSslMode::Prefer)
+            .expect("Prefer should succeed when server explicitly declines SSL");
+        drop(client);
+        let _ = h1.join();
+
+        // Require mode rejects when server declines SSL ('N').
+        let (port_req, h2) = spawn_decline_server();
+        let (cfg_req, _) = build_pg_config(
+            None,
+            "127.0.0.1",
+            port_req,
+            "testdb",
+            "testuser",
+            "",
+            Some("require"),
+            Duration::from_secs(2),
+        )
+        .expect("cfg require");
+        let res = connect_pg_client(&cfg_req, PgSslMode::Require);
+        let _ = h2.join();
+        assert!(
+            matches!(res, Err(DbError::Connection)),
+            "Require must reject server SSL decline"
         );
     }
 }

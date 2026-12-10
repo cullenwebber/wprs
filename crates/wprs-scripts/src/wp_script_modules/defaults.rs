@@ -111,6 +111,31 @@ impl ScriptModules {
         }
         Ok(())
     }
+
+    /// `WP_Script_Modules::get_loadable_script_module_ids()` (`@since 7.2.0`):
+    /// returns enqueued module IDs first, followed by import-map module IDs
+    /// (including `module_dependencies` of `scripts` and their transitive dependencies).
+    pub fn get_loadable_script_module_ids(
+        &self,
+        scripts: Option<&Dependencies>,
+    ) -> Result<Vec<String>, ScriptError> {
+        let mut ids: Vec<String> = Vec::new();
+        for id in &self.queue {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let import_ids = match scripts {
+            Some(s) => import_map_ids(self, s)?,
+            None => dependencies(self, &self.queue, &["static", "dynamic"]),
+        };
+        for id in import_ids {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
 }
 
 /// WP_Script_Modules::get_src.

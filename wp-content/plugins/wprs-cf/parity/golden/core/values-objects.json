@@ -1,0 +1,392 @@
+{
+    "id": "core/values-objects",
+    "results": [
+        {
+            "step": 1,
+            "call": "update_field",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "update_field",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "update_field",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "update_field",
+            "ret": "i:1;",
+            "json": 1,
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "update_field",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "update_field",
+            "ret": "i:17;",
+            "json": 17,
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "update_field",
+            "ret": "i:1;",
+            "json": 1,
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "update_field",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "get_field",
+            "ret": "s:13:\"options value\";",
+            "json": "options value",
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "get_field",
+            "ret": "s:10:\"named page\";",
+            "json": "named page",
+            "out": ""
+        },
+        {
+            "step": 11,
+            "call": "get_field",
+            "ret": "s:14:\"category value\";",
+            "json": "category value",
+            "out": ""
+        },
+        {
+            "step": 12,
+            "call": "get_field",
+            "ret": "s:10:\"user value\";",
+            "json": "user value",
+            "out": ""
+        },
+        {
+            "step": 13,
+            "call": "get_field",
+            "ret": "s:13:\"comment value\";",
+            "json": "comment value",
+            "out": ""
+        },
+        {
+            "step": 14,
+            "call": "get_field",
+            "ret": "s:1:\"2\";",
+            "json": "2",
+            "out": ""
+        },
+        {
+            "step": 15,
+            "call": "get_field",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 16,
+            "call": "get_fields",
+            "ret": "a:2:{s:7:\"o_radio\";s:1:\"2\";s:6:\"o_text\";s:13:\"options value\";}",
+            "json": {
+                "o_radio": "2",
+                "o_text": "options value"
+            },
+            "out": ""
+        },
+        {
+            "step": 17,
+            "call": "get_fields",
+            "ret": "a:1:{s:6:\"o_text\";s:10:\"user value\";}",
+            "json": {
+                "o_text": "user value"
+            },
+            "out": ""
+        },
+        {
+            "step": 18,
+            "call": "acf_get_option_meta",
+            "ret": "a:4:{s:8:\"_o_radio\";a:1:{i:0;s:13:\"field_o_radio\";}s:7:\"_o_text\";a:1:{i:0;s:12:\"field_o_text\";}s:7:\"o_radio\";a:1:{i:0;s:18:\"a:1:{i:0;s:1:\"2\";}\";}s:6:\"o_text\";a:1:{i:0;s:13:\"options value\";}}",
+            "json": {
+                "_o_radio": [
+                    "field_o_radio"
+                ],
+                "_o_text": [
+                    "field_o_text"
+                ],
+                "o_radio": [
+                    "a:1:{i:0;s:1:\"2\";}"
+                ],
+                "o_text": [
+                    "options value"
+                ]
+            },
+            "out": ""
+        },
+        {
+            "step": 19,
+            "call": "acf_decode_post_id",
+            "ret": "a:2:{s:4:\"type\";s:4:\"term\";s:2:\"id\";i:5;}",
+            "json": {
+                "type": "term",
+                "id": 5
+            },
+            "out": ""
+        },
+        {
+            "step": 20,
+            "call": "acf_decode_post_id",
+            "ret": "a:2:{s:4:\"type\";s:6:\"option\";s:2:\"id\";s:13:\"widget_text-2\";}",
+            "json": {
+                "type": "option",
+                "id": "widget_text-2"
+            },
+            "out": ""
+        },
+        {
+            "step": 21,
+            "call": "acf_decode_post_id",
+            "ret": "a:2:{s:4:\"type\";s:5:\"block\";s:2:\"id\";s:9:\"block_abc\";}",
+            "json": {
+                "type": "block",
+                "id": "block_abc"
+            },
+            "out": ""
+        },
+        {
+            "step": 22,
+            "call": "acf_decode_post_id",
+            "ret": "a:2:{s:4:\"type\";s:4:\"post\";s:2:\"id\";i:12;}",
+            "json": {
+                "type": "post",
+                "id": 12
+            },
+            "out": ""
+        },
+        {
+            "step": 23,
+            "call": "acf_decode_post_id",
+            "ret": "a:2:{s:4:\"type\";s:4:\"post\";s:2:\"id\";i:7;}",
+            "json": {
+                "type": "post",
+                "id": 7
+            },
+            "out": ""
+        },
+        {
+            "step": 24,
+            "call": "acf_decode_post_id",
+            "ret": "a:2:{s:4:\"type\";s:6:\"option\";s:2:\"id\";s:12:\"nounderscore\";}",
+            "json": {
+                "type": "option",
+                "id": "nounderscore"
+            },
+            "out": ""
+        },
+        {
+            "step": 25,
+            "call": "acf_get_valid_post_id",
+            "ret": "s:7:\"options\";",
+            "json": "options",
+            "out": ""
+        },
+        {
+            "step": 26,
+            "call": "acf_update_metadata",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 27,
+            "call": "acf_update_metadata",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 28,
+            "call": "acf_get_metadata",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        },
+        {
+            "step": 29,
+            "call": "delete_field",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 30,
+            "call": "get_field",
+            "ret": "N;",
+            "json": null,
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [
+            {
+                "ID": "5",
+                "post_author": "1",
+                "post_title": "Objects",
+                "post_name": "group_obj",
+                "post_excerpt": "objects",
+                "post_content": "a:11:{s:8:\"location\";a:0:{}s:8:\"position\";s:6:\"normal\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:0:{}s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";}",
+                "post_status": "publish",
+                "post_type": "acf-field-group",
+                "post_parent": "0",
+                "menu_order": "0",
+                "comment_status": "closed",
+                "ping_status": "closed",
+                "post_mime_type": ""
+            },
+            {
+                "ID": "6",
+                "post_author": "1",
+                "post_title": "Text",
+                "post_name": "field_o_text",
+                "post_excerpt": "o_text",
+                "post_content": "a:12:{s:10:\"aria-label\";s:0:\"\";s:4:\"type\";s:4:\"text\";s:12:\"instructions\";s:0:\"\";s:8:\"required\";b:0;s:17:\"conditional_logic\";b:0;s:7:\"wrapper\";a:3:{s:5:\"width\";s:0:\"\";s:5:\"class\";s:0:\"\";s:2:\"id\";s:0:\"\";}s:13:\"default_value\";s:4:\"dflt\";s:17:\"allow_in_bindings\";b:0;s:9:\"maxlength\";s:0:\"\";s:11:\"placeholder\";s:0:\"\";s:7:\"prepend\";s:0:\"\";s:6:\"append\";s:0:\"\";}",
+                "post_status": "publish",
+                "post_type": "acf-field",
+                "post_parent": "5",
+                "menu_order": "0",
+                "comment_status": "closed",
+                "ping_status": "closed",
+                "post_mime_type": ""
+            },
+            {
+                "ID": "7",
+                "post_author": "1",
+                "post_title": "Radio",
+                "post_name": "field_o_radio",
+                "post_excerpt": "o_radio",
+                "post_content": "a:14:{s:10:\"aria-label\";s:0:\"\";s:4:\"type\";s:5:\"radio\";s:12:\"instructions\";s:0:\"\";s:8:\"required\";b:0;s:17:\"conditional_logic\";b:0;s:7:\"wrapper\";a:3:{s:5:\"width\";s:0:\"\";s:5:\"class\";s:0:\"\";s:2:\"id\";s:0:\"\";}s:7:\"choices\";a:2:{i:1;s:3:\"One\";i:2;s:3:\"Two\";}s:13:\"return_format\";s:4:\"both\";s:17:\"allow_in_bindings\";b:0;s:6:\"layout\";s:8:\"vertical\";s:13:\"default_value\";s:0:\"\";s:12:\"other_choice\";i:0;s:17:\"save_other_choice\";i:0;s:10:\"allow_null\";i:0;}",
+                "post_status": "publish",
+                "post_type": "acf-field",
+                "post_parent": "5",
+                "menu_order": "1",
+                "comment_status": "closed",
+                "ping_status": "closed",
+                "post_mime_type": ""
+            }
+        ],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [],
+        "termmeta": [
+            {
+                "object_id": "1",
+                "meta_key": "o_text",
+                "meta_value": "category value"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "_o_text",
+                "meta_value": "field_o_text"
+            }
+        ],
+        "usermeta": [
+            {
+                "object_id": "1",
+                "meta_key": "o_text",
+                "meta_value": "user value"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "_o_text",
+                "meta_value": "field_o_text"
+            }
+        ],
+        "commentmeta": [
+            {
+                "object_id": "1",
+                "meta_key": "o_text",
+                "meta_value": "comment value"
+            },
+            {
+                "object_id": "1",
+                "meta_key": "_o_text",
+                "meta_value": "field_o_text"
+            }
+        ],
+        "terms": [],
+        "options": [
+            {
+                "option_name": "_options_o_radio",
+                "option_value": "field_o_radio",
+                "autoload": "off"
+            },
+            {
+                "option_name": "options_o_radio",
+                "option_value": "a:1:{i:0;s:1:\"2\";}",
+                "autoload": "off"
+            }
+        ]
+    }
+}

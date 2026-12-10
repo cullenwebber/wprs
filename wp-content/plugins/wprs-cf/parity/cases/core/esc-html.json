@@ -1,0 +1,7 @@
+{"id": "core/esc-html", "steps": [
+  {"call": "acf_esc_html", "args": ["<b>bold</b> <i>it</i><script>alert(1)</script><img src=\"x.png\" onerror=\"y()\"><a href=\"javascript:z()\">l</a><form action=\"/x\"><input name=\"q\"></form>"]},
+  {"call": "acf_esc_html", "args": [12]},
+  {"call": "acf_esc_html", "args": [["<b>x</b>"]]},
+  {"call": "scf_parity_kses_acf_filter", "args": []},
+  {"call": "acf_esc_html", "args": ["<b>bold</b> <i>it</i><strong>s</strong>"]}
+]}

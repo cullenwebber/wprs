@@ -1,5 +1,5 @@
 //! script-loader.php and general-template.php functions that act on the
-//! global WP_Scripts / WP_Styles objects (7.1.4), over
+//! global WP_Scripts / WP_Styles objects (7.2), over
 //! `wprs_scripts::deps::WpDeps`: wp_localize_jquery_ui_datepicker(),
 //! wp_just_in_time_script_localization(), wp_enqueue_classic_theme_styles(),
 //! wp_enqueue_editor_format_library_assets(),

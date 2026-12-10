@@ -95,10 +95,17 @@ fn compiled(ctx: &mut Ctx, stylesheet: &str) -> Option<(&'static str, &'static s
     if let Some(theme) = bundled::by_stylesheet(stylesheet) {
         return Some((theme.stylesheet, theme.style_css, true));
     }
-    wprs_theme::ThemeContext::classic_themes(ctx)
+    if let Some(theme) = wprs_theme::ThemeContext::classic_themes(ctx)
         .iter()
         .find(|theme| theme.stylesheet() == stylesheet)
-        .map(|theme| (theme.stylesheet(), theme.style_css(), false))
+    {
+        return Some((theme.stylesheet(), theme.style_css(), false));
+    }
+    super::themes::installed_uncached(ctx)
+        .ok()?
+        .into_iter()
+        .find(|t| t.stylesheet == stylesheet)
+        .map(|t| (t.stylesheet, t.style_css(), false))
 }
 
 /// $wp_registered_sidebars: the loaded classic theme's sidebars, or a block

@@ -50,6 +50,135 @@ fn option_bytes<C: FeedContext>(ctx: &mut C, name: &str) -> Result<Vec<u8>, Feed
     })
 }
 
+/// Validates an XML namespace prefix per WordPress 7.2 `wp_get_feed_namespaces`:
+/// `/^[\p{L}_][\p{L}\p{M}\p{N}._\-\x{B7}]*\z/u` and not reserved `xml`/`xmlns`.
+fn is_valid_xml_namespace_prefix(prefix: &str) -> bool {
+    let mut chars = prefix.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| {
+        c.is_alphabetic()
+            || c.is_numeric()
+            || matches!(c, '.' | '_' | '-' | '\u{00B7}')
+            // Unicode combining marks (`\p{M}`): general non-ASCII non-whitespace marks.
+            || (!c.is_ascii() && !c.is_whitespace() && !c.is_control() && !c.is_alphanumeric())
+    }) {
+        return false;
+    }
+    !prefix.eq_ignore_ascii_case("xml") && !prefix.eq_ignore_ascii_case("xmlns")
+}
+
+/// `feed.php::wp_get_feed_namespaces( string $type )` (WordPress 7.2).
+///
+/// Returns deduplicated `(prefix, uri)` pairs for the feed root element,
+/// filtered through `wp_feed_namespaces` while preserving the feed type's
+/// default namespaces.
+pub fn wp_get_feed_namespaces<C: wprs_hooks::HookContext>(
+    ctx: &mut C,
+    feed_type: &str,
+) -> Result<Vec<(String, String)>, FeedError> {
+    let defaults: &[(&str, &str)] = match feed_type {
+        "rss2" => &[
+            ("content", "http://purl.org/rss/1.0/modules/content/"),
+            ("wfw", "http://wellformedweb.org/CommentAPI/"),
+            ("dc", "http://purl.org/dc/elements/1.1/"),
+            ("atom", "http://www.w3.org/2005/Atom"),
+            ("sy", "http://purl.org/rss/1.0/modules/syndication/"),
+            ("slash", "http://purl.org/rss/1.0/modules/slash/"),
+        ],
+        "rss2-comments" => &[
+            ("content", "http://purl.org/rss/1.0/modules/content/"),
+            ("dc", "http://purl.org/dc/elements/1.1/"),
+            ("atom", "http://www.w3.org/2005/Atom"),
+            ("sy", "http://purl.org/rss/1.0/modules/syndication/"),
+        ],
+        "rdf" => &[
+            ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
+            ("dc", "http://purl.org/dc/elements/1.1/"),
+            ("sy", "http://purl.org/rss/1.0/modules/syndication/"),
+            ("admin", "http://webns.net/mvcb/"),
+            ("content", "http://purl.org/rss/1.0/modules/content/"),
+        ],
+        "atom" | "atom-comments" => &[("thr", "http://purl.org/syndication/thread/1.0")],
+        _ => &[],
+    };
+
+    let mut default_arr = PhpArray::new();
+    for (prefix, uri) in defaults {
+        default_arr.insert(
+            Key::from_bytes(prefix.as_bytes().to_vec()),
+            text(uri.as_bytes()),
+        );
+    }
+
+    let filtered = apply_filters(
+        ctx,
+        "wp_feed_namespaces",
+        Value::Array(default_arr.clone()),
+        &[text(feed_type.as_bytes())],
+    );
+    let mut merged = match filtered {
+        Value::Array(arr) => arr,
+        _ => PhpArray::new(),
+    };
+    // array_merge( $namespaces, $defaults ): default namespaces cannot be removed.
+    for (k, v) in default_arr.iter() {
+        merged.insert(k.clone(), v.clone());
+    }
+
+    let mut sanitized = Vec::new();
+    for (k, v) in merged.iter() {
+        let prefix = match k {
+            Key::String(b) => match std::str::from_utf8(b) {
+                Ok(s) => s.to_owned(),
+                Err(_) => continue,
+            },
+            Key::Int(n) => n.to_string(),
+        };
+        if !is_valid_xml_namespace_prefix(&prefix) {
+            continue;
+        }
+        let Value::String(uri_bytes) = v else {
+            continue;
+        };
+        if uri_bytes.is_empty() || uri_bytes == b"0" {
+            continue;
+        }
+        let Ok(uri) = std::str::from_utf8(uri_bytes) else {
+            continue;
+        };
+        sanitized.push((prefix, uri.to_owned()));
+    }
+    Ok(sanitized)
+}
+
+/// `feed.php::wp_feed_namespaces( string $type )` (WordPress 7.2).
+///
+/// Formats `xmlns:{prefix}="{esc_attr(uri)}"\n\t` for every namespace returned
+/// by [`wp_get_feed_namespaces`].
+pub fn wp_feed_namespaces<C: wprs_formatting::escaping::EscapeContext>(
+    ctx: &mut C,
+    feed_type: &str,
+) -> Result<Vec<u8>, FeedError> {
+    let namespaces = wp_get_feed_namespaces(ctx, feed_type)?;
+    let mut out = Vec::new();
+    for (prefix, uri) in namespaces {
+        let escaped = wprs_formatting::escaping::esc_attr(ctx, uri.as_bytes())
+            .map_err(|_| FeedError::Unsupported("feed namespace esc_attr".into()))?;
+        let escaped_bytes = bytes(&escaped);
+        out.extend_from_slice(b"xmlns:");
+        out.extend_from_slice(prefix.as_bytes());
+        out.extend_from_slice(b"=\"");
+        out.extend_from_slice(&escaped_bytes);
+        out.extend_from_slice(b"\"\n\t");
+    }
+    Ok(out)
+}
+
 /// link-template.php::home_url($path) with the default scheme.
 pub fn home_url<C: FeedContext>(ctx: &mut C, path: &[u8]) -> Result<Vec<u8>, FeedError> {
     let mut url = option_bytes(ctx, "home")?;
@@ -826,6 +955,7 @@ fn the_content_default_fast<C: FeedContext>(
     run_blocks_and_tags: bool,
 ) -> Result<Vec<u8>, FeedError> {
     ctx.feed_state().doing_the_content += 1;
+    ctx.hooks().push_current("the_content");
     let result = (|| -> Result<Vec<u8>, FeedError> {
         let Some(post) = current_post(ctx) else {
             return unsupported("block hooks without a post");
@@ -873,6 +1003,7 @@ fn the_content_default_fast<C: FeedContext>(
         out = smilies::convert_smilies(ctx, &out)?;
         Ok(out)
     })();
+    ctx.hooks().pop_current();
     ctx.feed_state().doing_the_content -= 1;
     result
 }
@@ -1214,23 +1345,16 @@ fn registered_shortcodes_in<C: FeedContext>(
     content: &[u8],
     only: Option<&[u8]>,
 ) -> Result<bool, FeedError> {
-    if !content.contains(&b'[') {
+    let candidates = shortcodes::scan_shortcode_candidates(content);
+    if candidates.is_empty() {
         return Ok(false);
     }
-    let names: Vec<Vec<u8>> = pcre::preg_match_all(b"@\\[([^<>&/\\[\\]\\x00-\\x20=]++)@", content)?
-        .into_iter()
-        .filter_map(|g| {
-            g.get(1)
-                .copied()
-                .flatten()
-                .map(|(s, e)| content[s..e].to_vec())
-        })
-        .collect();
-    let tags: Vec<Vec<u8>> = match only {
-        Some(tag) => vec![tag.to_vec()],
-        None => wprs_formatting::texturize::TexturizeContext::shortcode_tags(ctx),
-    };
-    Ok(tags.iter().any(|t| names.contains(t)))
+    match only {
+        Some(tag) => Ok(candidates.contains(&tag)),
+        None => Ok(candidates
+            .iter()
+            .any(|c| wprs_formatting::texturize::TexturizeContext::has_shortcode_tag(ctx, c))),
+    }
 }
 
 /// blocks.php::apply_block_hooks_to_content_from_post_object with no hooked
@@ -2847,4 +2971,96 @@ pub fn register_defaults<C: FeedContext + 'static>(registry: &mut Registry<C>) {
         2,
         close_comments_cb::<C>,
     );
+}
+
+#[cfg(test)]
+mod wp72_feed_namespace_tests {
+    use super::*;
+    use wprs_formatting::entities::EntityTables;
+    use wprs_formatting::escaping::EscapeContext;
+    use wprs_formatting::utf8::Utf8Context;
+    use wprs_hooks::{HookContext, Hooks};
+
+    #[derive(Default)]
+    struct TestCtx {
+        hooks: Hooks<Self>,
+        tables: EntityTables,
+        utf8_cache: Option<bool>,
+    }
+    impl HookContext for TestCtx {
+        fn hooks(&mut self) -> &mut Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+    impl Utf8Context for TestCtx {
+        type Error = std::convert::Infallible;
+        fn blog_charset(&mut self) -> Result<Value, Self::Error> {
+            Ok(Value::String(b"UTF-8".to_vec()))
+        }
+        fn cached_utf8_charset(&mut self) -> &mut Option<bool> {
+            &mut self.utf8_cache
+        }
+    }
+    impl EscapeContext for TestCtx {
+        fn entity_tables(&self) -> &EntityTables {
+            &self.tables
+        }
+    }
+
+    #[test]
+    fn returns_default_namespaces_and_filters_invalid_or_reserved() {
+        let mut ctx = TestCtx::default();
+        let rss2 = wp_get_feed_namespaces(&mut ctx, "rss2").unwrap();
+        assert_eq!(rss2.len(), 6);
+        assert!(
+            rss2.iter()
+                .any(|(p, u)| p == "atom" && u == "http://www.w3.org/2005/Atom")
+        );
+        let atom = wp_get_feed_namespaces(&mut ctx, "atom").unwrap();
+        assert_eq!(
+            atom,
+            vec![(
+                "thr".to_string(),
+                "http://purl.org/syndication/thread/1.0".to_string()
+            )]
+        );
+
+        ctx.hooks.add(
+            "wp_feed_namespaces",
+            "test_namespaces",
+            10,
+            Callback {
+                function: Arc::new(|_ctx, args| {
+                    // Attempt to remove default `thr` and add valid + invalid + reserved prefixes.
+                    let mut out = PhpArray::new();
+                    out.insert(
+                        Key::from_bytes(b"media".to_vec()),
+                        Value::String(b"http://search.yahoo.com/mrss/".to_vec()),
+                    );
+                    out.insert(
+                        Key::from_bytes(b"xml".to_vec()),
+                        Value::String(b"https://example.com/bad".to_vec()),
+                    );
+                    out.insert(
+                        Key::from_bytes(b"xmlns".to_vec()),
+                        Value::String(b"https://example.com/bad2".to_vec()),
+                    );
+                    out.insert(
+                        Key::from_bytes(b"1bad".to_vec()),
+                        Value::String(b"https://example.com/bad3".to_vec()),
+                    );
+                    let _ = args;
+                    Value::Array(out)
+                }),
+                accepted_args: 2,
+            },
+        );
+        let formatted = wp_feed_namespaces(&mut ctx, "atom").unwrap();
+        let text = String::from_utf8(formatted).unwrap();
+        assert!(text.contains("xmlns:media=\"http://search.yahoo.com/mrss/\"\n\t"));
+        assert!(text.contains("xmlns:thr=\"http://purl.org/syndication/thread/1.0\"\n\t"));
+        assert!(!text.contains("xmlns:xml="));
+        assert!(!text.contains("xmlns:xmlns="));
+        assert!(!text.contains("xmlns:1bad="));
+    }
 }

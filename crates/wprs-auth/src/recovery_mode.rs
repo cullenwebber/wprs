@@ -35,11 +35,21 @@ fn is_wp_error(v: &Value) -> bool {
 }
 
 fn random_alnum(len: usize) -> String {
-    let mut raw = vec![0u8; len];
-    let _ = getrandom::fill(&mut raw);
-    raw.into_iter()
-        .map(|b| ALPHANUM[(b as usize) % ALPHANUM.len()] as char)
-        .collect()
+    const LIMIT: u8 = 248;
+    let mut out = String::with_capacity(len);
+    let mut buf = [0u8; 32];
+    while out.len() < len {
+        getrandom::fill(&mut buf).expect("OS CSPRNG unavailable");
+        for &b in &buf {
+            if b < LIMIT {
+                out.push(ALPHANUM[(b as usize) % ALPHANUM.len()] as char);
+                if out.len() == len {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `wp-includes/class-wp-recovery-mode-key-service.php::WP_Recovery_Mode_Key_Service`.
@@ -130,7 +140,7 @@ impl WpRecoveryModeKeyService {
         if wp_verify_fast_hash(plain_key.as_bytes(), &hashed_bytes) != Some(true) {
             return Ok(wp_error("hash_mismatch", "Invalid recovery key."));
         }
-        if now > created_at + ttl {
+        if now > created_at.saturating_add(ttl) {
             return Ok(wp_error("key_expired", "Recovery key expired."));
         }
         Ok(Value::Bool(true))

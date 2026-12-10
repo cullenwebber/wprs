@@ -291,7 +291,6 @@ const UPLOAD_HOOKS: &[&str] = &[
     "wp_read_image_metadata_types",
     "update_attached_file",
     "wp_insert_attachment_data",
-    "add_attachment",
     "wp_generate_attachment_metadata",
     "wp_update_attachment_metadata",
     "intermediate_image_sizes",
@@ -1673,6 +1672,31 @@ pub fn generate_attachment_metadata_with_extra_sizes<C: RestContext>(
     generate_sub_sizes: bool,
     extra_sizes: &[wprs_media::editor::SubSize],
 ) -> Result<PhpArray, RestError> {
+    // If an `add_attachment` plugin (e.g. an image optimiser) converted or moved
+    // the file on disk and updated `_wp_attached_file` / `post_mime_type`, read
+    // metadata and generate subsizes from the updated file.
+    let mut active_file_buf = file.to_path_buf();
+    let mut active_mime = mime.to_owned();
+    if let Some(rel_bytes) = meta_rows(ctx, id, "_wp_attached_file")?.into_iter().next()
+        && let Ok(rel_str) = std::str::from_utf8(&rel_bytes)
+        && !rel_str.trim().is_empty()
+    {
+        let candidate = basedir.join(rel_str.trim().trim_start_matches('/'));
+        if candidate != active_file_buf && candidate.is_file() {
+            active_file_buf = candidate;
+            if let Some(post) = crate::posts::get_post(ctx, id)?
+                && let Some(raw_mime) = wprs_query::wp_query::post_field(&post, "post_mime_type")
+            {
+                let updated_mime = String::from_utf8_lossy(raw_mime).into_owned();
+                if !updated_mime.is_empty() {
+                    active_mime = updated_mime;
+                }
+            }
+        }
+    }
+    let file = active_file_buf.as_path();
+    let mime = active_mime.as_str();
+
     let data = std::fs::read(file)
         .map_err(|e| RestError::Unsupported(format!("reading the uploaded file: {e}")))?;
     if mime.starts_with("image/") {

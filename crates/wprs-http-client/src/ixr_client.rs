@@ -172,15 +172,45 @@ impl IxrClient {
         self.headers
             .insert(key("Content-Length"), Value::Int(length));
 
+        // Reject CRLF/NUL/whitespace injection in path, server, and headers, and enforce wordpress.org blocklist.
+        if self.path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+            || self.server.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        {
+            self.error = make_ixr_error(
+                Value::Int(-32300),
+                b"transport error - invalid request target",
+            );
+            return false;
+        }
+        let server_clean = self.server.trim_end_matches('.').to_ascii_lowercase();
+        if server_clean == "wordpress.org"
+            || server_clean.ends_with(".wordpress.org")
+            || server_clean == "w.org"
+            || server_clean.ends_with(".w.org")
+        {
+            self.error = make_ixr_error(
+                Value::Int(-32300),
+                b"transport error - blocked destination host",
+            );
+            return false;
+        }
         let mut request = format!("POST {} HTTP/1.0\r\n", self.path).into_bytes();
         for (header, value) in self.headers.iter() {
             let h = match header {
                 Key::Int(i) => i.to_string().into_bytes(),
                 Key::String(s) => s.clone(),
             };
+            let v = value.to_string_bytes();
+            if h.iter().any(|&b| matches!(b, b'\r' | b'\n' | 0 | b':'))
+                || v.iter().any(|&b| matches!(b, b'\r' | b'\n' | 0))
+            {
+                self.error =
+                    make_ixr_error(Value::Int(-32300), b"transport error - invalid HTTP header");
+                return false;
+            }
             request.extend_from_slice(&h);
             request.extend_from_slice(b": ");
-            request.extend_from_slice(&value.to_string_bytes());
+            request.extend_from_slice(&v);
             request.extend_from_slice(b"\r\n");
         }
         request.extend_from_slice(b"\r\n");
@@ -234,17 +264,28 @@ impl IxrClient {
             return false;
         }
 
-        let mut reader = BufReader::new(stream);
+        const MAX_IXR_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+        let mut reader =
+            std::io::Read::take(BufReader::new(stream), (MAX_IXR_RESPONSE_BYTES + 1) as u64);
         let mut contents: Vec<u8> = Vec::new();
         let mut debug_contents: Vec<u8> = Vec::new();
         let mut got_first_line = false;
         let mut getting_headers = true;
         let mut line: Vec<u8> = Vec::new();
+        let mut total_read = 0usize;
         loop {
             line.clear();
             match reader.read_until(b'\n', &mut line) {
                 Ok(0) => break,
-                Ok(_) => {
+                Ok(n) => {
+                    total_read = total_read.saturating_add(n);
+                    if total_read > MAX_IXR_RESPONSE_BYTES {
+                        self.error = make_ixr_error(
+                            Value::Int(-32300),
+                            b"transport error - response exceeded maximum size",
+                        );
+                        return false;
+                    }
                     if !got_first_line {
                         if !line.windows(3).any(|w| w == b"200") {
                             self.error = make_ixr_error(

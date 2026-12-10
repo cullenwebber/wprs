@@ -6,11 +6,13 @@ license.workspace = true
 description = "WPRS plugin and theme authoring SDK (SPEC §9)"
 
 [dependencies]
+serde_json.workspace = true
 wprs-auth = { path = "../wprs-auth" }
 wprs-cache = { path = "../wprs-cache" }
 wprs-formatting = { path = "../wprs-formatting" }
 wprs-hooks = { path = "../wprs-hooks" }
 wprs-i18n = { path = "../wprs-i18n" }
+wprs-mail = { path = "../wprs-mail" }
 wprs-model = { path = "../wprs-model" }
 wprs-options = { path = "../wprs-options" }
 wprs-php = { path = "../wprs-php" }

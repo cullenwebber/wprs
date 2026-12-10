@@ -238,10 +238,35 @@ fn chunk_split(body: &[u8], len: usize, end: &[u8]) -> Vec<u8> {
 /// Whether a charset is one whose mb_strlen is the byte length.
 fn single_byte_charset(charset: &[u8]) -> bool {
     let lower = charset.to_ascii_lowercase();
-    lower == b"us-ascii"
-        || lower == b"ascii"
-        || lower.starts_with(b"iso-8859-")
-        || lower.starts_with(b"windows-125")
+    matches!(
+        lower.as_slice(),
+        b"us-ascii"
+            | b"ascii"
+            | b"iso-8859-1"
+            | b"iso-8859-2"
+            | b"iso-8859-3"
+            | b"iso-8859-4"
+            | b"iso-8859-5"
+            | b"iso-8859-6"
+            | b"iso-8859-7"
+            | b"iso-8859-8"
+            | b"iso-8859-9"
+            | b"iso-8859-10"
+            | b"iso-8859-11"
+            | b"iso-8859-13"
+            | b"iso-8859-14"
+            | b"iso-8859-15"
+            | b"iso-8859-16"
+            | b"windows-1250"
+            | b"windows-1251"
+            | b"windows-1252"
+            | b"windows-1253"
+            | b"windows-1254"
+            | b"windows-1255"
+            | b"windows-1256"
+            | b"windows-1257"
+            | b"windows-1258"
+    )
 }
 
 fn is_utf8(charset: &[u8]) -> bool {
@@ -415,7 +440,17 @@ impl Mailer {
         }
         let subject = self.encode_header(&secure_header(&self.subject), Position::Text, le)?;
         line(&mut h, "Subject", &subject);
-        let message_id = [b"<".as_slice(), unique_id, b"@", hostname, b">"].concat();
+        let safe_host = secure_header(hostname);
+        let id_host: &[u8] = if !safe_host.is_empty()
+            && safe_host
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))
+        {
+            &safe_host
+        } else {
+            b"localhost.localdomain"
+        };
+        let message_id = [b"<".as_slice(), unique_id, b"@", id_host, b">"].concat();
         line(&mut h, "Message-ID", &message_id);
         line(
             &mut h,
@@ -512,7 +547,7 @@ impl Mailer {
                 .count(),
         };
         let charset: Vec<u8> = if has_8bit(text) {
-            self.charset.clone()
+            secure_header(&self.charset)
         } else {
             b"us-ascii".to_vec()
         };
@@ -850,5 +885,43 @@ mod tests {
         let long = vec![b'a'; 80];
         let out = quoted_printable_encode(&long);
         assert_eq!(&out[..78], [vec![b'a'; 75], b"=\r\n".to_vec()].concat());
+    }
+
+    #[test]
+    fn charset_crlf_cannot_inject_email_headers() {
+        let mut m = Mailer {
+            content_type: b"text/plain".to_vec(),
+            charset: b"iso-8859-1\r\nBcc: evil@example.test".to_vec(),
+            subject: b"Hello".to_vec(),
+            body: b"Body".to_vec(),
+            ..Default::default()
+        };
+        m.set_from(&mut Loose, b"wordpress@example.test", b"WordPress")
+            .unwrap();
+        m.add_address(&mut Loose, "to", b"user@example.test", b"")
+            .unwrap();
+        // Exact single-byte charset allowlist rejects tainted charset names outright.
+        assert!(
+            m.build(
+                Mode::Smtp,
+                b"Wed, 18 Nov 2026 10:00:00 +0000",
+                b"ID",
+                b"host",
+            )
+            .is_err()
+        );
+
+        // With a valid charset, CRLF in the Message-ID host is stripped via secure_header.
+        m.charset = b"UTF-8".to_vec();
+        let built = m
+            .build(
+                Mode::Smtp,
+                b"Wed, 18 Nov 2026 10:00:00 +0000",
+                b"ID",
+                b"host\r\nX-Injected: 1",
+            )
+            .unwrap();
+        let raw = String::from_utf8(built.message).unwrap();
+        assert!(!raw.contains("\r\nX-Injected:"));
     }
 }

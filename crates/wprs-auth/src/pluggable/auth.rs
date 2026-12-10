@@ -362,7 +362,13 @@ pub fn get_avatar_hooks<C: wprs_hooks::HookContext>(
     if !matches!(pre, wprs_php::Value::Null) {
         return String::from_utf8_lossy(&pre.to_string_bytes()).into_owned();
     }
-    let img = format!("<img alt=\"{alt}\" width=\"{size}\" height=\"{size}\" />");
+    let alt_esc = alt
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#039;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let img = format!("<img alt=\"{alt_esc}\" width=\"{size}\" height=\"{size}\" />");
     let filtered = wprs_hooks::apply_filters(
         ctx,
         "get_avatar",

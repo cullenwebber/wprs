@@ -69,6 +69,35 @@ fn has_valid_scheme_prefix(url: &[u8]) -> bool {
     false
 }
 
+/// Pure scheme/host validation for `wp_is_authorize_application_redirect_url_valid()`.
+fn validate_redirect_url_pure(url: &[u8]) -> std::result::Result<(), &'static str> {
+    if is_empty_bytes(url) {
+        return Ok(());
+    }
+    if !has_valid_scheme_prefix(url) {
+        return Err("Invalid URL format.");
+    }
+    let scheme = match wprs_formatting::url_parse::wp_parse_url(url, 0) {
+        Value::String(s) if !is_empty_bytes(&s) => s,
+        _ => return Err("Invalid URL format."),
+    };
+    let host = match wprs_formatting::url_parse::wp_parse_url(url, 1) {
+        Value::String(h) if !is_empty_bytes(&h) => h,
+        _ => return Err("Invalid URL format."),
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower == b"javascript" || scheme_lower == b"data" {
+        return Err("Invalid URL format.");
+    }
+    let host_lower = host.to_ascii_lowercase();
+    let is_loopback = host_lower == b"127.0.0.1" || host_lower == b"[::1]";
+    let is_local = false;
+    if scheme_lower == b"http" && !is_local && !is_loopback {
+        return Err("The URL must be served over a secure connection.");
+    }
+    Ok(())
+}
+
 /// wp-admin/includes/user.php::wp_is_authorize_application_redirect_url_valid().
 pub(crate) fn validate_redirect_url(
     ctx: &mut Ctx,
@@ -87,25 +116,7 @@ pub(crate) fn validate_redirect_url(
     if std::env::var_os("WP_ENVIRONMENT_TYPE").is_some() {
         return unsupported("WP_ENVIRONMENT_TYPE from the environment");
     }
-    let scheme = match wprs_formatting::url_parse::wp_parse_url(url, 0) {
-        Value::String(s) if !is_empty_bytes(&s) => s,
-        _ => return Ok(Err("Invalid URL format.")),
-    };
-    let host = match wprs_formatting::url_parse::wp_parse_url(url, 1) {
-        Value::String(h) if !is_empty_bytes(&h) => h,
-        _ => return Ok(Err("Invalid URL format.")),
-    };
-    let scheme_lower = scheme.to_ascii_lowercase();
-    if scheme_lower == b"javascript" || scheme_lower == b"data" {
-        return Ok(Err("Invalid URL format."));
-    }
-    let host_lower = host.to_ascii_lowercase();
-    let is_loopback = host_lower == b"127.0.0.1" || host_lower == b"[::1]";
-    let is_local = false;
-    if scheme == b"http" && !is_local && !is_loopback {
-        return Ok(Err("The URL must be served over a secure connection."));
-    }
-    Ok(Ok(()))
+    Ok(validate_redirect_url_pure(url))
 }
 
 /// wp-admin/includes/user.php::wp_is_authorize_application_password_request_valid().
@@ -189,7 +200,22 @@ fn handle(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response>
         }
         if request.post.get(&key("reject")).is_some() {
             let reject_url = match request.post.get(&key("reject_url")) {
-                Some(Value::String(u)) if !is_empty_bytes(u) => u.clone(),
+                Some(Value::String(u)) if !is_empty_bytes(u) => {
+                    if let Err(msg) = validate_redirect_url(ctx, u)? {
+                        let message =
+                            format!("The Authorize Application request is not allowed. {msg}");
+                        return die_with_link(
+                            ctx,
+                            &admin,
+                            &message,
+                            "Cannot Authorize Application",
+                            500,
+                            None,
+                            None,
+                        );
+                    }
+                    u.clone()
+                }
                 _ => login::admin_url(ctx, "", "admin")?,
             };
             let headers = page::response_headers(ctx, &admin)?;
@@ -303,5 +329,33 @@ mod tests {
         assert!(!has_valid_scheme_prefix(b"123://example.com"));
         assert!(!has_valid_scheme_prefix(b"/relative/path"));
         assert!(!has_valid_scheme_prefix(b"example.com"));
+    }
+
+    #[test]
+    fn redirect_url_rejects_uppercase_and_plaintext_http() {
+        assert_eq!(
+            validate_redirect_url_pure(b"HTTP://example.com/callback"),
+            Err("The URL must be served over a secure connection.")
+        );
+        assert_eq!(
+            validate_redirect_url_pure(b"HtTp://example.com/callback"),
+            Err("The URL must be served over a secure connection.")
+        );
+        assert_eq!(
+            validate_redirect_url_pure(b"http://example.com/callback"),
+            Err("The URL must be served over a secure connection.")
+        );
+        assert_eq!(
+            validate_redirect_url_pure(b"JAVASCRIPT://example.com/%0aalert(1)"),
+            Err("Invalid URL format.")
+        );
+        assert_eq!(
+            validate_redirect_url_pure(b"https://example.com/callback"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_redirect_url_pure(b"HTTP://127.0.0.1/callback"),
+            Ok(())
+        );
     }
 }

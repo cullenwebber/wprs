@@ -59,7 +59,6 @@ const SKIP_COPY_HOOKS: &[&str] = &[
     "wp_check_filetype_and_ext",
     "wp_read_image_metadata",
     "wp_insert_attachment_data",
-    "add_attachment",
     "wp_generate_attachment_metadata",
     "wp_update_attachment_metadata",
     "intermediate_image_sizes",

@@ -1240,8 +1240,13 @@ fn insert_post_inner<C: RestContext>(
     let content = sanitize_saved(ctx, "content", &field(&postarr, "post_content"))?;
     let excerpt = sanitize_saved(ctx, "excerpt", &field(&postarr, "post_excerpt"))?;
     let empty = |value: &[u8]| value.is_empty() || value == b"0";
-    // Of the types written here only posts support editor, title and excerpt.
-    let maybe_empty = ty.name == "post" && empty(&title) && empty(&content) && empty(&excerpt);
+    // post_type_supports( editor, title and excerpt ): of the core types
+    // written here only posts do.
+    let supports_all = ty.name == "post"
+        || (ty.registered_supports("editor")
+            && ty.registered_supports("title")
+            && ty.registered_supports("excerpt"));
+    let maybe_empty = supports_all && empty(&title) && empty(&content) && empty(&excerpt);
     let maybe_empty = wprs_hooks::apply_filters(
         ctx,
         "wp_insert_post_empty_content",
@@ -1685,12 +1690,18 @@ pub(crate) fn after_insert_revision<C: RestContext>(ctx: &mut C, id: i64) -> Res
     let post_type = ctx.query_column(&format!(
         "SELECT post_type FROM {prefix}posts WHERE ID = {id}"
     ))?;
-    if post_type.first().is_some_and(|t| {
-        matches!(
-            t.as_slice(),
-            b"wp_font_family" | b"wp_font_face" | b"nav_menu_item"
-        )
-    }) {
+    let Some(post_type) = post_type.first() else {
+        return Ok(());
+    };
+    if matches!(
+        post_type.as_slice(),
+        b"wp_font_family" | b"wp_font_face" | b"nav_menu_item"
+    ) {
+        return Ok(());
+    }
+    if let Some(ty) = posts::registered_type(ctx, post_type)
+        && !ty.registered_supports("revisions")
+    {
         return Ok(());
     }
     if !ctx
@@ -2420,7 +2431,14 @@ pub fn wp_save_post_fields<C: RestContext>(
     let ty = match post_type.as_slice() {
         b"post" => &posts::POST,
         b"page" => &posts::PAGE,
-        _ => return unsupported("wp_insert_post for other post types"),
+        b"wp_block" => &posts::WP_BLOCK,
+        b"wp_navigation" => &posts::WP_NAVIGATION,
+        b"wp_template" => &posts::WP_TEMPLATE,
+        b"wp_template_part" => &posts::WP_TEMPLATE_PART,
+        other => match posts::registered_type(ctx, other) {
+            Some(ty) => ty,
+            None => return unsupported("wp_insert_post for other post types"),
+        },
     };
     let mut prepared: Prepared = fields;
     if before.is_some() {
@@ -2497,7 +2515,14 @@ pub fn wp_save_post_array<C: RestContext>(
     let ty = match post_type.as_slice() {
         b"post" => &posts::POST,
         b"page" => &posts::PAGE,
-        _ => return unsupported("wp_insert_post for other post types"),
+        b"wp_block" => &posts::WP_BLOCK,
+        b"wp_navigation" => &posts::WP_NAVIGATION,
+        b"wp_template" => &posts::WP_TEMPLATE,
+        b"wp_template_part" => &posts::WP_TEMPLATE_PART,
+        other => match posts::registered_type(ctx, other) {
+            Some(ty) => ty,
+            None => return unsupported("wp_insert_post for other post types"),
+        },
     };
     let mut fields: Prepared = Vec::new();
     for name in COLUMNS {

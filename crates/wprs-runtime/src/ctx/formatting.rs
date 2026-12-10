@@ -55,8 +55,8 @@ impl wprs_formatting::texturize::TexturizeContext for Ctx {
     }
     fn shortcode_tags(&self) -> Vec<Vec<u8>> {
         let mut tags = self.feed.shortcodes.registry.names();
-        if !self.plugin_extensions.shortcodes.is_empty() {
-            for sc in &self.plugin_extensions.shortcodes {
+        if self.plugin_extensions.has_shortcodes() {
+            for sc in self.plugin_extensions.iter_shortcodes() {
                 let bytes = sc.tag.as_bytes();
                 if !tags.iter().any(|t| t.as_slice() == bytes) {
                     tags.push(bytes.to_vec());
@@ -64,6 +64,15 @@ impl wprs_formatting::texturize::TexturizeContext for Ctx {
             }
         }
         tags
+    }
+    fn has_shortcode_tag(&self, tag: &[u8]) -> bool {
+        if self.feed.shortcodes.registry.exists(tag) {
+            return true;
+        }
+        self.plugin_extensions.has_shortcodes()
+            && std::str::from_utf8(tag)
+                .ok()
+                .is_some_and(|s| self.plugin_extensions.has_shortcode(s))
     }
     fn texturize_locale(
         &mut self,

@@ -7,7 +7,7 @@ use wprs_php::{Key, PhpArray, Value};
 use wprs_runtime::Ctx;
 
 /// $wp_version from the pinned wp-includes/version.php.
-const WP_VERSION: &[u8] = b"7.1.4";
+const WP_VERSION: &[u8] = b"7.2";
 
 /// The transient half of blocks/index.php::register_core_block_style_handles
 /// (init, priority 9): re-glob the core block stylesheets and cache them in

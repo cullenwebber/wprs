@@ -14,7 +14,7 @@ impl wprs_http_client::HttpContext for Ctx {
     }
 
     fn wp_version(&self) -> &str {
-        "7.1.4"
+        "7.2"
     }
 
     fn http_config(&self) -> wprs_http_client::HttpConfig {

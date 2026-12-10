@@ -147,6 +147,7 @@ pub fn wp_delete_post<C: RestContext>(
         }
         // Any other type is deleted outright, like the core types above:
         // not trashed, its rows removed generically by delete_rows().
+        other if let Some(ty) = posts::registered_type(ctx, other) => ty,
         other => {
             let name = String::from_utf8(other.to_vec())
                 .map_err(|_| RestError::Unsupported("non-UTF-8 post types".into()))?;
@@ -170,7 +171,12 @@ pub fn wp_delete_post<C: RestContext>(
         );
     }
     let trashing = trashable && !force && status != b"trash";
-    delete_checks_with(ctx, ty, id, &status, true)?;
+    if ty.registered.is_some() && !trashing {
+        // A plugin type deleted outright: delete_rows() fires every hook.
+        delete_checks_rows(ctx, id)?;
+    } else {
+        delete_checks_with(ctx, ty, id, &status, true)?;
+    }
     if !trashing {
         // apply_filters( 'pre_delete_post', null, $post, $force_delete ).
         let post_value = wprs_query::post_functions::wp_post_value(&post);
@@ -320,6 +326,129 @@ pub(crate) fn trash<C: RestContext>(
     Ok(true)
 }
 
+/// wp_trash_post( $post_id ) as post.php has it, for callers outside the
+/// REST and admin-ajax paths (the plugin host): `pre_trash_post`, the
+/// `wp_trash_post` action, the trash meta, wp_update_post() (every save hook
+/// fires), the comments and `trashed_post`. Returns the WP_Post, false or
+/// null as PHP does. EMPTY_TRASH_DAYS is 30 (trash enabled).
+pub fn wp_trash_post_api<C: RestContext>(ctx: &mut C, id: i64) -> Result<Value, RestError> {
+    let Some(post) = posts::get_post(ctx, id)? else {
+        return Ok(Value::Null);
+    };
+    let previous = field(&post, "post_status");
+    if previous == b"trash" {
+        return Ok(Value::Bool(false));
+    }
+    let post_value = wprs_query::post_functions::wp_post_value(&post);
+    let check = wprs_hooks::apply_filters(
+        ctx,
+        "pre_trash_post",
+        Value::Null,
+        &[post_value.clone(), Value::String(previous.clone())],
+    );
+    if !matches!(check, Value::Null) {
+        return Ok(check);
+    }
+    // The core wp_trash_post callback: _reset_front_page_settings_for_post().
+    let post_type = field(&post, "post_type");
+    let ty = match post_type.as_slice() {
+        b"post" => Some(&posts::POST),
+        b"page" => Some(&posts::PAGE),
+        b"wp_block" => Some(&posts::WP_BLOCK),
+        b"wp_navigation" => Some(&posts::WP_NAVIGATION),
+        other => posts::registered_type(ctx, other),
+    };
+    if let Some(ty) = ty {
+        reset_settings_for_post(ctx, ty, id, false)?;
+    }
+    wprs_hooks::do_action(
+        ctx,
+        "wp_trash_post",
+        &[Value::Int(id), Value::String(previous.clone())],
+    );
+    let uid = u64::try_from(id).unwrap_or(0);
+    let now = wprs_auth::cookie::AuthContext::now(ctx);
+    for (key, value) in [
+        ("_wp_trash_meta_status", Value::String(previous.clone())),
+        ("_wp_trash_meta_time", Value::Int(now)),
+    ] {
+        wprs_model::meta::add(
+            ctx,
+            wprs_model::meta::MetaType::Post,
+            uid,
+            key.as_bytes(),
+            value,
+            false,
+        )
+        .map_err(model_error)?;
+    }
+    let mut update = PhpArray::new();
+    update.insert(wprs_php::Key::from_bytes(b"ID".to_vec()), Value::Int(id));
+    update.insert(
+        wprs_php::Key::from_bytes(b"post_status".to_vec()),
+        Value::String(b"trash".to_vec()),
+    );
+    if crate::post_save::wp_save_post_array(ctx, &update, true)?.is_err() {
+        return Ok(Value::Bool(false));
+    }
+    crate::post_api_writes::wp_trash_post_comments(ctx, id)?;
+    wprs_hooks::do_action(
+        ctx,
+        "trashed_post",
+        &[Value::Int(id), Value::String(previous)],
+    );
+    Ok(post_value)
+}
+
+/// wp_untrash_post( $post_id ) as post.php has it, for callers outside the
+/// REST and admin-ajax paths (the plugin host). Returns the WP_Post, false
+/// or null as PHP does.
+pub fn wp_untrash_post_api<C: RestContext>(ctx: &mut C, id: i64) -> Result<Value, RestError> {
+    let Some(post) = posts::get_post(ctx, id)? else {
+        return Ok(Value::Null);
+    };
+    if field(&post, "post_status") != b"trash" {
+        return Ok(Value::Bool(false));
+    }
+    let uid = u64::try_from(id).unwrap_or(0);
+    let previous = wprs_query::meta::get_metadata(ctx, "post", id, "_wp_trash_meta_status", true)?;
+    let post_value = wprs_query::post_functions::wp_post_value(&post);
+    let check = wprs_hooks::apply_filters(
+        ctx,
+        "pre_untrash_post",
+        Value::Null,
+        &[post_value.clone(), previous.clone()],
+    );
+    if !matches!(check, Value::Null) {
+        return Ok(check);
+    }
+    wprs_hooks::do_action(ctx, "untrash_post", &[Value::Int(id), previous.clone()]);
+    let new_status: &[u8] = if field(&post, "post_type") == b"attachment" {
+        b"inherit"
+    } else {
+        b"draft"
+    };
+    let status = wprs_hooks::apply_filters(
+        ctx,
+        "wp_untrash_post_status",
+        Value::String(new_status.to_vec()),
+        &[Value::Int(id), previous.clone()],
+    );
+    for key in ["_wp_trash_meta_status", "_wp_trash_meta_time"] {
+        wprs_model::meta::delete(ctx, wprs_model::meta::MetaType::Post, uid, key.as_bytes())
+            .map_err(model_error)?;
+    }
+    let mut update = PhpArray::new();
+    update.insert(wprs_php::Key::from_bytes(b"ID".to_vec()), Value::Int(id));
+    update.insert(wprs_php::Key::from_bytes(b"post_status".to_vec()), status);
+    if crate::post_save::wp_save_post_array(ctx, &update, true)?.is_err() {
+        return Ok(Value::Bool(false));
+    }
+    crate::post_api_writes::wp_untrash_post_comments(ctx, id)?;
+    wprs_hooks::do_action(ctx, "untrashed_post", &[Value::Int(id), previous]);
+    Ok(post_value)
+}
+
 /// The checks of [`wp_delete_post_unforced`] without any write, so a
 /// caller deleting several posts can refuse before the first one.
 pub fn wp_delete_post_unforced_check<C: RestContext>(
@@ -376,167 +505,16 @@ pub fn wp_delete_post_unforced<C: RestContext>(ctx: &mut C, id: i64) -> Result<(
     trash(ctx, ty, id, &mut post, status).map(|_| ())
 }
 
-/// wp_trash_post( $id ) for admin-ajax.php (`trash-post`, `delete-page`).
+/// wp_trash_post( $id ) for wp-admin and admin-ajax.php (`trash-post`, `delete-page`).
 /// Returns `Ok(false)` when the post does not exist or is already in the trash.
 pub fn wp_trash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, RestError> {
-    let Some(mut post) = posts::get_post(ctx, id)? else {
-        return Ok(false);
-    };
-    let status = field(&post, "post_status");
-    if status == b"trash" {
-        return Ok(false);
-    }
-    let ty = match field(&post, "post_type").as_slice() {
-        b"post" => &posts::POST,
-        b"page" => &posts::PAGE,
-        b"wp_block" => &posts::WP_BLOCK,
-        b"wp_navigation" => &posts::WP_NAVIGATION,
-        _ => return unsupported("wp_trash_post outside core trashable post types"),
-    };
-    if !matches!(
-        status.as_slice(),
-        b"draft" | b"pending" | b"auto-draft" | b"publish" | b"private" | b"future"
-    ) {
-        return unsupported(
-            "wp_trash_post outside draft/pending/auto-draft/publish/private/future",
-        );
-    }
-    delete_checks_with(ctx, ty, id, &status, true)?;
-    trash(ctx, ty, id, &mut post, status)
+    Ok(wp_trash_post_api(ctx, id)?.to_bool())
 }
 
-/// wp_untrash_post( $id ) for admin-ajax.php (`untrash-post`).
+/// wp_untrash_post( $id ) for wp-admin and admin-ajax.php (`untrash-post`).
 /// Returns `Ok(false)` when the post does not exist or is not in the trash.
 pub fn wp_untrash_post<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, RestError> {
-    let Some(mut post) = posts::get_post(ctx, id)? else {
-        return Ok(false);
-    };
-    if field(&post, "post_status") != b"trash" {
-        return Ok(false);
-    }
-    let ty = match field(&post, "post_type").as_slice() {
-        b"post" => &posts::POST,
-        b"page" => &posts::PAGE,
-        b"wp_block" => &posts::WP_BLOCK,
-        b"wp_navigation" => &posts::WP_NAVIGATION,
-        _ => return unsupported("wp_untrash_post outside core trashable post types"),
-    };
-    for hook in [
-        "wp_insert_post_parent",
-        "wp_insert_post_data",
-        "save_post",
-        "wp_after_insert_post",
-        "default_category_post_types",
-        "set_object_terms",
-        "added_term_relationship",
-    ] {
-        crate::require_unhooked(ctx, hook)?;
-    }
-    let prefix = ctx.table_prefix();
-    // get_post_meta( $post_id, '_wp_trash_meta_status', true ).
-    let previous = ctx
-        .query_column(&format!(
-            "SELECT meta_value FROM {prefix}postmeta WHERE post_id = {id} AND meta_key = '_wp_trash_meta_status' ORDER BY meta_id ASC LIMIT 1"
-        ))?
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    if !ctx
-        .query_column(&format!(
-            "SELECT meta_id FROM {prefix}postmeta WHERE post_id = {id} AND meta_key IN ('footnotes', '_wp_ignored_hooked_blocks') LIMIT 1"
-        ))?
-        .is_empty()
-    {
-        return unsupported("untrashing posts with revisioned metadata");
-    }
-    page_template_needs_theme(ctx, id, "untrashing a post with a page template")?;
-    let post_value = wprs_query::post_functions::wp_post_value(&post);
-    let check = wprs_hooks::apply_filters(
-        ctx,
-        "pre_untrash_post",
-        Value::Null,
-        &[post_value, Value::String(previous.clone())],
-    );
-    if !matches!(check, Value::Null) {
-        return Ok(check.to_bool());
-    }
-    wprs_hooks::do_action(
-        ctx,
-        "untrash_post",
-        &[Value::Int(id), Value::String(previous.clone())],
-    );
-    let new_status = wprs_hooks::apply_filters(
-        ctx,
-        "wp_untrash_post_status",
-        Value::String(b"draft".to_vec()),
-        &[Value::Int(id), Value::String(previous.clone())],
-    );
-    if !matches!(&new_status, Value::String(s) if s == b"draft") {
-        return unsupported("wp_untrash_post_status other than draft");
-    }
-    let desired = ctx
-        .query_column(&format!(
-            "SELECT meta_value FROM {prefix}postmeta WHERE post_id = {id} AND meta_key = '_wp_desired_post_slug' ORDER BY meta_id ASC LIMIT 1"
-        ))?
-        .into_iter()
-        .next()
-        .unwrap_or_default();
-    let uid = u64::try_from(id).unwrap_or(0);
-    for key in [
-        b"_wp_trash_meta_status".as_slice(),
-        b"_wp_trash_meta_time",
-        b"_wp_desired_post_slug",
-    ] {
-        wprs_model::meta::delete(ctx, wprs_model::meta::MetaType::Post, uid, key)
-            .map_err(model_error)?;
-    }
-    let slug = if !desired.is_empty() {
-        desired
-    } else {
-        field(&post, "post_name")
-    };
-    // wp_insert_post(): other trashed posts holding the slug give it up.
-    if !slug.is_empty() {
-        let add = wprs_hooks::apply_filters(
-            ctx,
-            "add_trashed_suffix_to_trashed_posts",
-            Value::Bool(true),
-            &[Value::String(slug.clone()), Value::Int(id)],
-        );
-        if add.to_bool() {
-            crate::post_api_writes::wp_add_trashed_suffix_to_post_name_for_trashed_posts(
-                ctx, &slug, id,
-            )?;
-        }
-    }
-    let parent = Value::String(field(&post, "post_parent")).to_int();
-    let slug = crate::post_save::unique_post_slug(ctx, slug, id, b"draft", ty, parent)?;
-    let now = wprs_auth::cookie::AuthContext::now(ctx);
-    crate::post_writes::sanitize_saved_row(ctx, &mut post)?;
-    set(&mut post, "post_status", b"draft".to_vec());
-    set(&mut post, "post_name", slug);
-    set(&mut post, "post_modified", site_time(ctx, now)?);
-    set(
-        &mut post,
-        "post_modified_gmt",
-        wprs_php::date::gmdate_mysql(now).into_bytes(),
-    );
-    ctx.update_rows("posts", &row_fields(&post), &[("ID", Field::Int(id))])
-        .map_err(model_error)?;
-    if ty.name == "post" && crate::post_save::object_tt_ids(ctx, id, "category")?.is_empty() {
-        let default = wprs_options::get(ctx, "default_category", None)?.to_int();
-        if default != 0 {
-            crate::post_save::set_object_terms(ctx, id, &[default], "category")?;
-        }
-    }
-    crate::post_updates::save_revision(ctx, id, &post)?;
-    crate::post_api_writes::wp_untrash_post_comments(ctx, id)?;
-    wprs_hooks::do_action(
-        ctx,
-        "untrashed_post",
-        &[Value::Int(id), Value::String(previous)],
-    );
-    Ok(true)
+    Ok(wp_untrash_post_api(ctx, id)?.to_bool())
 }
 
 /// wp_delete_post( $id, false ) for admin-ajax.php (`delete-page`).
@@ -598,42 +576,7 @@ fn delete_checks_with<C: RestContext>(
     {
         return unsupported("deleting sticky posts");
     }
-    let prefix = ctx.table_prefix();
-    // wp_delete_post force-deletes the post's comments.
-    for comment in ctx.query_rows(&format!(
-        "SELECT * FROM {prefix}comments WHERE comment_post_ID = {id} ORDER BY comment_ID DESC"
-    ))? {
-        crate::comment_deletes::delete_checks(ctx, &comment)?;
-    }
-    // _wp_delete_post_menu_item (delete_post) deletes the post_type menu
-    // items for the post when it is deleted (delete_rows).
-    crate::term_writes::delete_post_menu_items_check(ctx, id)?;
-    // A scheduled publish_future_post event would be cleared from cron.
-    if let Value::Array(cron) = wprs_options::get(ctx, "cron", None)?
-        && cron.iter().any(|(_, hooks)| {
-            let Value::Array(hooks) = hooks else {
-                return false;
-            };
-            let Some(Value::Array(events)) =
-                hooks.get(&wprs_php::Key::from_bytes(b"publish_future_post".to_vec()))
-            else {
-                return false;
-            };
-            // wp_clear_scheduled_hook('publish_future_post', [$post_id]) only
-            // matches events whose args are exactly [$post_id].
-            events.iter().any(|(_, event)| {
-                matches!(event, Value::Array(event)
-                if matches!(
-                    event.get(&wprs_php::Key::from_bytes(b"args".to_vec())),
-                    Some(Value::Array(args))
-                        if args.iter().count() == 1
-                            && args.iter().all(|(_, arg)| arg.to_int() == id)
-                ))
-            })
-        })
-    {
-        return unsupported("deleting posts with scheduled publish_future_post events");
-    }
+    delete_checks_rows(ctx, id)?;
     for hook in [
         "delete_post_revision",
         "deleted_post_revision",
@@ -670,6 +613,48 @@ fn delete_checks_with<C: RestContext>(
         "_wp_post_revision_fields".to_string(),
     ] {
         crate::require_unhooked(ctx, &hook)?;
+    }
+    Ok(())
+}
+
+/// The row checks of a delete: the post's comments, its menu items and a
+/// scheduled publish_future_post event must all be deletable.
+fn delete_checks_rows<C: RestContext>(ctx: &mut C, id: i64) -> Result<(), RestError> {
+    let prefix = ctx.table_prefix();
+    // wp_delete_post force-deletes the post's comments.
+    for comment in ctx.query_rows(&format!(
+        "SELECT * FROM {prefix}comments WHERE comment_post_ID = {id} ORDER BY comment_ID DESC"
+    ))? {
+        crate::comment_deletes::delete_checks(ctx, &comment)?;
+    }
+    // _wp_delete_post_menu_item (delete_post) deletes the post_type menu
+    // items for the post when it is deleted (delete_rows).
+    crate::term_writes::delete_post_menu_items_check(ctx, id)?;
+    // A scheduled publish_future_post event would be cleared from cron.
+    if let Value::Array(cron) = wprs_options::get(ctx, "cron", None)?
+        && cron.iter().any(|(_, hooks)| {
+            let Value::Array(hooks) = hooks else {
+                return false;
+            };
+            let Some(Value::Array(events)) =
+                hooks.get(&wprs_php::Key::from_bytes(b"publish_future_post".to_vec()))
+            else {
+                return false;
+            };
+            // wp_clear_scheduled_hook('publish_future_post', [$post_id]) only
+            // matches events whose args are exactly [$post_id].
+            events.iter().any(|(_, event)| {
+                matches!(event, Value::Array(event)
+                if matches!(
+                    event.get(&wprs_php::Key::from_bytes(b"args".to_vec())),
+                    Some(Value::Array(args))
+                        if args.iter().count() == 1
+                            && args.iter().all(|(_, arg)| arg.to_int() == id)
+                ))
+            })
+        })
+    {
+        return unsupported("deleting posts with scheduled publish_future_post events");
     }
     Ok(())
 }
@@ -751,6 +736,12 @@ pub(crate) fn delete_rows<C: RestContext>(ctx: &mut C, id: i64) -> Result<(), Re
     }
     let both = |id: i64, post: &Value| [Value::Int(id), post.clone()];
     wprs_hooks::do_action(ctx, "before_delete_post", &both(id, &post_value));
+    // delete_post_meta( $postid, '_wp_trash_meta_status' / '_wp_trash_meta_time' ).
+    let uid = u64::try_from(id).unwrap_or(0);
+    for key in ["_wp_trash_meta_status", "_wp_trash_meta_time"] {
+        wprs_model::meta::delete(ctx, wprs_model::meta::MetaType::Post, uid, key.as_bytes())
+            .map_err(model_error)?;
+    }
     // Comments go newest first, with comment counting deferred: the recount
     // lands on the post this then deletes.
     let comments = ctx.query_column(&format!(
@@ -796,7 +787,9 @@ pub(crate) fn delete_rows<C: RestContext>(ctx: &mut C, id: i64) -> Result<(), Re
         let post_type = String::from_utf8(field("post_type"))
             .map_err(|_| RestError::Unsupported("non-UTF-8 post types".into()))?;
         // is_post_type_hierarchical(): of the core types only `page`.
-        if post_type == "page" {
+        let hierarchical = post_type == "page"
+            || posts::registered_type(ctx, post_type.as_bytes()).is_some_and(|ty| ty.hierarchical);
+        if hierarchical {
             ctx.update_rows(
                 "posts",
                 &[("post_parent", wprs_db::Field::Int(parent))],
@@ -828,11 +821,18 @@ pub(crate) fn delete_rows<C: RestContext>(ctx: &mut C, id: i64) -> Result<(), Re
     let post = id;
     for id in ids {
         if id == post {
-            // do_action( 'delete_post' ) after the meta goes:
-            // _wp_delete_post_menu_item().
-            ctx.query_column(&format!(
-                "DELETE FROM {prefix}postmeta WHERE post_id = {id}"
-            ))?;
+            // foreach ( $post_meta_ids as $mid ) delete_metadata_by_mid( 'post', $mid ),
+            // then do_action( 'delete_post' ): _wp_delete_post_menu_item().
+            for mid in ctx.query_column(&format!(
+                "SELECT meta_id FROM {prefix}postmeta WHERE post_id = {id} "
+            ))? {
+                wprs_model::meta::delete_by_mid(
+                    ctx,
+                    wprs_model::meta::MetaType::Post,
+                    Value::String(mid).to_int(),
+                )
+                .map_err(model_error)?;
+            }
             crate::term_writes::delete_post_menu_items(ctx, id)?;
             wprs_hooks::do_action(ctx, "delete_post", &both(id, &post_value));
             wprs_hooks::do_action(

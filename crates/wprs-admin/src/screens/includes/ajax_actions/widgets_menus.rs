@@ -727,7 +727,7 @@ fn sanitize_customize_widget_instance(
         return Ok(None);
     };
     let expected = wprs_auth::cookie::wp_hash(ctx, &decoded, "auth").map_err(|e| e.to_string())?;
-    if expected != hash_key {
+    if !wprs_auth::cookie::constant_time_eq(expected.as_bytes(), hash_key.as_bytes()) {
         return Ok(None);
     }
     match wprs_php::storage::php_unserialize(&decoded) {

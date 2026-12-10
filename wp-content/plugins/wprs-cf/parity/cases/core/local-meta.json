@@ -1,0 +1,22 @@
+{"id": "core/local-meta", "steps": [
+  {"call": "acf_add_local_field_group", "args": [{
+    "key": "group_lm",
+    "title": "Local Meta Group",
+    "fields": [
+      {"key": "field_lm_text", "name": "lm_text", "label": "LM Text", "type": "text"},
+      {"key": "field_lm_num", "name": "lm_num", "label": "LM Num", "type": "number"}
+    ]
+  }]},
+  {"call": "acf_setup_meta", "args": [{"lm_text": "hello local", "_lm_text": "field_lm_text", "lm_num": "42", "_lm_num": "field_lm_num"}, "block_1", true]},
+  {"call": "acf_get_valid_post_id", "args": [0]},
+  {"call": "get_field", "args": ["lm_text"]},
+  {"call": "get_field", "args": ["lm_num", "block_1"]},
+  {"call": "acf_get_meta", "args": ["block_1"]},
+  {"call": "acf_get_metadata", "args": ["block_1", "missing_key", false]},
+  {"call": "acf_reset_meta", "args": ["block_1"]},
+  {"call": "acf_get_valid_post_id", "args": [0]},
+  {"call": "acf_setup_meta", "args": [{"field_lm_text": "captured val", "field_lm_num": "7"}, "block_2", false]},
+  {"call": "get_field", "args": ["lm_text", "block_2"]},
+  {"call": "get_field", "args": ["lm_num", "block_2"]},
+  {"call": "acf_reset_meta", "args": ["block_2"]}
+]}

@@ -8,8 +8,11 @@
 //! no hooked blocks exist; filters that would change either refuse.
 use crate::{ThemeError, bundled::Bundled, files};
 use wprs_hooks::apply_filters;
-use wprs_php::Value;
-use wprs_query::{QueryContext, Row, wp_query::post_field};
+use wprs_php::{Key, PhpArray, Value};
+use wprs_query::{
+    QueryContext, Row,
+    wp_query::{WpQuery, post_field},
+};
 
 /// A WP_Block_Template.
 #[derive(Debug, Clone, PartialEq)]
@@ -376,12 +379,6 @@ pub fn require_unfiltered<C: QueryContext>(ctx: &mut C) -> Result<(), ThemeError
         "theme_file_path",
         "stylesheet_directory",
         "template_directory",
-        "pre_get_posts",
-        "posts_pre_query",
-        "posts_where",
-        "posts_clauses",
-        "posts_results",
-        "the_posts",
     ] {
         if ctx.hooks().has(hook, None, None).to_bool() {
             return unsupported(format!("{hook} callbacks for block templates"));
@@ -407,8 +404,26 @@ struct FileEntry {
     post_types: Option<Vec<String>>,
 }
 
-fn theme_json(theme: &Bundled) -> Result<serde_json::Value, ThemeError> {
-    serde_json::from_str(theme.theme_json).map_err(|_| ThemeError::Unsupported("theme.json".into()))
+fn theme_json(theme: &Bundled) -> Result<std::sync::Arc<serde_json::Value>, ThemeError> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock, RwLock};
+    type Cache = RwLock<HashMap<&'static str, Arc<serde_json::Value>>>;
+    static PARSED: OnceLock<Cache> = OnceLock::new();
+    let cache = PARSED.get_or_init(Default::default);
+    if let Some(hit) = cache
+        .read()
+        .expect("theme.json cache")
+        .get(theme.stylesheet)
+    {
+        return Ok(Arc::clone(hit));
+    }
+    let parsed: serde_json::Value = serde_json::from_str(theme.theme_json)
+        .map_err(|_| ThemeError::Unsupported("theme.json".into()))?;
+    let arc = Arc::new(parsed);
+    let mut guard = cache.write().expect("theme.json cache");
+    Ok(Arc::clone(
+        guard.entry(theme.stylesheet).or_insert_with(|| arc),
+    ))
 }
 
 /// _add_block_template_info / _add_block_template_part_area_info.
@@ -661,12 +676,29 @@ pub fn from_post<C: crate::ThemeContext>(
 
 const POST_COLUMNS: &str = "ID, post_author, post_date, post_date_gmt, post_content, post_title, post_excerpt, post_status, comment_status, ping_status, post_password, post_name, to_ping, pinged, post_modified, post_modified_gmt, post_content_filtered, post_parent, guid, menu_order, post_type, post_mime_type, comment_count";
 
-fn theme_term_clause(p: &str, taxonomy: &str, name: &str) -> String {
-    format!(
-        "{p}posts.ID IN (SELECT tr.object_id FROM {p}term_relationships tr INNER JOIN {p}term_taxonomy tt ON tr.term_taxonomy_id = tt.term_taxonomy_id INNER JOIN {p}terms t ON tt.term_id = t.term_id WHERE tt.taxonomy = {} AND t.name = {})",
-        literal(taxonomy),
-        literal(name)
-    )
+fn tax_clause(taxonomy: &str, name: &str) -> Value {
+    let mut clause = PhpArray::new();
+    clause.insert(
+        Key::from_bytes(b"taxonomy".to_vec()),
+        Value::String(taxonomy.as_bytes().to_vec()),
+    );
+    clause.insert(
+        Key::from_bytes(b"field".to_vec()),
+        Value::String(b"name".to_vec()),
+    );
+    clause.insert(
+        Key::from_bytes(b"terms".to_vec()),
+        Value::String(name.as_bytes().to_vec()),
+    );
+    Value::Array(clause)
+}
+
+fn string_list(items: &[&str]) -> Value {
+    let mut list = PhpArray::new();
+    for (i, item) in items.iter().enumerate() {
+        list.insert(Key::Int(i as i64), Value::String(item.as_bytes().to_vec()));
+    }
+    Value::Array(list)
 }
 
 /// get_block_templates( $query, $template_type ).
@@ -696,40 +728,70 @@ pub fn get_block_templates<C: crate::ThemeContext>(
         return unsupported("pre_get_block_templates non-empty override");
     }
     let (stylesheet, theme) = crate::bundled::current(ctx)?;
-    let p = ctx.table_prefix();
-    let mut clauses = vec![
-        theme_term_clause(&p, "wp_theme", stylesheet),
-        format!("{p}posts.post_type = {}", literal(kind)),
-    ];
+    let mut tax_query = PhpArray::new();
+    tax_query.insert(Key::Int(0), tax_clause("wp_theme", stylesheet));
     if kind == "wp_template_part"
         && let Some(area) = &query.area
     {
-        clauses.push(theme_term_clause(&p, "wp_template_part_area", area));
+        tax_query.insert(Key::Int(1), tax_clause("wp_template_part_area", area));
+        tax_query.insert(
+            Key::from_bytes(b"relation".to_vec()),
+            Value::String(b"AND".to_vec()),
+        );
     }
+    let mut wp_query_args = PhpArray::new();
+    wp_query_args.insert(
+        Key::from_bytes(b"post_status".to_vec()),
+        string_list(&["auto-draft", "draft", "publish"]),
+    );
+    wp_query_args.insert(
+        Key::from_bytes(b"post_type".to_vec()),
+        Value::String(kind.as_bytes().to_vec()),
+    );
+    wp_query_args.insert(Key::from_bytes(b"posts_per_page".to_vec()), Value::Int(-1));
+    wp_query_args.insert(
+        Key::from_bytes(b"no_found_rows".to_vec()),
+        Value::Bool(true),
+    );
+    wp_query_args.insert(
+        Key::from_bytes(b"lazy_load_term_meta".to_vec()),
+        Value::Bool(false),
+    );
+    wp_query_args.insert(
+        Key::from_bytes(b"tax_query".to_vec()),
+        Value::Array(tax_query),
+    );
     if !query.slug_in.is_empty() {
-        let names: Vec<String> = query.slug_in.iter().map(|s| literal(s)).collect();
-        clauses.push(format!("{p}posts.post_name IN ({})", names.join(",")));
-    }
-    match query.wp_id {
-        Some(id) => {
-            clauses.push(format!("{p}posts.ID = {id}"));
-            clauses.push(format!(
-                "{p}posts.post_status IN ('auto-draft','draft','publish')"
-            ));
+        let mut names = PhpArray::new();
+        for (i, slug) in query.slug_in.iter().enumerate() {
+            names.insert(Key::Int(i as i64), Value::String(slug.as_bytes().to_vec()));
         }
-        None => clauses.push(format!("{p}posts.post_status = 'publish'")),
-    }
-    let mut limit = String::new();
-    if !query.slug_in.is_empty() {
+        wp_query_args.insert(
+            Key::from_bytes(b"post_name__in".to_vec()),
+            Value::Array(names),
+        );
         let mut unique = query.slug_in.clone();
         unique.sort();
         unique.dedup();
-        limit = format!(" LIMIT 0, {}", unique.len());
+        wp_query_args.insert(
+            Key::from_bytes(b"posts_per_page".to_vec()),
+            Value::Int(unique.len() as i64),
+        );
     }
-    let rows = ctx.query_rows(&format!(
-        "SELECT {POST_COLUMNS} FROM {p}posts WHERE 1=1 AND {} ORDER BY {p}posts.post_date DESC{limit}",
-        clauses.join(" AND ")
-    ))?;
+    match query.wp_id {
+        Some(id) => {
+            wp_query_args.insert(Key::from_bytes(b"p".to_vec()), Value::Int(id));
+        }
+        None => {
+            wp_query_args.insert(
+                Key::from_bytes(b"post_status".to_vec()),
+                Value::String(b"publish".to_vec()),
+            );
+        }
+    }
+    let mut wp_query = WpQuery::default();
+    wp_query.query(ctx, wp_query_args)?;
+    let rows = wp_query.posts;
     let post_type = query.post_type.as_deref().unwrap_or("");
     let mut result = Vec::new();
     for row in &rows {
@@ -868,13 +930,33 @@ pub fn get_block_template<C: crate::ThemeContext>(
         let _ = apply_filters(ctx, "get_block_template", Value::Null, &[id_val, kind_val]);
         return Ok(None);
     };
-    let p = ctx.table_prefix();
-    let rows = ctx.query_rows(&format!(
-        "SELECT {POST_COLUMNS} FROM {p}posts WHERE 1=1 AND {} AND {p}posts.post_name IN ({}) AND {p}posts.post_type = {} AND {p}posts.post_status IN ('auto-draft','draft','publish','trash') ORDER BY {p}posts.post_date DESC LIMIT 0, 1",
-        theme_term_clause(&p, "wp_theme", theme_name),
-        literal(slug),
-        literal(kind)
-    ))?;
+    let mut tax_query = PhpArray::new();
+    tax_query.insert(Key::Int(0), tax_clause("wp_theme", theme_name));
+    let mut wp_query_args = PhpArray::new();
+    wp_query_args.insert(
+        Key::from_bytes(b"post_name__in".to_vec()),
+        string_list(&[slug]),
+    );
+    wp_query_args.insert(
+        Key::from_bytes(b"post_type".to_vec()),
+        Value::String(kind.as_bytes().to_vec()),
+    );
+    wp_query_args.insert(
+        Key::from_bytes(b"post_status".to_vec()),
+        string_list(&["auto-draft", "draft", "publish", "trash"]),
+    );
+    wp_query_args.insert(Key::from_bytes(b"posts_per_page".to_vec()), Value::Int(1));
+    wp_query_args.insert(
+        Key::from_bytes(b"no_found_rows".to_vec()),
+        Value::Bool(true),
+    );
+    wp_query_args.insert(
+        Key::from_bytes(b"tax_query".to_vec()),
+        Value::Array(tax_query),
+    );
+    let mut wp_query = WpQuery::default();
+    wp_query.query(ctx, wp_query_args)?;
+    let rows = wp_query.posts;
     let found = if let Some(row) = rows.first()
         && let Some(template) = from_post(ctx, row)?
     {

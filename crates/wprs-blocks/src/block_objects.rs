@@ -938,6 +938,12 @@ impl BlockInstance {
                 }
                 let val = match source_value {
                     Value::Bool(b) => AttributeValue::Bool(*b),
+                    other if attr_name_bytes.eq_ignore_ascii_case(b"srcset") => {
+                        AttributeValue::Text(sanitize_srcset_value(&other.to_string_bytes()))
+                    }
+                    other if is_uri_attribute(&attr_name_bytes) => {
+                        AttributeValue::Text(sanitize_uri_value(&other.to_string_bytes()))
+                    }
                     other => AttributeValue::Text(other.to_string_bytes()),
                 };
                 tp.set_attribute(&attr_name_bytes, val);
@@ -1030,4 +1036,131 @@ where
         }
     }
     output
+}
+
+fn is_uri_attribute(name: &[u8]) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_slice(),
+        b"action"
+            | b"archive"
+            | b"background"
+            | b"cite"
+            | b"classid"
+            | b"codebase"
+            | b"data"
+            | b"formaction"
+            | b"href"
+            | b"icon"
+            | b"longdesc"
+            | b"manifest"
+            | b"poster"
+            | b"profile"
+            | b"src"
+            | b"usemap"
+            | b"xmlns"
+    )
+}
+
+fn sanitize_uri_value(raw: &[u8]) -> Vec<u8> {
+    let trimmed: Vec<u8> = raw
+        .iter()
+        .copied()
+        .filter(|b| !matches!(b, 0..=0x1f | 0x7f))
+        .collect();
+    let s = String::from_utf8_lossy(&trimmed);
+    let s = s.trim();
+    if s.is_empty() {
+        return Vec::new();
+    }
+    if let Some(colon) = s.find(':') {
+        let prefix = &s[..colon];
+        if !prefix.contains(['/', '?', '#']) {
+            let scheme = prefix
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let allowed = matches!(
+                scheme.as_str(),
+                "http"
+                    | "https"
+                    | "ftp"
+                    | "ftps"
+                    | "mailto"
+                    | "news"
+                    | "irc"
+                    | "irc6"
+                    | "ircs"
+                    | "gopher"
+                    | "nntp"
+                    | "feed"
+                    | "telnet"
+                    | "mms"
+                    | "rtsp"
+                    | "sms"
+                    | "svn"
+                    | "tel"
+                    | "fax"
+                    | "xmpp"
+                    | "webcal"
+                    | "urn"
+            );
+            if !allowed {
+                return Vec::new();
+            }
+        }
+    }
+    s.as_bytes().to_vec()
+}
+
+fn sanitize_srcset_value(raw: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(raw);
+    let mut out = Vec::new();
+    for candidate in text.split(',') {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(url_part) = parts.next() else {
+            continue;
+        };
+        let safe = sanitize_uri_value(url_part.as_bytes());
+        if safe.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.extend_from_slice(b", ");
+        }
+        out.extend_from_slice(&safe);
+        for desc in parts {
+            out.push(b' ');
+            out.extend_from_slice(desc.as_bytes());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod uri_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_bound_uri_blocks_javascript_and_allows_safe_urls() {
+        assert_eq!(sanitize_uri_value(b"javascript:alert(1)"), b"");
+        assert_eq!(sanitize_uri_value(b"  JaVa\tScRiPt:alert(1)"), b"");
+        assert_eq!(sanitize_uri_value(b"data:text/html,<script>"), b"");
+        assert_eq!(
+            sanitize_uri_value(b"https://example.com/x"),
+            b"https://example.com/x"
+        );
+        assert_eq!(
+            sanitize_uri_value(b"/relative/path?a=1"),
+            b"/relative/path?a=1"
+        );
+        assert_eq!(
+            sanitize_srcset_value(b"javascript:alert(1) 1x, https://example.com/img.png 2x"),
+            b"https://example.com/img.png 2x"
+        );
+    }
 }

@@ -1,4 +1,4 @@
-//! Generated from `_WP_Editors::get_translation()` of the pinned WordPress 7.1.4 (en_US).
+//! Generated from `_WP_Editors::get_translation()` of the pinned WordPress 7.2 (en_US).
 //! Each entry is the TinyMCE string key, its translated text and, for strings that carry one,
 //! the keyboard shortcut label.
 

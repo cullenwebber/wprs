@@ -110,6 +110,10 @@ impl<C> Handler<C> {
 pub(crate) struct Check<'a> {
     /// The matched route pattern, as registered.
     pub route: &'static str,
+    /// The effective dispatched HTTP method of the current request.
+    pub request_method: &'a str,
+    /// True when evaluated only to populate the `Allow` response header.
+    pub for_allow_header: bool,
     pub matched: &'a Matched,
     /// The validated and sanitized query parameters.
     pub query: &'a params::Query,
@@ -221,6 +225,8 @@ fn all<C: RestContext + 'static>() -> Vec<Handler<C>> {
         crate::comment_writes::handlers(),
         crate::comments::handlers(),
         crate::discovery::handlers(),
+        crate::entity_actions::handlers(),
+        crate::entity_fields::handlers(),
         crate::font_families::handlers(),
         crate::gated::handlers(),
         crate::global_styles::handlers(),
@@ -345,6 +351,8 @@ fn all_permissions<C: RestContext>() -> Vec<Permission<C>> {
         crate::comment_writes::permissions(),
         crate::comments::permissions(),
         crate::discovery::permissions(),
+        crate::entity_actions::permissions(),
+        crate::entity_fields::permissions(),
         crate::font_families::permissions(),
         crate::gated::permissions(),
         crate::global_styles::permissions(),
@@ -447,6 +455,8 @@ fn all_validators<C: RestContext>() -> Vec<Validator<C>> {
     [
         crate::application_passwords::validators(),
         crate::batch::validators(),
+        crate::entity_actions::validators(),
+        crate::entity_fields::validators(),
         crate::font_families::validators(),
         crate::media_sideload::validators(),
         crate::media_writes::validators(),

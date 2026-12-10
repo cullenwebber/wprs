@@ -539,6 +539,10 @@ impl GetId3Quicktime {
         atom_hierarchy: &mut Vec<Vec<u8>>,
         parse_all: bool,
     ) -> Value {
+        const MAX_ATOM_DEPTH: usize = 64;
+        if atom_hierarchy.len() >= MAX_ATOM_DEPTH {
+            return Value::Bool(false);
+        }
         if atom_data.len() == 4 && be2int(atom_data) == 0 {
             return Value::Bool(false);
         }

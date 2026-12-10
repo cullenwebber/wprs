@@ -131,7 +131,9 @@ fn delete_plugins(ctx: &mut Ctx, plugins: &[Vec<u8>]) -> Result<usize> {
     let plugin_dir = super::content_subdir(&root, "plugins");
     let key = format!("plugins_delete_result_{}", ctx.current_user);
     for plugin in plugins {
-        if resolve_installed_plugin(ctx, plugin).is_some() {
+        if let Some(meta) = resolve_installed_plugin(ctx, plugin)
+            && !crate::dropin::is_dropin_plugin(&meta.file)
+        {
             let msg = "Plugins compiled into WPRS cannot be deleted at runtime. Remove the plugin crate from your build configuration and rebuild WPRS instead.";
             wprs_options::update(
                 ctx,
@@ -149,6 +151,42 @@ fn delete_plugins(ctx: &mut Ctx, plugins: &[Vec<u8>]) -> Result<usize> {
             plugin_dir.join(&name)
         };
         if target.exists() {
+            let safe_direct_child = target.parent() == Some(plugin_dir.as_path())
+                && !target.is_symlink()
+                && target
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|slug| {
+                        !slug.is_empty()
+                            && slug
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    });
+            let disallow_mods = ctx
+                .wp_constants
+                .get("DISALLOW_FILE_MODS")
+                .is_some_and(crate::config::Constant::to_bool);
+            if !disallow_mods
+                && safe_direct_child
+                && target.is_dir()
+                && target.join("plugin.toml").is_file()
+            {
+                if let Err(err) = std::fs::remove_dir_all(&target) {
+                    let msg = format!("Could not delete drop-in plugin directory: {err}");
+                    wprs_options::update(
+                        ctx,
+                        &key,
+                        Value::String(msg.as_bytes().to_vec()),
+                        &Value::Bool(false),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    return Ok(0);
+                }
+                if let Some(slug) = target.file_name().and_then(|s| s.to_str()) {
+                    crate::dropin::delete_persisted_package(ctx, true, slug);
+                }
+                continue;
+            }
             let msg = "Plugin files on disk cannot be deleted from this screen in WPRS. Remove the files directly from wp-content/plugins/.";
             wprs_options::update(
                 ctx,
@@ -444,6 +482,7 @@ fn action_request(
                     save_active_plugins(ctx, active)?;
                     let registry = std::sync::Arc::clone(&ctx.plugins);
                     let _ = registry.activate(&meta.file, ctx);
+                    let _ = crate::dropin::activate_dropin_plugin(ctx, &meta.file);
                 }
                 let mut recent = recently_activated(ctx)?;
                 recent.remove(&Key::from_bytes(meta.file.as_bytes().to_vec()));
@@ -484,6 +523,7 @@ fn action_request(
                         changed = true;
                         let registry = std::sync::Arc::clone(&ctx.plugins);
                         let _ = registry.activate(&meta.file, ctx);
+                        let _ = crate::dropin::activate_dropin_plugin(ctx, &meta.file);
                     }
                 } else if first_error.is_none() {
                     first_error = Some(invalid_plugin(plugin));
@@ -531,6 +571,7 @@ fn action_request(
                     save_active_plugins(ctx, active)?;
                     let registry = std::sync::Arc::clone(&ctx.plugins);
                     let _ = registry.deactivate(&meta.file, ctx);
+                    let _ = crate::dropin::deactivate_dropin_plugin(ctx, &meta.file);
                 }
             } else {
                 active.retain(|f| f != &base && f.as_bytes() != plugin);
@@ -580,6 +621,7 @@ fn action_request(
                     active.retain(|f| f != &meta.file);
                     let registry = std::sync::Arc::clone(&ctx.plugins);
                     let _ = registry.deactivate(&meta.file, ctx);
+                    let _ = crate::dropin::deactivate_dropin_plugin(ctx, &meta.file);
                     deactivated.push(meta.file);
                 } else {
                     let base = lossy(&plugin_basename(plugin, &root));
@@ -638,6 +680,16 @@ fn action_request(
             delete_confirmation(ctx, admin, request, &plugins).map(Some)
         }
         b"clear-recent-list" => {
+            if !admin.can(ctx, "activate_plugins")? {
+                return die(
+                    ctx,
+                    admin,
+                    "Sorry, you are not allowed to manage plugins for this site.",
+                );
+            }
+            if let Some(ays) = check_referer(ctx, admin, request, b"bulk-plugins")? {
+                return Ok(Some(ays));
+            }
             save_recently_activated(ctx, PhpArray::new())?;
             Ok(None)
         }
@@ -684,6 +736,7 @@ fn action_request(
                     save_active_plugins(ctx, active)?;
                     let registry = std::sync::Arc::clone(&ctx.plugins);
                     let _ = registry.activate(&meta.file, ctx);
+                    let _ = crate::dropin::activate_dropin_plugin(ctx, &meta.file);
                 }
                 return redirect(
                     ctx,

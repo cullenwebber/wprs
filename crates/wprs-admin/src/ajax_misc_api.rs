@@ -9,7 +9,7 @@
 //! - `class-wp-themes-list-table.php`: `theme_action_links` (1)
 //! - `list-table.php`: `wp_list_table_class_name` (1)
 //!
-//! Total: 43 symbols from pinned WordPress 7.1.4.
+//! Total: 43 symbols from pinned WordPress 7.2.
 
 use crate::plugin::{activate_plugin, get_plugin_data_raw};
 use crate::plugin_install::{install_popular_tags, plugins_api};
@@ -1011,7 +1011,7 @@ mod tests {
     #[test]
     fn redirect_to_about_wordpress_respects_version_gate() {
         assert!(
-            redirect_to_about_wordpress("7.1.4", "update-core.php", "do-core-upgrade", "7.1.4")
+            redirect_to_about_wordpress("7.2", "update-core.php", "do-core-upgrade", "7.2")
                 .is_none()
         );
         let msg = redirect_to_about_wordpress("3.3.1", "update-core.php", "do-core-upgrade", "3.4");

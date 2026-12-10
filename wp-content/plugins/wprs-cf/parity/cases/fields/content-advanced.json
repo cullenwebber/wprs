@@ -1,0 +1,34 @@
+{"id": "fields/content-advanced", "steps": [
+  {"call": "type:color_picker->format_value", "args": ["#ff8800", 1, {"return_format": "string"}]},
+  {"call": "type:color_picker->format_value", "args": ["#ff8800", 1, {"return_format": "array"}]},
+  {"call": "type:color_picker->format_value", "args": ["#0af", 1, {"return_format": "array"}]},
+  {"call": "type:color_picker->format_value", "args": ["rgba(10,20,30,0.5)", 1, {"return_format": "array"}]},
+
+  {"call": "type:date_picker->format_value", "args": ["20261207", 1, {"return_format": "Y-m-d"}]},
+  {"call": "type:date_picker->format_value", "args": ["20261207", 1, {"return_format": "d/m/Y"}]},
+  {"call": "type:date_time_picker->format_value", "args": ["2026-12-07 14:30:00", 1, {"return_format": "Y-m-d H:i"}]},
+  {"call": "type:time_picker->format_value", "args": ["14:30:00", 1, {"return_format": "g:i a"}]},
+  {"call": "acf_format_date", "args": ["20261207", "F j, Y"]},
+
+  {"call": "type:link->update_value", "args": [{"title": "Docs", "url": "https://example.com", "target": "_blank"}, 1, {}]},
+  {"call": "type:link->update_value", "args": [{"title": "Empty", "url": ""}, 1, {}]},
+  {"call": "type:link->format_value", "args": [{"title": "Docs", "url": "https://example.com", "target": "_blank"}, 1, {"return_format": "array"}]},
+  {"call": "type:link->format_value", "args": [{"title": "Docs", "url": "https://example.com", "target": "_blank"}, 1, {"return_format": "url"}]},
+  {"call": "type:link->validate_value", "args": [true, {"url": ""}, {"required": 1}, "acf[field_link]"]},
+
+  {"call": "type:google_map->update_value", "args": ["{\"address\":\"Sydney\",\"lat\":-33.86,\"lng\":151.20}", 1, {}]},
+  {"call": "type:google_map->load_value", "args": [{"address": "Sydney", "lat": -33.86, "lng": 151.20}, 1, {}]},
+  {"call": "type:google_map->load_value", "args": ["", 1, {}]},
+
+  {"call": "type:icon_picker->format_value", "args": [{"type": "dashicons", "value": "dashicons-admin-home"}, 1, {"return_format": "string"}]},
+  {"call": "type:icon_picker->format_value", "args": [{"type": "dashicons", "value": "dashicons-admin-home"}, 1, {"return_format": "array"}]},
+  {"call": "type:icon_picker->validate_value", "args": [true, {"type": "dashicons"}, {"required": 0}, "acf[field_icon]"]},
+
+  {"call": "type:image->format_value", "args": ["", 1, {"return_format": "id"}]},
+  {"call": "type:file->format_value", "args": ["", 1, {"return_format": "id"}]},
+  {"call": "type:gallery->update_value", "args": [[10, 20], 1, {}]},
+  {"call": "type:oembed->prepare_field", "args": [{"width": "", "height": ""}]},
+  {"call": "type:message->load_field", "args": [{"name": "m", "required": 1, "instructions": "x"}]},
+  {"call": "type:accordion->load_field", "args": [{"name": "a", "required": 1}]},
+  {"call": "type:tab->load_field", "args": [{"name": "t", "required": 1, "instructions": "x"}]}
+]}

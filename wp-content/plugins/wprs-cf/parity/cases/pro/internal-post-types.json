@@ -1,0 +1,99 @@
+{
+  "id": "pro/internal-post-types",
+  "owner": "admin",
+  "description": "Internal post types CRUD for acf-post-type, acf-taxonomy, and acf-ui-options-page.",
+  "steps": [
+    {
+      "save": "pt",
+      "call": "acf_update_internal_post_type",
+      "args": [
+        {
+          "key": "post_type_parity_book",
+          "title": "Books",
+          "post_type": "book",
+          "active": true,
+          "public": true
+        },
+        "acf-post-type"
+      ]
+    },
+    {
+      "call": "acf_get_internal_post_type",
+      "args": [
+        "post_type_parity_book",
+        "acf-post-type"
+      ]
+    },
+    {
+      "save": "tax",
+      "call": "acf_update_internal_post_type",
+      "args": [
+        {
+          "key": "taxonomy_parity_genre",
+          "title": "Genres",
+          "taxonomy": "genre",
+          "object_type": ["book"],
+          "active": true,
+          "public": true
+        },
+        "acf-taxonomy"
+      ]
+    },
+    {
+      "call": "acf_get_internal_post_type",
+      "args": [
+        "taxonomy_parity_genre",
+        "acf-taxonomy"
+      ]
+    },
+    {
+      "save": "op",
+      "call": "acf_update_internal_post_type",
+      "args": [
+        {
+          "key": "ui_options_page_parity_site",
+          "title": "Site Options",
+          "page_title": "Site Options",
+          "menu_slug": "site-options",
+          "active": true
+        },
+        "acf-ui-options-page"
+      ]
+    },
+    {
+      "call": "acf_get_internal_post_type",
+      "args": [
+        "ui_options_page_parity_site",
+        "acf-ui-options-page"
+      ]
+    },
+    {
+      "call": "acf_trash_internal_post_type",
+      "args": [
+        "$pt.ID",
+        "acf-post-type"
+      ]
+    },
+    {
+      "call": "acf_untrash_internal_post_type",
+      "args": [
+        "$pt.ID",
+        "acf-post-type"
+      ]
+    },
+    {
+      "call": "acf_delete_internal_post_type",
+      "args": [
+        "$pt.ID",
+        "acf-post-type"
+      ]
+    },
+    {
+      "call": "acf_get_internal_post_type",
+      "args": [
+        "$pt.ID",
+        "acf-post-type"
+      ]
+    }
+  ]
+}

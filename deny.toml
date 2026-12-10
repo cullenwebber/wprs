@@ -1,4 +1,4 @@
-# cargo-deny configuration for WPRS — SPEC §10.
+# cargo-deny configuration for WordPress Rust (wprs) — SPEC §10.
 # Run: cargo deny check
 
 [graph]

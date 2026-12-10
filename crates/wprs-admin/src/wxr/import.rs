@@ -203,8 +203,6 @@ struct ImporterState<'a> {
     comments_inserted: usize,
     notices: Vec<String>,
     html_notices: Vec<String>,
-    /// Set once a published post or page has cleared `fresh_site`.
-    fresh_site_cleared: bool,
 }
 
 /// Extract authors from a parsed [`WxrDocument`] the same way
@@ -284,7 +282,6 @@ impl<'a> ImporterState<'a> {
             comments_inserted: 0,
             notices: Vec::new(),
             html_notices: Vec::new(),
-            fresh_site_cleared: false,
         }
     }
 
@@ -919,11 +916,29 @@ impl<'a> ImporterState<'a> {
         post_mime_type: &[u8],
     ) -> Result<std::result::Result<i64, String>> {
         let post_type = post_type_obj.name;
-        // Core save filters (unfiltered_html is active during admin/CLI import):
-        // title_save_pre -> trim; content_save_pre/excerpt_save_pre -> convert_invalid_entities.
-        let post_title = php_trim(&convert_invalid_entities(post.post_title.as_bytes())).to_vec();
-        let post_content = convert_invalid_entities(post.post_content.as_bytes());
-        let post_excerpt = convert_invalid_entities(post.post_excerpt.as_bytes());
+        let force_filtered = wprs_hooks::apply_filters(
+            ctx,
+            "force_filtered_html_on_import",
+            Value::Bool(false),
+            &[],
+        )
+        .to_bool();
+        let needs_kses = force_filtered
+            || (ctx.current_user != 0
+                && !wprs_auth::capabilities::current_user_can(ctx, b"unfiltered_html", &[])
+                    .unwrap_or(false));
+        let mut post_title =
+            php_trim(&convert_invalid_entities(post.post_title.as_bytes())).to_vec();
+        let mut post_content = convert_invalid_entities(post.post_content.as_bytes());
+        let mut post_excerpt = convert_invalid_entities(post.post_excerpt.as_bytes());
+        if needs_kses {
+            post_title = wprs_formatting::kses::kses_post(ctx, &post_title)
+                .map_err(|e| ImportError::Database(e.to_string()))?;
+            post_content = wprs_formatting::kses::kses_post(ctx, &post_content)
+                .map_err(|e| ImportError::Database(e.to_string()))?;
+            post_excerpt = wprs_formatting::kses::kses_post(ctx, &post_excerpt)
+                .map_err(|e| ImportError::Database(e.to_string()))?;
+        }
 
         // wp_insert_post_empty_content check.
         let supports_title_and_editor = matches!(
@@ -1091,18 +1106,6 @@ impl<'a> ImporterState<'a> {
             }
         }
 
-        // wp_transition_post_status()'s publish_post / publish_page actions run
-        // _delete_option_fresh_site() (default-filters.php). Repeat calls only
-        // rewrite the same '0', so do it once per import.
-        if !self.fresh_site_cleared
-            && post_status == b"publish"
-            && matches!(post_type, "post" | "page")
-        {
-            wprs_options::delete_option_fresh_site(ctx)
-                .map_err(|e| ImportError::Database(e.to_string()))?;
-            self.fresh_site_cleared = true;
-        }
-
         // Set default GUID if empty.
         if post.guid.is_empty() {
             let guid = default_post_guid(ctx, post_id, post_type)?;
@@ -1256,8 +1259,19 @@ impl<'a> ImporterState<'a> {
                     .map_err(|e| ImportError::Database(e.to_string()))?,
             );
             let content_slashed = addslashes(comment.comment_content.as_bytes());
+            let force_filtered = wprs_hooks::apply_filters(
+                ctx,
+                "force_filtered_html_on_import",
+                Value::Bool(false),
+                &[],
+            )
+            .to_bool();
+            let kses_comments = force_filtered
+                || (ctx.current_user != 0
+                    && !wprs_auth::capabilities::current_user_can(ctx, b"unfiltered_html", &[])
+                        .unwrap_or(false));
             let content = stripslashes(
-                &crate::comment_post::pre_comment_content(ctx, &content_slashed, false)
+                &crate::comment_post::pre_comment_content(ctx, &content_slashed, kses_comments)
                     .map_err(|e| ImportError::Database(e.to_string()))?,
             );
             let ip = comment.comment_author_ip.as_bytes().to_vec();
@@ -1369,7 +1383,12 @@ impl<'a> ImporterState<'a> {
         }
         if matches!(
             key,
-            "_wp_attachment_edit_root_id" | "_wp_font_face_file" | "_edit_lock"
+            "_wp_attachment_edit_root_id"
+                | "_wp_font_face_file"
+                | "_edit_lock"
+                | "_export_file_name"
+                | "_export_file_path"
+                | "_wp_attachment_backup_sizes"
         ) {
             return false;
         }
@@ -2439,7 +2458,7 @@ fn update_comment_count_now(ctx: &mut Ctx, post_id: i64) -> Result<()> {
     let prefix = ctx.table_prefix();
     let count = ctx
         .query_column(&format!(
-            "SELECT COUNT(*) FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1' AND comment_type != 'note'"
+            "SELECT COUNT(*) FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1' AND comment_type NOT IN ('note', 'reaction')"
         ))
         .map_err(|e| ImportError::Database(e.to_string()))?
         .first()
@@ -2801,5 +2820,35 @@ mod tests {
             sanitize_html_class(b"menu-item%20foo!bar_1"),
             b"menu-itemfoobar_1"
         );
+    }
+
+    #[test]
+    fn is_valid_meta_key_blocks_export_and_attachment_backup_meta() {
+        let doc = WxrDocument {
+            authors: OrderMap::new(),
+            posts: Vec::new(),
+            categories: Vec::new(),
+            tags: Vec::new(),
+            terms: Vec::new(),
+            base_url: String::new(),
+            base_blog_url: String::new(),
+            version: "1.2".to_owned(),
+        };
+        let default_opts = ImportOptions::default();
+        let default_imp = ImporterState::new(&default_opts, &doc);
+        assert!(!default_imp.is_valid_meta_key("_export_file_name"));
+        assert!(!default_imp.is_valid_meta_key("_export_file_path"));
+        assert!(!default_imp.is_valid_meta_key("_wp_attachment_backup_sizes"));
+        assert!(!default_imp.is_valid_meta_key("_wp_attached_file"));
+        assert!(!default_imp.is_valid_meta_key("_wp_attachment_metadata"));
+        assert!(default_imp.is_valid_meta_key("custom_safe_key"));
+
+        let with_attach_opts = ImportOptions {
+            import_attachment_metadata: true,
+            ..ImportOptions::default()
+        };
+        let with_attach = ImporterState::new(&with_attach_opts, &doc);
+        assert!(!with_attach.is_valid_meta_key("_export_file_name"));
+        assert!(!with_attach.is_valid_meta_key("_wp_attachment_backup_sizes"));
     }
 }

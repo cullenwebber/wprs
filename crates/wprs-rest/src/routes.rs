@@ -316,4 +316,6 @@ pub const ROUTES: &[(&str, &[&str])] = &[
     (crate::icons::COLLECTIONS, &["GET"]),
     (crate::icons::COLLECTION, &["GET"]),
     (r#"/wp/v2/view-config"#, &["GET"]),
+    (r#"/wp/v2/entity-actions"#, &["GET"]),
+    (r#"/wp/v2/entity-fields"#, &["GET"]),
 ];

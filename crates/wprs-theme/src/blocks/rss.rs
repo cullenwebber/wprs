@@ -464,6 +464,10 @@ fn parse_and_normalise_url(url: &[u8]) -> Result<ParsedUrl, ThemeError> {
     })
 }
 
+/// Upper bound for loopback RSS HTTP responses (4 MiB) to prevent unbounded
+/// memory allocation on large same-host responses.
+const MAX_RSS_BYTES: u64 = 4 * 1024 * 1024;
+
 fn fetch_loopback_http(initial: &ParsedUrl, home_port: Option<u16>) -> Result<Vec<u8>, String> {
     let mut current = initial.clone();
     for _ in 0..=5 {
@@ -494,9 +498,13 @@ fn fetch_loopback_http(initial: &ParsedUrl, home_port: Option<u16>) -> Result<Ve
             .map_err(|e| format!("WP HTTP Error: {e}"))?;
 
         let mut raw = Vec::new();
-        stream
+        (&mut stream)
+            .take(MAX_RSS_BYTES + 1)
             .read_to_end(&mut raw)
             .map_err(|e| format!("WP HTTP Error: {e}"))?;
+        if raw.len() as u64 > MAX_RSS_BYTES {
+            return Err("WP HTTP Error: Response exceeds maximum allowed size".into());
+        }
 
         let Some(split) = find_header_end(&raw) else {
             return Err("WP HTTP Error: Invalid HTTP response".into());
@@ -1108,5 +1116,43 @@ mod tests {
         assert_eq!(items[0].author, "Jane");
         assert_eq!(items[0].timestamp, Some(1641092645));
         assert_eq!(items[0].description, "Summary text");
+    }
+
+    #[test]
+    fn fetch_loopback_http_bounds_oversized_response_body() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nConnection: close\r\n\r\n");
+                let chunk = vec![b'A'; 65_536];
+                // Send > MAX_RSS_BYTES (5 MiB total)
+                for _ in 0..80 {
+                    if stream.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let url = ParsedUrl {
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            path_and_query: "/large.xml".into(),
+            normalised: format!("http://127.0.0.1:{port}/large.xml"),
+        };
+        let err = fetch_loopback_http(&url, Some(port))
+            .expect_err("oversized loopback RSS response must be rejected");
+        assert!(
+            err.contains("maximum allowed size"),
+            "unexpected error: {err}"
+        );
+        let _ = handle.join();
     }
 }

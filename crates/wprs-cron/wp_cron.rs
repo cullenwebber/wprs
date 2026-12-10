@@ -56,6 +56,79 @@ fn has_post_fields(ctx: &Ctx) -> Result<bool> {
     Ok(false)
 }
 
+fn run_plugin_cron_tasks(ctx: &mut Ctx, enforce_lock: bool) -> Result<()> {
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    if ctx.plugin_extensions.cron_tasks.is_empty() {
+        return Ok(());
+    }
+
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    static LAST_RUN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+    if enforce_lock {
+        let last_lock = LAST_RUN.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = last_lock.lock()
+            && let Some(prev) = *guard
+            && prev.elapsed() < Duration::from_secs(60)
+        {
+            return Ok(());
+        }
+    }
+
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(());
+    }
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    let _guard = ResetGuard;
+
+    if enforce_lock {
+        // Also enforce a cross-process 60s transient lock matching WP_CRON_LOCK_TIMEOUT.
+        let now = microtime();
+        let locked = wprs_options::transients::get(ctx, "wprs_doing_plugin_cron")
+            .ok()
+            .and_then(|v| match v {
+                Value::String(bytes) => std::str::from_utf8(&bytes).ok()?.parse::<f64>().ok(),
+                Value::Int(n) => Some(n as f64),
+                Value::Float(f) => Some(f),
+                _ => None,
+            })
+            .is_some_and(|ts| ts + 60.0 > now);
+        if locked {
+            return Ok(());
+        }
+        let _ = wprs_options::transients::set(
+            ctx,
+            "wprs_doing_plugin_cron",
+            Value::String(format!("{now:.6}").into_bytes()),
+            &Value::Int(60),
+        );
+        if let Ok(mut guard) = LAST_RUN.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = Some(Instant::now());
+        }
+    }
+
+    let tasks = ctx.plugin_extensions.cron_tasks.clone();
+    for task in tasks {
+        if let Err(err) = (task.handler)(ctx) {
+            tracing::warn!(task = %task.name, %err, "Plugin cron task failed");
+        }
+    }
+    Ok(())
+}
+
 pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
     if has_post_fields(ctx)? {
         return Ok(Some(response()));
@@ -70,6 +143,7 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
         return Err("wp-cron.php behavior is not implemented: an array doing_wp_cron".into());
     }
     wprs_rest::wp_cron(ctx, doing.as_ref(), microtime()).map_err(|e| e.to_string())?;
+    run_plugin_cron_tasks(ctx, true)?;
     Ok(Some(response()))
 }
 
@@ -103,7 +177,15 @@ pub fn spawn_scheduler(boot: std::sync::Arc<crate::Boot>) {
             let state = std::sync::Arc::clone(&boot);
             boot.workers.spawn(move || {
                 let outcome = background_ctx(&state).and_then(|mut ctx| {
-                    wprs_rest::wp_cron(&mut ctx, None, microtime()).map_err(|e| e.to_string())
+                    let _ = ctx.load_active_plugins();
+                    let cron = wprs_rest::wp_cron(&mut ctx, None, microtime())
+                        .map_err(|e| e.to_string())
+                        .and_then(|()| run_plugin_cron_tasks(&mut ctx, false));
+                    // wprs's daily update check and automatic updates
+                    // (ADR 0020). Not a WordPress cron event: the `cron`
+                    // option is untouched, and it is inert without a feed.
+                    crate::updater::scheduled(&mut ctx);
+                    cron
                 });
                 let _ = sender.send(outcome.err());
             });

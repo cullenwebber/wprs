@@ -2306,8 +2306,14 @@ pub(crate) fn parse_multipart_form_fields(body: &[u8], content_type: Option<&[u8
     let mut delim = Vec::with_capacity(boundary.len() + 2);
     delim.extend_from_slice(b"--");
     delim.extend_from_slice(&boundary);
+    const MAX_MULTIPART_FIELDS: usize = 1000;
     let mut pos = 0;
+    let mut field_count = 0usize;
     while let Some(rel) = body[pos..].windows(delim.len()).position(|w| w == delim) {
+        if field_count >= MAX_MULTIPART_FIELDS {
+            break;
+        }
+        field_count += 1;
         let start = pos + rel + delim.len();
         if body[start..].starts_with(b"--") {
             break;
@@ -2591,21 +2597,24 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
         if !can_manage {
             return redirect(ctx, headers, target, 302).map(Some);
         }
-        // wp_verify_nonce() of each branch: a failure goes to the login URL.
-        let verified = |ctx: &mut Ctx, nonce: Option<&Value>, action: &str| -> Result<bool> {
-            let Some(Value::String(nonce)) = nonce else {
-                return Ok(false);
+        if let Some(remind_param) = get.get(&key("remind_me_later")) {
+            let valid = match remind_param {
+                Value::String(n) => wprs_auth::cookie::wp_verify_nonce(
+                    ctx,
+                    n,
+                    &s("remind_me_later"),
+                    user_id,
+                    &token,
+                )
+                .map_err(|e| e.to_string())?
+                .is_some(),
+                _ => false,
             };
-            Ok(
-                wprs_auth::cookie::wp_verify_nonce(ctx, nonce, &s(action), user_id, &token)
-                    .map_err(|e| e.to_string())?
-                    .is_some(),
-            )
-        };
-        if let Some(nonce) = get.get(&key("remind_me_later")) {
-            if !verified(ctx, Some(nonce), "remind_me_later")? {
-                let login = wp_login_url(ctx)?;
-                return redirect(ctx, headers, login, 302).map(Some);
+            if !valid {
+                let title = tr(ctx, "WordPress &rsaquo; Error")?;
+                let msg = tr(ctx, "The link you followed has expired.")?;
+                let body = format!("<div class=\"wp-die-message\">{msg}</div>");
+                return die_page(ctx, title.as_bytes(), body.as_bytes(), 403, headers).map(Some);
             }
             let now = wprs_auth::cookie::AuthContext::now(ctx);
             let lifespan = now.saturating_add(3 * 86400);
@@ -2618,9 +2627,26 @@ pub fn serve(ctx: &mut Ctx, query: &str) -> Result<Option<Response>> {
             return redirect(ctx, headers, target, 302).map(Some);
         }
         if ctx.method == "POST" {
-            if !verified(ctx, post.get(&key("_wpnonce")), "confirm_admin_email")? {
-                let login = wp_login_url(ctx)?;
-                return redirect(ctx, headers, login, 302).map(Some);
+            let nonce_val = post
+                .get(&key("_wpnonce"))
+                .or_else(|| get.get(&key("_wpnonce")));
+            let valid = match nonce_val {
+                Some(Value::String(n)) => wprs_auth::cookie::wp_verify_nonce(
+                    ctx,
+                    n,
+                    &s("confirm_admin_email"),
+                    user_id,
+                    &token,
+                )
+                .map_err(|e| e.to_string())?
+                .is_some(),
+                _ => false,
+            };
+            if !valid {
+                let title = tr(ctx, "WordPress &rsaquo; Error")?;
+                let msg = tr(ctx, "The link you followed has expired.")?;
+                let body = format!("<div class=\"wp-die-message\">{msg}</div>");
+                return die_page(ctx, title.as_bytes(), body.as_bytes(), 403, headers).map(Some);
             }
             let interval = apply_filters(
                 ctx,

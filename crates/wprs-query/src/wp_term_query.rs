@@ -50,7 +50,7 @@ fn esc_like(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn stripslashes(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn stripslashes(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -615,10 +615,14 @@ impl TermQuery {
             put(&mut args, "slug", Value::Array(slug_arr));
         }
         if !sanitized_slugs.is_empty() {
+            let escaped: Vec<String> = sanitized_slugs
+                .iter()
+                .map(|s| String::from_utf8_lossy(&wprs_db::esc_sql(s.as_bytes())).into_owned())
+                .collect();
             put(
                 &mut where_clauses,
                 "slug",
-                text(&format!("t.slug IN ('{}')", sanitized_slugs.join("', '"))),
+                text(&format!("t.slug IN ('{}')", escaped.join("', '"))),
             );
         }
 
@@ -1179,7 +1183,7 @@ impl TermQuery {
                 let mut list = Vec::new();
                 for (_, s) in slugs.iter() {
                     let san = sanitize_title_for_query::<_, ()>(ctx, &s.to_string_bytes())?;
-                    list.push(String::from_utf8_lossy(&san).into_owned());
+                    list.push(String::from_utf8_lossy(&wprs_db::esc_sql(&san)).into_owned());
                 }
                 format!("FIELD( t.slug, '{}')", list.join("', '"))
             }

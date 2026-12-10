@@ -54,6 +54,16 @@ fn admin_cache() -> &'static RwLock<HashMap<PathBuf, AdminCachedEntry>> {
     ADMIN_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+const MAX_LOCALE_CACHE_ENTRIES: usize = 256;
+
+fn is_valid_locale_code(locale: &str) -> bool {
+    !locale.is_empty()
+        && locale.len() <= 32
+        && locale
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// Load and cache the merged `wp-admin` textdomain (`{locale}.mo` + `admin-{locale}.mo`).
 ///
 /// Matches WordPress `load_default_textdomain()` when `is_admin()` is true:
@@ -62,7 +72,7 @@ fn admin_cache() -> &'static RwLock<HashMap<PathBuf, AdminCachedEntry>> {
 /// English locale without disk I/O.
 pub fn load_admin_locale(lang_dir: Option<&Path>, locale: &str) -> Arc<LoadedLocale> {
     let locale = locale.trim();
-    if locale.is_empty() || locale == "en_US" {
+    if locale.is_empty() || locale == "en_US" || !is_valid_locale_code(locale) {
         return LoadedLocale::english();
     }
     let Some(dir) = lang_dir else {
@@ -76,6 +86,9 @@ pub fn load_admin_locale(lang_dir: Option<&Path>, locale: &str) -> Arc<LoadedLoc
     let admin_mtime = std::fs::metadata(&admin_path)
         .and_then(|m| m.modified())
         .ok();
+    if default_mtime.is_none() && admin_mtime.is_none() {
+        return fallback_locale(locale);
+    }
 
     if let Ok(guard) = admin_cache().read()
         && let Some(entry) = guard.get(&admin_path)
@@ -98,6 +111,9 @@ pub fn load_admin_locale(lang_dir: Option<&Path>, locale: &str) -> Arc<LoadedLoc
     });
 
     if let Ok(mut guard) = admin_cache().write() {
+        if guard.len() >= MAX_LOCALE_CACHE_ENTRIES && !guard.contains_key(&admin_path) {
+            guard.clear();
+        }
         guard.insert(
             admin_path,
             AdminCachedEntry {
@@ -117,7 +133,7 @@ pub fn load_admin_locale(lang_dir: Option<&Path>, locale: &str) -> Arc<LoadedLoc
 /// strings while preserving the requested locale code.
 pub fn load_default_locale(lang_dir: Option<&Path>, locale: &str) -> Arc<LoadedLocale> {
     let locale = locale.trim();
-    if locale.is_empty() || locale == "en_US" {
+    if locale.is_empty() || locale == "en_US" || !is_valid_locale_code(locale) {
         return LoadedLocale::english();
     }
     let Some(dir) = lang_dir else {
@@ -125,6 +141,9 @@ pub fn load_default_locale(lang_dir: Option<&Path>, locale: &str) -> Arc<LoadedL
     };
     let path = dir.join(format!("{locale}.mo"));
     let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    if mtime.is_none() {
+        return fallback_locale(locale);
+    }
 
     if let Ok(guard) = cache().read()
         && let Some(entry) = guard.get(&path)
@@ -147,6 +166,9 @@ pub fn load_default_locale(lang_dir: Option<&Path>, locale: &str) -> Arc<LoadedL
     };
 
     if let Ok(mut guard) = cache().write() {
+        if guard.len() >= MAX_LOCALE_CACHE_ENTRIES && !guard.contains_key(&path) {
+            guard.clear();
+        }
         guard.insert(
             path,
             CachedEntry {
@@ -166,4 +188,18 @@ fn fallback_locale(locale: &str) -> Arc<LoadedLocale> {
         catalog,
         wp_locale,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_locale_names_are_rejected_and_not_cached() {
+        let loaded = load_default_locale(Some(Path::new("/tmp")), "../../etc/passwd");
+        assert_eq!(loaded.locale, "en_US");
+        let missing = load_default_locale(Some(Path::new("/tmp")), "zz_ZZ_nonexistent");
+        assert_eq!(missing.locale, "zz_ZZ_nonexistent");
+        assert!(cache().read().map(|g| g.is_empty()).unwrap_or(true));
+    }
 }

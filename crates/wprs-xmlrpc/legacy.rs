@@ -508,66 +508,72 @@ pub fn mw_new_post(server: &mut WpXmlrpcServer, ctx: &mut Ctx, mut args: Value) 
     );
 
     let mut page_template: Vec<u8> = Vec::new();
-    let (post_type, cap, error_message) = if let Some(pt_val) =
-        content_struct.get(&key("post_type"))
-        && !php_empty_val(pt_val)
-    {
-        match pt_val.to_string_bytes().as_slice() {
-            b"page" => {
-                let cap = if publish
-                    || content_struct
-                        .get(&key("page_status"))
-                        .is_some_and(|v| v.to_string_bytes() == b"publish")
-                {
-                    b"publish_pages".as_slice()
-                } else {
-                    b"edit_pages".as_slice()
-                };
-                if let Some(tpl) = content_struct.get(&key("wp_page_template"))
-                    && !php_empty_val(tpl)
-                {
-                    page_template = wp_unslash(tpl.clone()).to_string_bytes();
-                }
-                (
-                    "page",
-                    cap,
-                    "Sorry, you are not allowed to publish pages on this site.",
-                )
-            }
-            b"post" => {
-                let cap = if publish
-                    || content_struct
-                        .get(&key("post_status"))
-                        .is_some_and(|v| v.to_string_bytes() == b"publish")
-                {
-                    b"publish_posts".as_slice()
-                } else {
-                    b"edit_posts".as_slice()
-                };
-                (
-                    "post",
-                    cap,
-                    "Sorry, you are not allowed to publish posts on this site.",
-                )
-            }
-            _ => return CallOutcome::Fault(IxrError::new(401, "Invalid post type.")),
-        }
-    } else {
-        let cap = if publish
-            || content_struct
-                .get(&key("post_status"))
-                .is_some_and(|v| v.to_string_bytes() == b"publish")
+    let (post_type, cap, error_message) =
+        if let Some(pt_val) = content_struct.get(&key("post_type"))
+            && !php_empty_val(pt_val)
         {
-            b"publish_posts".as_slice()
+            let has_pw = content_struct
+                .get(&key("wp_password"))
+                .is_some_and(|v| !php_empty_val(v));
+            match pt_val.to_string_bytes().as_slice() {
+                b"page" => {
+                    let cap = if publish
+                        || has_pw
+                        || content_struct.get(&key("page_status")).is_some_and(|v| {
+                            matches!(v.to_string_bytes().as_slice(), b"publish" | b"private")
+                        }) {
+                        b"publish_pages".as_slice()
+                    } else {
+                        b"edit_pages".as_slice()
+                    };
+                    if let Some(tpl) = content_struct.get(&key("wp_page_template"))
+                        && !php_empty_val(tpl)
+                    {
+                        page_template = wp_unslash(tpl.clone()).to_string_bytes();
+                    }
+                    (
+                        "page",
+                        cap,
+                        "Sorry, you are not allowed to publish pages on this site.",
+                    )
+                }
+                b"post" => {
+                    let cap = if publish
+                        || has_pw
+                        || content_struct.get(&key("post_status")).is_some_and(|v| {
+                            matches!(v.to_string_bytes().as_slice(), b"publish" | b"private")
+                        }) {
+                        b"publish_posts".as_slice()
+                    } else {
+                        b"edit_posts".as_slice()
+                    };
+                    (
+                        "post",
+                        cap,
+                        "Sorry, you are not allowed to publish posts on this site.",
+                    )
+                }
+                _ => return CallOutcome::Fault(IxrError::new(401, "Invalid post type.")),
+            }
         } else {
-            b"edit_posts".as_slice()
+            let has_pw = content_struct
+                .get(&key("wp_password"))
+                .is_some_and(|v| !php_empty_val(v));
+            let cap = if publish
+                || has_pw
+                || content_struct.get(&key("post_status")).is_some_and(|v| {
+                    matches!(v.to_string_bytes().as_slice(), b"publish" | b"private")
+                }) {
+                b"publish_posts".as_slice()
+            } else {
+                b"edit_posts".as_slice()
+            };
+            (
+                "post",
+                cap,
+                "Sorry, you are not allowed to publish posts on this site.",
+            )
         };
-        (
-            "post",
-            cap,
-            "Sorry, you are not allowed to publish posts on this site.",
-        )
-    };
 
     let post_type_obj = match wprs_rest::post_type_object(ctx, post_type) {
         Ok(Some(obj)) => obj,
@@ -1432,7 +1438,10 @@ pub fn mw_get_recent_posts(
     if let Value::Array(arr) = &args
         && let Some(num) = arr.get(&Key::Int(3))
     {
-        query.insert(key("numberposts"), Value::Int(num.to_int().abs()));
+        query.insert(
+            key("numberposts"),
+            Value::Int(num.to_int().saturating_abs()),
+        );
     }
 
     if let Err(fail) = server.login(ctx, &username, &password) {
@@ -1586,7 +1595,10 @@ pub fn blogger_get_recent_posts(
     if let Value::Array(arr) = &args
         && let Some(num) = arr.get(&Key::Int(4))
     {
-        query.insert(key("numberposts"), Value::Int(num.to_int().abs()));
+        query.insert(
+            key("numberposts"),
+            Value::Int(num.to_int().saturating_abs()),
+        );
     }
 
     if let Err(fail) = server.login(ctx, &username, &password) {
@@ -1822,7 +1834,7 @@ pub fn blogger_edit_post(
         Err(e) => return CallOutcome::Unsupported(format!("{e:?}")),
     }
 
-    if row_field(&actual_post, "post_status") == b"publish"
+    if (publish || row_field(&actual_post, "post_status") == b"publish")
         && !match current_user_can(ctx, b"publish_posts", &[]) {
             Ok(v) => v,
             Err(e) => return CallOutcome::Unsupported(format!("{e:?}")),
@@ -1946,7 +1958,10 @@ pub fn mt_get_recent_post_titles(
     if let Value::Array(arr) = &args
         && let Some(num) = arr.get(&Key::Int(3))
     {
-        query.insert(key("numberposts"), Value::Int(num.to_int().abs()));
+        query.insert(
+            key("numberposts"),
+            Value::Int(num.to_int().saturating_abs()),
+        );
     }
 
     if let Err(fail) = server.login(ctx, &username, &password) {
@@ -2178,16 +2193,21 @@ pub fn mt_get_trackback_pings(
         other => other.to_int(),
     };
 
-    match get_post_row(ctx, post_id) {
-        Ok(Some(_)) => {}
+    let post_row = match get_post_row(ctx, post_id) {
+        Ok(Some(row)) => row,
         Ok(None) => return CallOutcome::Fault(IxrError::new(404, "Sorry, no such post.")),
         Err(e) => return CallOutcome::Unsupported(e),
+    };
+    if row_field(&post_row, "post_status") != b"publish"
+        || !row_field(&post_row, "post_password").is_empty()
+    {
+        return CallOutcome::Fault(IxrError::new(404, "Sorry, no such post."));
     }
 
     let prefix = ctx.table_prefix();
     let comments = match ctx.query_rows(&format!(
         "SELECT comment_author_url, comment_content, comment_author_IP, comment_type \
-         FROM {prefix}comments WHERE comment_post_ID = {post_id}"
+         FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1'"
     )) {
         Ok(rows) => rows,
         Err(e) => return CallOutcome::Unsupported(e.to_string()),

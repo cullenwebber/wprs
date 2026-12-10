@@ -1,5 +1,5 @@
 -- Ported from wp-admin/includes/schema.php::wp_get_db_schema, single-site all scope.
--- Pinned db_version 61833. No engine override: WordPress uses the server default.
+-- Pinned db_version 64486. No engine override: WordPress uses the server default.
 CREATE TABLE `{prefix}users` (
  ID bigint(20) unsigned NOT NULL auto_increment,
  user_login varchar(60) NOT NULL default '',

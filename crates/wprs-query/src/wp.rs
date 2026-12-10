@@ -1,7 +1,7 @@
 //! wp-includes/class-wp.php::parse_request, query_posts and handle_404 for a
 //! plain-permalink site. Rewrite-rule matching is not ported: a configured
 //! permalink structure is an explicit error.
-use crate::rewrite::{Rewrite, match_rule, wp_rewrite_rules};
+use crate::rewrite::{Rewrite, wp_rewrite_rules_compiled};
 use crate::wp_query::{WpQuery, post_field, queried_term_exists};
 use crate::{QueryContext, QueryError, empty, get, int, key, php_string, text};
 use wprs_hooks::{apply_filters, apply_filters_deprecated, do_action};
@@ -60,6 +60,7 @@ pub const PUBLIC_QUERY_VARS: &[&str] = &[
     "sitemap",
     "sitemap-subtype",
     "sitemap-stylesheet",
+    "random",
 ];
 pub const PRIVATE_QUERY_VARS: &[&str] = &[
     "offset",
@@ -143,45 +144,26 @@ impl Wp {
         }
         self.query_vars = PhpArray::new();
         let (perma_query_vars, mut error, unset_get_error) = self.match_rewrite(ctx, request)?;
-        let mut list = PhpArray::new();
-        for (i, name) in PUBLIC_QUERY_VARS.iter().enumerate() {
-            list.insert(Key::Int(i as i64), text(name.as_bytes()));
-        }
-        let public: Vec<Vec<u8>> = match apply_filters(ctx, "query_vars", Value::Array(list), &[]) {
-            Value::Array(list) => list
-                .iter()
-                .filter_map(|(_, v)| match v {
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => {
-                return Err(QueryError::Unsupported(
-                    "non-array query_vars filter result",
-                ));
-            }
-        };
         let post_type_vars: Vec<(&str, &str)> = registry::POST_TYPES
             .iter()
             .filter(|t| registry::is_post_type_viewable(t))
             .filter_map(|t| t.query_var.map(|v| (v, t.name)))
             .collect();
-        for var in &public {
-            let name = Key::from_bytes(var.clone());
+        let mut apply_var = |var: &[u8]| -> Result<(), QueryError> {
             // match_rewrite unset( $_GET['error'] ) for a matched rule or an
             // empty (or self) request path.
             let from_get = request
                 .get
-                .get(&name)
+                .get_bytes(var)
                 .filter(|v| !matches!(v, Value::Null))
-                .filter(|_| !(unset_get_error && var.as_slice() == b"error"));
+                .filter(|_| !(unset_get_error && var == b"error"));
             let from_post = request
                 .post
-                .get(&name)
+                .get_bytes(var)
                 .filter(|v| !matches!(v, Value::Null));
             let from_perma = perma_query_vars
                 .as_ref()
-                .and_then(|vars| vars.get(&name))
+                .and_then(|vars| vars.get_bytes(var))
                 .filter(|v| !matches!(v, Value::Null));
             let value = match (from_get, from_post) {
                 (Some(g), Some(p)) if g != p => {
@@ -194,22 +176,59 @@ impl Wp {
                 (Some(g), None) => Some(g.clone()),
                 (None, None) => from_perma.cloned(),
             };
-            let Some(value) = value else { continue };
+            let Some(value) = value else {
+                return Ok(());
+            };
             let value = if empty(Some(&value)) {
                 value
             } else {
                 string_cast(&value)?
             };
             let nonempty = !empty(Some(&value));
-            self.query_vars.insert(name.clone(), value.clone());
+            let name = Key::from_bytes(var.to_vec());
+            self.query_vars.insert(name, value.clone());
             if nonempty
-                && let Some((_, post_type)) = post_type_vars
-                    .iter()
-                    .find(|(v, _)| v.as_bytes() == var.as_slice())
+                && let Some((_, post_type)) =
+                    post_type_vars.iter().find(|(v, _)| v.as_bytes() == var)
             {
                 self.query_vars
                     .insert(key("post_type"), text(post_type.as_bytes()));
                 self.query_vars.insert(key("name"), value);
+            }
+            Ok(())
+        };
+        if ctx.hooks().observes_filter("query_vars") {
+            let mut list = PhpArray::new();
+            for (i, name) in PUBLIC_QUERY_VARS.iter().enumerate() {
+                list.insert(Key::Int(i as i64), text(name.as_bytes()));
+            }
+            let public: Vec<Vec<u8>> =
+                match apply_filters(ctx, "query_vars", Value::Array(list), &[]) {
+                    Value::Array(list) => list
+                        .iter()
+                        .filter_map(|(_, v)| match v {
+                            Value::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => {
+                        return Err(QueryError::Unsupported(
+                            "non-array query_vars filter result",
+                        ));
+                    }
+                };
+            for var in &public {
+                apply_var(var)?;
+            }
+        } else {
+            ctx.hooks().record_unobserved_filter("query_vars");
+            if !request.get.is_empty()
+                || !request.post.is_empty()
+                || perma_query_vars.as_ref().is_some_and(|v| !v.is_empty())
+            {
+                for name in PUBLIC_QUERY_VARS {
+                    apply_var(name.as_bytes())?;
+                }
             }
         }
         for t in registry::TAXONOMIES {
@@ -305,8 +324,8 @@ impl Wp {
         self.matched_query = None;
         self.did_permalink = false;
         let rw = Rewrite::load(ctx)?;
-        let rewrite = wp_rewrite_rules(ctx, &rw)?;
-        if rewrite.0.is_empty() {
+        let rewrite = wp_rewrite_rules_compiled(ctx, &rw)?;
+        if rewrite.is_empty() {
             return Ok((None, None, false));
         }
         let mut error = Some("404");
@@ -363,36 +382,69 @@ impl Wp {
         let mut request_match = requested_path.clone();
         let mut matched: Option<(String, Vec<Vec<u8>>, String)> = None;
         if !request_match.is_empty() {
-            for (rule, query) in &rewrite.0 {
-                if !requested_file.is_empty()
-                    && rule.as_bytes().starts_with(&requested_file)
-                    && requested_file != requested_path
-                {
-                    request_match =
-                        [requested_file.as_slice(), b"/", requested_path.as_slice()].concat();
-                }
-                let caps = match_rule(rule, &request_match)
-                    .or_else(|| match_rule(rule, &wprs_php::functions::urldecode(&request_match)));
-                let Some(caps) = caps else { continue };
-                if rw.use_verbose_page_rules
-                    && let Some(n) = pagename_index(query)
-                {
-                    let path = caps.get(n).cloned().unwrap_or_default();
-                    let Some(page) = get_page_by_path(ctx, &path, "page")? else {
-                        continue;
-                    };
-                    let status = post_field(&page, "post_status").unwrap_or_default();
-                    if let Some(st) = registry::post_status(status)
-                        && !st.public
-                        && !st.protected
-                        && !st.private
-                        && st.exclude_from_search
+            let static_match = requested_file.is_empty() || requested_file == requested_path;
+            let mut decoded = maybe_urldecode(&request_match);
+            if static_match
+                && let Some(candidates) =
+                    rewrite.matching_indices(&request_match, decoded.as_deref())
+            {
+                for idx in candidates {
+                    let (rule, query) = &rewrite.rules.0[idx];
+                    let caps = rewrite
+                        .capture_at(idx, &request_match)
+                        .or_else(|| decoded.as_deref().and_then(|d| rewrite.capture_at(idx, d)));
+                    let Some(caps) = caps else { continue };
+                    if rw.use_verbose_page_rules
+                        && let Some(n) = pagename_index(query)
                     {
-                        continue;
+                        let path = caps.get(n).cloned().unwrap_or_default();
+                        let Some(page) = get_page_by_path(ctx, &path, "page")? else {
+                            continue;
+                        };
+                        let status = post_field(&page, "post_status").unwrap_or_default();
+                        if let Some(st) = registry::post_status(status)
+                            && !st.public
+                            && !st.protected
+                            && !st.private
+                            && st.exclude_from_search
+                        {
+                            continue;
+                        }
                     }
+                    matched = Some((rule.clone(), caps, query.clone()));
+                    break;
                 }
-                matched = Some((rule.clone(), caps, query.clone()));
-                break;
+            } else {
+                for (idx, (rule, query)) in rewrite.rules.0.iter().enumerate() {
+                    if !static_match && rule.as_bytes().starts_with(&requested_file) {
+                        request_match =
+                            [requested_file.as_slice(), b"/", requested_path.as_slice()].concat();
+                        decoded = maybe_urldecode(&request_match);
+                    }
+                    let caps = rewrite
+                        .capture_at(idx, &request_match)
+                        .or_else(|| decoded.as_deref().and_then(|d| rewrite.capture_at(idx, d)));
+                    let Some(caps) = caps else { continue };
+                    if rw.use_verbose_page_rules
+                        && let Some(n) = pagename_index(query)
+                    {
+                        let path = caps.get(n).cloned().unwrap_or_default();
+                        let Some(page) = get_page_by_path(ctx, &path, "page")? else {
+                            continue;
+                        };
+                        let status = post_field(&page, "post_status").unwrap_or_default();
+                        if let Some(st) = registry::post_status(status)
+                            && !st.public
+                            && !st.protected
+                            && !st.private
+                            && st.exclude_from_search
+                        {
+                            continue;
+                        }
+                    }
+                    matched = Some((rule.clone(), caps, query.clone()));
+                    break;
+                }
             }
         }
         if let Some((rule, caps, query)) = matched {
@@ -453,6 +505,223 @@ impl Wp {
     ) -> Result<(), QueryError> {
         self.build_query_string(ctx)?;
         query.query(ctx, self.query_vars.clone())
+    }
+
+    /// `WP::handle_random()` (`@since 7.2.0`).
+    ///
+    /// Runs the main query for random content requests, selects a single
+    /// random published non-password-protected post from the eligible archive,
+    /// and reports whether to redirect, 404, or continue normally.
+    pub fn handle_random<C: QueryContext>(
+        &mut self,
+        ctx: &mut C,
+        query: &mut WpQuery,
+        request_method: &str,
+        get_params: &PhpArray,
+    ) -> Result<RandomOutcome, QueryError> {
+        if self.query_vars.get(&key("random")).is_none()
+            || !crate::query_tags::wp_is_random_content_redirect_enabled(ctx)
+        {
+            return Ok(RandomOutcome::NotRandom);
+        }
+        for var in ["robots", "favicon", "sitemap", "feed", "tb"] {
+            if !empty(self.query_vars.get(&key(var))) {
+                return Ok(RandomOutcome::NotRandom);
+            }
+        }
+        if self.query_vars.get(&key("s")).is_some() {
+            if let Some(location) =
+                self.build_random_search_redirect(ctx, request_method, get_params)?
+            {
+                return Ok(RandomOutcome::RedirectSearch(location));
+            }
+            return Ok(RandomOutcome::NotRandom);
+        }
+
+        // Parse the main query first so is_random / is_home / is_archive / tax_query are populated.
+        self.build_query_string(ctx)?;
+        let (main, get_s, admin) = (query.main, query.get_s_nonempty, query.admin);
+        query.query = self.query_vars.clone();
+        query.vars = self.query_vars.clone();
+        query.main = main;
+        query.get_s_nonempty = get_s;
+        query.admin = admin;
+        query.parse_query(ctx)?;
+
+        if !crate::query_tags::wp_is_random_content_query(ctx, query, request_method) {
+            query.query(ctx, self.query_vars.clone())?;
+            if query.flags.is_random
+                && crate::query_tags::wp_get_random_content_post_types(query).is_empty()
+                && self.matched_query_has_random()
+            {
+                query.set_404(ctx);
+                self.status = 404;
+                return Ok(RandomOutcome::NotFound);
+            }
+            return Ok(RandomOutcome::Handled);
+        }
+
+        let post_types = crate::query_tags::wp_get_random_content_post_types(query);
+        let mut base_vars = self.query_vars.clone();
+        let mut pt_arr = PhpArray::new();
+        for (i, pt) in post_types.iter().enumerate() {
+            pt_arr.insert(Key::Int(i as i64), text(pt.as_bytes()));
+        }
+        base_vars.insert(key("post_type"), Value::Array(pt_arr));
+        base_vars.insert(key("post_status"), text(b"publish"));
+        base_vars.insert(key("has_password"), Value::Bool(false));
+        base_vars.insert(key("ignore_sticky_posts"), Value::Bool(true));
+        base_vars.insert(key("no_found_rows"), Value::Bool(true));
+        base_vars.insert(key("orderby"), text(b"none"));
+        base_vars.insert(key("posts_per_page"), Value::Int(1000));
+        base_vars.insert(key("fields"), text(b"ids"));
+        base_vars.insert(key("update_post_meta_cache"), Value::Bool(false));
+        base_vars.insert(key("update_post_term_cache"), Value::Bool(false));
+        base_vars.remove(&key("paged"));
+        base_vars.remove(&key("page"));
+        base_vars.remove(&key("offset"));
+
+        let prefix = ctx.table_prefix();
+        let max_id: i64 = ctx
+            .query_column(&format!("SELECT MAX(ID) FROM {prefix}posts"))?
+            .into_iter()
+            .next()
+            .and_then(|bytes| String::from_utf8_lossy(&bytes).trim().parse().ok())
+            .unwrap_or(0);
+        if max_id <= 0 {
+            query.posts.clear();
+            query.post_count = 0;
+            query.found_posts = 0;
+            query.set_404(ctx);
+            self.status = 404;
+            return Ok(RandomOutcome::NotFound);
+        }
+
+        let mut chosen = None;
+        if max_id > 1000 {
+            // WP 7.2 sampling strategy: up to 3 attempts of 50 distinct random IDs.
+            for _ in 0..3 {
+                let sample = random_sample_ids(max_id as u64, 50);
+                let mut sample_vars = base_vars.clone();
+                let mut ids = PhpArray::new();
+                for (i, id) in sample.into_iter().enumerate() {
+                    ids.insert(Key::Int(i as i64), Value::Int(id as i64));
+                }
+                sample_vars.insert(key("post__in"), Value::Array(ids));
+                query.query(ctx, sample_vars)?;
+                if let Some(post) = pick_random_eligible_from_ids(ctx, &query.posts, &post_types)? {
+                    chosen = Some(post);
+                    break;
+                }
+            }
+        }
+        if chosen.is_none() {
+            query.query(ctx, base_vars)?;
+            chosen = pick_random_eligible_from_ids(ctx, &query.posts, &post_types)?;
+        }
+
+        if let Some(post) = chosen {
+            query.posts = vec![post];
+            query.post_count = 1;
+            query.found_posts = 1;
+            self.status = 200;
+            Ok(RandomOutcome::RedirectPost)
+        } else {
+            query.posts.clear();
+            query.post_count = 0;
+            query.found_posts = 0;
+            query.set_404(ctx);
+            self.status = 404;
+            Ok(RandomOutcome::NotFound)
+        }
+    }
+
+    fn matched_query_has_random(&self) -> bool {
+        self.matched_query.as_deref().is_some_and(|mq| {
+            wprs_php::functions::parse_str(mq.as_bytes())
+                .is_some_and(|parsed| parsed.get(&key("random")).is_some())
+        })
+    }
+
+    /// `WP::redirect_random_search()` (`@since 7.2.0`): builds the 301 target
+    /// URL stripping `random` from search requests.
+    fn build_random_search_redirect<C: QueryContext>(
+        &self,
+        ctx: &mut C,
+        request_method: &str,
+        get_params: &PhpArray,
+    ) -> Result<Option<String>, QueryError> {
+        if !request_method.eq_ignore_ascii_case("GET")
+            && !request_method.eq_ignore_ascii_case("HEAD")
+        {
+            return Ok(None);
+        }
+        let rw = Rewrite::load(ctx)?;
+        let home = match wprs_options::get(ctx, "home", None)? {
+            Value::String(s) => String::from_utf8_lossy(&s)
+                .trim_end_matches('/')
+                .to_string(),
+            _ => String::new(),
+        };
+        let mut requested_path = String::new();
+        if !self.request.is_empty() {
+            let mut safe = String::new();
+            for &b in self.request.as_bytes() {
+                if b.is_ascii_alphanumeric()
+                    || matches!(b, b'-' | b'.' | b'_' | b'~' | b'+' | b'%' | b'/')
+                {
+                    safe.push(char::from(b));
+                } else {
+                    safe.push_str(&format!("%{b:02X}"));
+                }
+            }
+            if rw.use_trailing_slashes && !safe.ends_with('/') {
+                safe.push('/');
+            }
+            if !rw.root.is_empty() && !safe.starts_with(&rw.root) {
+                requested_path = format!("{}{safe}", rw.root);
+            } else {
+                requested_path = safe;
+            }
+        }
+        let mut path = requested_path.clone();
+        let mut query_args = get_params.clone();
+        if self.matched_query_has_random() {
+            path.clear();
+            for (k, v) in self.query_vars.iter() {
+                query_args.insert(k.clone(), v.clone());
+            }
+        }
+        query_args.remove(&key("random"));
+
+        let build_url = |p: &str, args: &PhpArray| -> String {
+            let mut pairs = Vec::new();
+            for (k, v) in args.iter() {
+                let name = match k {
+                    Key::String(s) => rawurlencode(s),
+                    Key::Int(n) => n.to_string(),
+                };
+                match v {
+                    Value::String(s) => pairs.push(format!("{name}={}", rawurlencode(s))),
+                    Value::Int(n) => pairs.push(format!("{name}={n}")),
+                    Value::Bool(b) => pairs.push(format!("{name}={}", if *b { "1" } else { "" })),
+                    _ => {}
+                }
+            }
+            let base = format!("{home}/{p}");
+            if pairs.is_empty() {
+                base
+            } else {
+                format!("{base}?{}", pairs.join("&"))
+            }
+        };
+
+        let location = build_url(&path, &query_args);
+        let original = build_url(&requested_path, get_params);
+        if location == original || location.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(location))
     }
 
     /// WP::handle_404. Records the status handle_404 sends.
@@ -659,8 +928,9 @@ pub fn get_page_by_path<C: QueryContext>(
         quoted.push(crate::quote(part)?);
     }
     let prefix = ctx.table_prefix();
+    let post_type_quoted = crate::quote(post_type.as_bytes())?;
     let rows = ctx.query_rows(&format!(
-        "\n\t\tSELECT ID, post_name, post_parent, post_type\n\t\tFROM {prefix}posts\n\t\tWHERE post_name IN ({})\n\t\tAND post_type IN ('{post_type}','attachment')\n\t",
+        "\n\t\tSELECT ID, post_name, post_parent, post_type\n\t\tFROM {prefix}posts\n\t\tWHERE post_name IN ({})\n\t\tAND post_type IN ({post_type_quoted},'attachment')\n\t",
         quoted.join(",")
     ))?;
     struct P {
@@ -814,8 +1084,8 @@ pub fn url_to_postid_rewrite<C: QueryContext>(
     home: &[u8],
 ) -> Result<i64, QueryError> {
     let rw = Rewrite::load(ctx)?;
-    let rewrite = wp_rewrite_rules(ctx, &rw)?;
-    if rewrite.0.is_empty() {
+    let rewrite = wp_rewrite_rules_compiled(ctx, &rw)?;
+    if rewrite.is_empty() {
         return Ok(0);
     }
     let mut url = normalized.to_vec();
@@ -853,9 +1123,15 @@ pub fn url_to_postid_rewrite<C: QueryContext>(
             .to_vec()
     };
     let request = trim_slashes(&url);
-    for (rule, query) in &rewrite.0 {
-        let caps = match_rule(rule, &request)
-            .or_else(|| match_rule(rule, &wprs_php::functions::urldecode(&request)));
+    let decoded = maybe_urldecode(&request);
+    let candidate_indices: Vec<usize> = rewrite
+        .matching_indices(&request, decoded.as_deref())
+        .unwrap_or_else(|| (0..rewrite.rules.0.len()).collect());
+    for idx in candidate_indices {
+        let (_, query) = &rewrite.rules.0[idx];
+        let caps = rewrite
+            .capture_at(idx, &request)
+            .or_else(|| decoded.as_deref().and_then(|d| rewrite.capture_at(idx, d)));
         let Some(caps) = caps else { continue };
         if rw.use_verbose_page_rules
             && let Some(n) = pagename_index(query)
@@ -907,4 +1183,167 @@ pub fn url_to_postid_rewrite<C: QueryContext>(
         return Ok(0);
     }
     Ok(0)
+}
+
+/// Outcome of `WP::handle_random()` (`@since 7.2.0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RandomOutcome {
+    /// Not a random content request (or disabled); caller should run `query_posts()`.
+    NotRandom,
+    /// Search request with `random` query var: send 301 redirect to `location`.
+    RedirectSearch(String),
+    /// Random content request selected a post (`query.posts[0]`): send 302 redirect.
+    RedirectPost,
+    /// Random content request found no eligible post (or non-randomable rewrite rule): 404 set.
+    NotFound,
+    /// Main query already ran for a non-randomable query-string request; continue normally.
+    Handled,
+}
+
+fn next_random_u64() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(count);
+    hasher.write_u64(nanos);
+    let mut x = hasher.finish();
+    // SplitMix64 finalizer for uniform bit distribution.
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn random_sample_ids(max_id: u64, count: usize) -> Vec<u64> {
+    if max_id <= count as u64 {
+        return (1..=max_id.max(1)).collect();
+    }
+    let mut ids = Vec::with_capacity(count);
+    while ids.len() < count {
+        let candidate = (next_random_u64() % max_id) + 1;
+        if !ids.contains(&candidate) {
+            ids.push(candidate);
+        }
+    }
+    ids
+}
+
+fn maybe_urldecode(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.contains(&b'%') || bytes.contains(&b'+') {
+        let decoded = wprs_php::functions::urldecode(bytes);
+        if decoded.as_slice() != bytes {
+            return Some(decoded);
+        }
+    }
+    None
+}
+
+fn is_eligible_random_post(row: &crate::Row, post_types: &[String]) -> bool {
+    let status = post_field(row, "post_status").unwrap_or_default();
+    let password = post_field(row, "post_password").unwrap_or_default();
+    let ptype = post_field(row, "post_type").unwrap_or_default();
+    status == b"publish" && password.is_empty() && post_types.iter().any(|t| t.as_bytes() == ptype)
+}
+
+fn pick_random_eligible_from_ids<C: QueryContext>(
+    ctx: &mut C,
+    id_rows: &[crate::Row],
+    post_types: &[String],
+) -> Result<Option<crate::Row>, QueryError> {
+    let mut ids: Vec<i64> = id_rows
+        .iter()
+        .map(crate::wp_query::post_id)
+        .filter(|&id| id > 0)
+        .collect();
+    while !ids.is_empty() {
+        let idx = (next_random_u64() as usize) % ids.len();
+        let id = ids.swap_remove(idx);
+        if let Some(post) = crate::cache::get_post(ctx, id)?
+            && is_eligible_random_post(&post, post_types)
+        {
+            return Ok(Some(post));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+fn pick_random_eligible_post(posts: &[crate::Row], post_types: &[String]) -> Option<crate::Row> {
+    let eligible: Vec<&crate::Row> = posts
+        .iter()
+        .filter(|row| is_eligible_random_post(row, post_types))
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    let idx = (next_random_u64() as usize) % eligible.len();
+    Some(eligible[idx].clone())
+}
+
+#[cfg(test)]
+mod random_tests {
+    use super::*;
+    use crate::query_tags::is_post_type_randomable;
+
+    #[test]
+    fn randomable_post_types_match_wp72_defaults() {
+        assert!(is_post_type_randomable("post"));
+        assert!(!is_post_type_randomable("page"));
+        assert!(!is_post_type_randomable("attachment"));
+        assert!(!is_post_type_randomable("revision"));
+    }
+
+    #[test]
+    fn random_sample_ids_returns_distinct_in_range_ids() {
+        let small = random_sample_ids(10, 50);
+        assert_eq!(small, (1..=10).collect::<Vec<_>>());
+        let large = random_sample_ids(5000, 50);
+        assert_eq!(large.len(), 50);
+        for &id in &large {
+            assert!((1..=5000).contains(&id));
+        }
+        let mut dedup = large.clone();
+        dedup.sort_unstable();
+        dedup.dedup();
+        assert_eq!(dedup.len(), 50);
+    }
+
+    #[test]
+    fn pick_random_eligible_post_excludes_password_and_drafts() {
+        let make_row = |id: &str, status: &str, password: &str, ptype: &str| -> crate::Row {
+            vec![
+                ("ID".into(), Some(id.as_bytes().to_vec())),
+                ("post_status".into(), Some(status.as_bytes().to_vec())),
+                ("post_password".into(), Some(password.as_bytes().to_vec())),
+                ("post_type".into(), Some(ptype.as_bytes().to_vec())),
+            ]
+        };
+        let rows = vec![
+            make_row("1", "draft", "", "post"),
+            make_row("2", "publish", "secret", "post"),
+            make_row("3", "publish", "", "page"),
+            make_row("4", "publish", "", "post"),
+        ];
+        let picked =
+            pick_random_eligible_post(&rows, &["post".to_string()]).expect("eligible post");
+        assert_eq!(post_field(&picked, "ID"), Some(b"4".as_slice()));
+        assert!(pick_random_eligible_post(&rows[..3], &["post".to_string()]).is_none());
+    }
+
+    #[test]
+    fn maybe_urldecode_skips_clean_and_unchanged_inputs() {
+        assert_eq!(maybe_urldecode(b"2026/05/hello-world"), None);
+        assert_eq!(maybe_urldecode(b"100%ZZ"), None);
+        assert_eq!(
+            maybe_urldecode(b"hello%20world+post"),
+            Some(b"hello world post".to_vec())
+        );
+    }
 }

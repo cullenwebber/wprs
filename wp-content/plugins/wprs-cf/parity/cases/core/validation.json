@@ -1,0 +1,28 @@
+{"id": "core/validation", "steps": [
+  {"call": "acf_add_local_field_group", "args": [{
+    "key": "group_val",
+    "title": "Validation Group",
+    "fields": [
+      {"key": "field_val_req", "name": "val_req", "label": "Required Text", "type": "text", "required": 1, "maxlength": 5},
+      {"key": "field_val_email", "name": "val_email", "label": "Email", "type": "email", "required": 0},
+      {"key": "field_val_num", "name": "val_num", "label": "Number", "type": "number", "required": 1, "min": 10, "max": 20}
+    ]
+  }]},
+  {"call": "acf_get_validation_errors", "args": []},
+  {"call": "acf_validate_save_post", "args": [false]},
+  {"call": "acf_validate_values", "args": [{"field_val_req": "", "field_val_email": "not-an-email", "field_val_num": "0"}, "acf"]},
+  {"call": "acf_get_validation_errors", "args": []},
+  {"call": "acf_get_validation_error", "args": ["acf[field_val_req]"]},
+  {"call": "acf_get_validation_error", "args": ["acf[nonexistent]"]},
+  {"call": "acf_validate_save_post", "args": [false]},
+  {"call": "acf_reset_validation_errors", "args": []},
+  {"call": "acf_get_validation_errors", "args": []},
+  {"call": "acf_validate_values", "args": [{"field_val_req": "toolong", "field_val_email": "a@example.com", "field_val_num": "15"}, "acf"]},
+  {"call": "acf_get_validation_errors", "args": []},
+  {"call": "acf_reset_validation_errors", "args": []},
+  {"call": "acf_validate_values", "args": [{"field_val_req": "ok", "field_val_email": "a@example.com", "field_val_num": "15"}, "acf"]},
+  {"call": "acf_validate_save_post", "args": [false]},
+  {"call": "acf_add_validation_error", "args": ["acf[custom]", "Custom error message"]},
+  {"call": "acf_get_validation_error", "args": ["acf[custom]"]},
+  {"call": "acf_reset_validation_errors", "args": []}
+]}

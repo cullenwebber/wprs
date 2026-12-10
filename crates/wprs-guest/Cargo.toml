@@ -1,0 +1,10 @@
+[package]
+name = "wprs-guest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ergonomic Rust SDK for writing drop-in WPRS WASM plugins and themes (WordPress core, Commerce, SCF, SQL, MiniJinja views, SSE)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -256,6 +256,9 @@ fn xml_well_formed(message: &[u8]) -> Option<Vec<u8>> {
     scan_xml(message, &mut last).then_some(last.0)
 }
 
+/// Maximum XML element nesting depth accepted by [`scan_xml`].
+const MAX_XML_ELEMENT_DEPTH: usize = 256;
+
 /// Parses `message` the way expat does, calling `handler` for every start tag, end tag and run of
 /// character data it reads before an error; returns whether the document is well formed.
 pub fn scan_xml(message: &[u8], handler: &mut dyn XmlHandler) -> bool {
@@ -411,6 +414,9 @@ pub fn scan_xml(message: &[u8], handler: &mut dyn XmlHandler) -> bool {
                 }
             }
             flush!();
+            if !self_closing && stack.len() >= MAX_XML_ELEMENT_DEPTH {
+                fail!()
+            }
             handler.open(&name);
             if self_closing {
                 handler.close(&name);

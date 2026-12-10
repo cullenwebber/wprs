@@ -130,9 +130,10 @@ pub(crate) fn prepare_items(
     cb_args.insert(key("offset"), Value::Int(offset));
 
     let p = ctx.table_prefix().to_owned();
-    let tax_esc = taxonomy.replace('\'', "''");
+    let tax_esc = String::from_utf8_lossy(&wprs_db::esc_sql(taxonomy.as_bytes())).into_owned();
     let where_search = if !search.trim().is_empty() {
-        let s_esc = search.trim().replace('\'', "''");
+        let liked = wprs_db::helpers::esc_like(search.trim().as_bytes());
+        let s_esc = String::from_utf8_lossy(&wprs_db::esc_sql(&liked)).into_owned();
         format!(" AND (t.name LIKE '%{s_esc}%' OR t.slug LIKE '%{s_esc}%')")
     } else {
         String::new()

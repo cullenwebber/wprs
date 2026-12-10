@@ -448,7 +448,8 @@ fn generate_export_file(
         all.insert(key.clone(), value.clone());
     }
     let groups_json = php_json(&Json::Object(all.clone()))?;
-    let json_report = format!("{{\"{title}\":{groups_json}}}");
+    let title_json = serde_json::to_string(&title).map_err(|e| e.to_string())?;
+    let json_report = format!("{{{title_json}:{groups_json}}}");
     let mut html = String::from(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta http-equiv='Content-Type' content='text/html; charset=UTF-8' />\n<style>body { color: black; font-family: Arial, sans-serif; font-size: 11pt; margin: 15px auto; width: 860px; }table { background: #f0f0f0; border: 1px solid #ddd; margin-bottom: 20px; width: 100%; }th { padding: 5px; text-align: left; width: 20%; }td { padding: 5px; }tr:nth-child(odd) { background-color: #fafafa; }.return-to-top { text-align: right; }</style><title>",
     );
@@ -494,7 +495,11 @@ fn generate_export_file(
             name
         }
     };
-    let path = dir.join(&archive);
+    let Some(path) = resolve_safe_export_path(&dir, &archive) else {
+        return Ok(Err(
+            "Unable to open personal data export file (archive) for writing.".into(),
+        ));
+    };
     let _ = std::fs::remove_file(&path);
     let bytes = zip(&[
         ("export.json", json_report.as_bytes()),
@@ -508,13 +513,60 @@ fn generate_export_file(
     Ok(Ok(()))
 }
 
+/// Validates that an export archive name is a plain filename with no path
+/// separators, traversal segments, or NUL bytes.
+fn is_safe_export_file_name(name: &str) -> bool {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.contains("..")
+    {
+        return false;
+    }
+    let mut comps = std::path::Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+/// Resolves `archive` strictly inside `dir`, rejecting traversal paths,
+/// non-plain filenames, and symlinks pointing outside `dir`.
+fn resolve_safe_export_path(dir: &std::path::Path, archive: &str) -> Option<std::path::PathBuf> {
+    if !is_safe_export_file_name(archive) {
+        return None;
+    }
+    let canonical_dir = std::fs::canonicalize(dir).ok()?;
+    let candidate = canonical_dir.join(archive);
+    if candidate.parent() != Some(canonical_dir.as_path()) {
+        return None;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        let canonical_target = std::fs::canonicalize(&candidate).ok()?;
+        if !canonical_target.starts_with(&canonical_dir) || canonical_target == canonical_dir {
+            return None;
+        }
+    }
+    Some(candidate)
+}
+
 /// wp_privacy_exports_url() . _export_file_name.
 fn export_file_url(ctx: &mut Ctx, id: i64) -> Result<String> {
     let rest = |e: wprs_rest::RestError| e.to_string();
     require_unhooked(ctx, "wp_privacy_exports_url")?;
     let uploads = wprs_rest::media_writes::upload_dir(ctx, None).map_err(rest)?;
     let name = match post_meta(ctx, id, "_export_file_name")? {
-        Some(Value::String(name)) => lossy(&name),
+        Some(Value::String(name)) => {
+            let s = lossy(&name);
+            if is_safe_export_file_name(&s) {
+                s
+            } else {
+                String::new()
+            }
+        }
         _ => String::new(),
     };
     Ok(format!(
@@ -764,4 +816,43 @@ pub(crate) fn ajax_export(ctx: &mut Ctx, post: &PhpArray, get: &PhpArray) -> Res
     Ok(AjaxReply::Json(
         json!({ "success": true, "data": response }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_file_name_blocks_traversal_absolute_and_symlinks() {
+        let root =
+            std::env::temp_dir().join(format!("wprs-privacy-export-test-{}", std::process::id()));
+        let export_dir = root.join("wp-personal-data-exports");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&export_dir).expect("create export dir");
+
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, b"keep").expect("write outside");
+
+        assert!(resolve_safe_export_path(&export_dir, "wp-personal-data-file-abc.zip").is_some());
+        assert!(resolve_safe_export_path(&export_dir, "../outside.txt").is_none());
+        assert!(resolve_safe_export_path(&export_dir, "/etc/passwd").is_none());
+        assert!(resolve_safe_export_path(&export_dir, "sub/file.zip").is_none());
+        assert!(resolve_safe_export_path(&export_dir, "a\\b.zip").is_none());
+        assert!(resolve_safe_export_path(&export_dir, "bad\0.zip").is_none());
+        assert!(resolve_safe_export_path(&export_dir, "..").is_none());
+        assert!(resolve_safe_export_path(&export_dir, ".").is_none());
+        assert!(resolve_safe_export_path(&export_dir, "").is_none());
+
+        #[cfg(unix)]
+        {
+            let link = export_dir.join("evil-link.zip");
+            std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+            assert!(
+                resolve_safe_export_path(&export_dir, "evil-link.zip").is_none(),
+                "symlink inside export dir must be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

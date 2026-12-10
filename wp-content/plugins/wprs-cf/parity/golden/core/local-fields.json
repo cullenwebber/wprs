@@ -1,0 +1,398 @@
+{
+    "id": "core/local-fields",
+    "results": [
+        {
+            "step": 0,
+            "call": "acf_add_local_field_group",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 1,
+            "call": "acf_add_local_field_group",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "acf_get_local_field_group",
+            "ret": "a:4:{s:3:\"key\";s:17:\"group_local_group\";s:5:\"title\";s:12:\"Local Group!\";s:5:\"local\";s:3:\"php\";s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"page\";}}}}",
+            "json": {
+                "key": "group_local_group",
+                "title": "Local Group!",
+                "local": "php",
+                "location": [
+                    [
+                        {
+                            "param": "post_type",
+                            "operator": "==",
+                            "value": "page"
+                        }
+                    ]
+                ]
+            },
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "acf_is_local_field_group",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "acf_get_local_fields",
+            "ret": "a:2:{s:8:\"field_lt\";a:6:{s:3:\"key\";s:8:\"field_lt\";s:4:\"name\";s:10:\"local_text\";s:4:\"type\";s:4:\"text\";s:6:\"parent\";s:17:\"group_local_group\";s:5:\"label\";s:10:\"Local Text\";s:10:\"menu_order\";i:0;}s:8:\"field_ln\";a:7:{s:3:\"key\";s:8:\"field_ln\";s:4:\"name\";s:9:\"local_num\";s:4:\"type\";s:6:\"number\";s:6:\"parent\";s:17:\"group_local_group\";s:5:\"label\";s:9:\"Local Num\";s:13:\"default_value\";i:7;s:10:\"menu_order\";i:1;}}",
+            "json": {
+                "field_lt": {
+                    "key": "field_lt",
+                    "name": "local_text",
+                    "type": "text",
+                    "parent": "group_local_group",
+                    "label": "Local Text",
+                    "menu_order": 0
+                },
+                "field_ln": {
+                    "key": "field_ln",
+                    "name": "local_num",
+                    "type": "number",
+                    "parent": "group_local_group",
+                    "label": "Local Num",
+                    "default_value": 7,
+                    "menu_order": 1
+                }
+            },
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "acf_get_field_group",
+            "ret": "a:19:{s:2:\"ID\";i:0;s:3:\"key\";s:17:\"group_local_group\";s:5:\"title\";s:12:\"Local Group!\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"page\";}}}s:10:\"menu_order\";i:0;s:8:\"position\";s:6:\"normal\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:0:{}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:5:\"local\";s:3:\"php\";s:6:\"_valid\";b:1;}",
+            "json": {
+                "ID": 0,
+                "key": "group_local_group",
+                "title": "Local Group!",
+                "fields": [],
+                "location": [
+                    [
+                        {
+                            "param": "post_type",
+                            "operator": "==",
+                            "value": "page"
+                        }
+                    ]
+                ],
+                "menu_order": 0,
+                "position": "normal",
+                "style": "default",
+                "label_placement": "top",
+                "instruction_placement": "label",
+                "hide_on_screen": [],
+                "active": true,
+                "description": "",
+                "show_in_rest": false,
+                "display_title": "",
+                "enable_acf_abilities": true,
+                "ai_description": "",
+                "local": "php",
+                "_valid": true
+            },
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "acf_get_fields",
+            "ret": "a:2:{i:0;a:24:{s:2:\"ID\";i:0;s:3:\"key\";s:8:\"field_lt\";s:5:\"label\";s:10:\"Local Text\";s:4:\"name\";s:10:\"local_text\";s:10:\"aria-label\";s:0:\"\";s:6:\"prefix\";s:3:\"acf\";s:4:\"type\";s:4:\"text\";s:5:\"value\";N;s:10:\"menu_order\";i:0;s:12:\"instructions\";s:0:\"\";s:8:\"required\";b:0;s:2:\"id\";s:0:\"\";s:5:\"class\";s:0:\"\";s:17:\"conditional_logic\";b:0;s:6:\"parent\";s:17:\"group_local_group\";s:7:\"wrapper\";a:3:{s:5:\"width\";s:0:\"\";s:5:\"class\";s:0:\"\";s:2:\"id\";s:0:\"\";}s:17:\"allow_in_bindings\";b:0;s:5:\"_name\";s:10:\"local_text\";s:6:\"_valid\";i:1;s:13:\"default_value\";s:0:\"\";s:9:\"maxlength\";s:0:\"\";s:11:\"placeholder\";s:0:\"\";s:7:\"prepend\";s:0:\"\";s:6:\"append\";s:0:\"\";}i:1;a:26:{s:2:\"ID\";i:0;s:3:\"key\";s:8:\"field_ln\";s:5:\"label\";s:9:\"Local Num\";s:4:\"name\";s:9:\"local_num\";s:10:\"aria-label\";s:0:\"\";s:6:\"prefix\";s:3:\"acf\";s:4:\"type\";s:6:\"number\";s:5:\"value\";N;s:10:\"menu_order\";i:1;s:12:\"instructions\";s:0:\"\";s:8:\"required\";b:0;s:2:\"id\";s:0:\"\";s:5:\"class\";s:0:\"\";s:17:\"conditional_logic\";b:0;s:6:\"parent\";s:17:\"group_local_group\";s:7:\"wrapper\";a:3:{s:5:\"width\";s:0:\"\";s:5:\"class\";s:0:\"\";s:2:\"id\";s:0:\"\";}s:13:\"default_value\";i:7;s:17:\"allow_in_bindings\";b:0;s:5:\"_name\";s:9:\"local_num\";s:6:\"_valid\";i:1;s:3:\"min\";s:0:\"\";s:3:\"max\";s:0:\"\";s:4:\"step\";s:0:\"\";s:11:\"placeholder\";s:0:\"\";s:7:\"prepend\";s:0:\"\";s:6:\"append\";s:0:\"\";}}",
+            "json": [
+                {
+                    "ID": 0,
+                    "key": "field_lt",
+                    "label": "Local Text",
+                    "name": "local_text",
+                    "aria-label": "",
+                    "prefix": "acf",
+                    "type": "text",
+                    "value": null,
+                    "menu_order": 0,
+                    "instructions": "",
+                    "required": false,
+                    "id": "",
+                    "class": "",
+                    "conditional_logic": false,
+                    "parent": "group_local_group",
+                    "wrapper": {
+                        "width": "",
+                        "class": "",
+                        "id": ""
+                    },
+                    "allow_in_bindings": false,
+                    "_name": "local_text",
+                    "_valid": 1,
+                    "default_value": "",
+                    "maxlength": "",
+                    "placeholder": "",
+                    "prepend": "",
+                    "append": ""
+                },
+                {
+                    "ID": 0,
+                    "key": "field_ln",
+                    "label": "Local Num",
+                    "name": "local_num",
+                    "aria-label": "",
+                    "prefix": "acf",
+                    "type": "number",
+                    "value": null,
+                    "menu_order": 1,
+                    "instructions": "",
+                    "required": false,
+                    "id": "",
+                    "class": "",
+                    "conditional_logic": false,
+                    "parent": "group_local_group",
+                    "wrapper": {
+                        "width": "",
+                        "class": "",
+                        "id": ""
+                    },
+                    "default_value": 7,
+                    "allow_in_bindings": false,
+                    "_name": "local_num",
+                    "_valid": 1,
+                    "min": "",
+                    "max": "",
+                    "step": "",
+                    "placeholder": "",
+                    "prepend": "",
+                    "append": ""
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "acf_get_field",
+            "ret": "a:24:{s:2:\"ID\";i:0;s:3:\"key\";s:8:\"field_lt\";s:5:\"label\";s:10:\"Local Text\";s:4:\"name\";s:10:\"local_text\";s:10:\"aria-label\";s:0:\"\";s:6:\"prefix\";s:3:\"acf\";s:4:\"type\";s:4:\"text\";s:5:\"value\";N;s:10:\"menu_order\";i:0;s:12:\"instructions\";s:0:\"\";s:8:\"required\";b:0;s:2:\"id\";s:0:\"\";s:5:\"class\";s:0:\"\";s:17:\"conditional_logic\";b:0;s:6:\"parent\";s:17:\"group_local_group\";s:7:\"wrapper\";a:3:{s:5:\"width\";s:0:\"\";s:5:\"class\";s:0:\"\";s:2:\"id\";s:0:\"\";}s:17:\"allow_in_bindings\";b:0;s:5:\"_name\";s:10:\"local_text\";s:6:\"_valid\";i:1;s:13:\"default_value\";s:0:\"\";s:9:\"maxlength\";s:0:\"\";s:11:\"placeholder\";s:0:\"\";s:7:\"prepend\";s:0:\"\";s:6:\"append\";s:0:\"\";}",
+            "json": {
+                "ID": 0,
+                "key": "field_lt",
+                "label": "Local Text",
+                "name": "local_text",
+                "aria-label": "",
+                "prefix": "acf",
+                "type": "text",
+                "value": null,
+                "menu_order": 0,
+                "instructions": "",
+                "required": false,
+                "id": "",
+                "class": "",
+                "conditional_logic": false,
+                "parent": "group_local_group",
+                "wrapper": {
+                    "width": "",
+                    "class": "",
+                    "id": ""
+                },
+                "allow_in_bindings": false,
+                "_name": "local_text",
+                "_valid": 1,
+                "default_value": "",
+                "maxlength": "",
+                "placeholder": "",
+                "prepend": "",
+                "append": ""
+            },
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "acf_get_field",
+            "ret": "a:26:{s:2:\"ID\";i:0;s:3:\"key\";s:8:\"field_ln\";s:5:\"label\";s:9:\"Local Num\";s:4:\"name\";s:9:\"local_num\";s:10:\"aria-label\";s:0:\"\";s:6:\"prefix\";s:3:\"acf\";s:4:\"type\";s:6:\"number\";s:5:\"value\";N;s:10:\"menu_order\";i:1;s:12:\"instructions\";s:0:\"\";s:8:\"required\";b:0;s:2:\"id\";s:0:\"\";s:5:\"class\";s:0:\"\";s:17:\"conditional_logic\";b:0;s:6:\"parent\";s:17:\"group_local_group\";s:7:\"wrapper\";a:3:{s:5:\"width\";s:0:\"\";s:5:\"class\";s:0:\"\";s:2:\"id\";s:0:\"\";}s:13:\"default_value\";i:7;s:17:\"allow_in_bindings\";b:0;s:5:\"_name\";s:9:\"local_num\";s:6:\"_valid\";i:1;s:3:\"min\";s:0:\"\";s:3:\"max\";s:0:\"\";s:4:\"step\";s:0:\"\";s:11:\"placeholder\";s:0:\"\";s:7:\"prepend\";s:0:\"\";s:6:\"append\";s:0:\"\";}",
+            "json": {
+                "ID": 0,
+                "key": "field_ln",
+                "label": "Local Num",
+                "name": "local_num",
+                "aria-label": "",
+                "prefix": "acf",
+                "type": "number",
+                "value": null,
+                "menu_order": 1,
+                "instructions": "",
+                "required": false,
+                "id": "",
+                "class": "",
+                "conditional_logic": false,
+                "parent": "group_local_group",
+                "wrapper": {
+                    "width": "",
+                    "class": "",
+                    "id": ""
+                },
+                "default_value": 7,
+                "allow_in_bindings": false,
+                "_name": "local_num",
+                "_valid": 1,
+                "min": "",
+                "max": "",
+                "step": "",
+                "placeholder": "",
+                "prepend": "",
+                "append": ""
+            },
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "acf_is_field_key",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "acf_get_field_groups",
+            "ret": "a:1:{i:0;a:19:{s:2:\"ID\";i:0;s:3:\"key\";s:17:\"group_local_group\";s:5:\"title\";s:12:\"Local Group!\";s:6:\"fields\";a:0:{}s:8:\"location\";a:1:{i:0;a:1:{i:0;a:3:{s:5:\"param\";s:9:\"post_type\";s:8:\"operator\";s:2:\"==\";s:5:\"value\";s:4:\"page\";}}}s:10:\"menu_order\";i:0;s:8:\"position\";s:6:\"normal\";s:5:\"style\";s:7:\"default\";s:15:\"label_placement\";s:3:\"top\";s:21:\"instruction_placement\";s:5:\"label\";s:14:\"hide_on_screen\";a:0:{}s:6:\"active\";b:1;s:11:\"description\";s:0:\"\";s:12:\"show_in_rest\";b:0;s:13:\"display_title\";s:0:\"\";s:20:\"enable_acf_abilities\";b:1;s:14:\"ai_description\";s:0:\"\";s:5:\"local\";s:3:\"php\";s:6:\"_valid\";b:1;}}",
+            "json": [
+                {
+                    "ID": 0,
+                    "key": "group_local_group",
+                    "title": "Local Group!",
+                    "fields": [],
+                    "location": [
+                        [
+                            {
+                                "param": "post_type",
+                                "operator": "==",
+                                "value": "page"
+                            }
+                        ]
+                    ],
+                    "menu_order": 0,
+                    "position": "normal",
+                    "style": "default",
+                    "label_placement": "top",
+                    "instruction_placement": "label",
+                    "hide_on_screen": [],
+                    "active": true,
+                    "description": "",
+                    "show_in_rest": false,
+                    "display_title": "",
+                    "enable_acf_abilities": true,
+                    "ai_description": "",
+                    "local": "php",
+                    "_valid": true
+                }
+            ],
+            "out": ""
+        },
+        {
+            "step": 11,
+            "call": "acf_count_local_field_groups",
+            "ret": "i:1;",
+            "json": 1,
+            "out": ""
+        },
+        {
+            "step": 12,
+            "call": "update_field",
+            "ret": "i:3;",
+            "json": 3,
+            "out": ""
+        },
+        {
+            "step": 13,
+            "call": "get_field",
+            "ret": "s:5:\"Hello\";",
+            "json": "Hello",
+            "out": ""
+        },
+        {
+            "step": 14,
+            "call": "get_field",
+            "ret": "i:7;",
+            "json": 7,
+            "out": ""
+        },
+        {
+            "step": 15,
+            "call": "acf_slugify",
+            "ret": "s:23:\"hello_world_foo_bar_baz\";",
+            "json": "hello_world_foo_bar_baz",
+            "out": ""
+        },
+        {
+            "step": 17,
+            "call": "acf_is_local_field_group",
+            "ret": "b:0;",
+            "json": false,
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [
+            {
+                "object_id": "2",
+                "meta_key": "local_text",
+                "meta_value": "Hello"
+            },
+            {
+                "object_id": "2",
+                "meta_key": "_local_text",
+                "meta_value": "field_lt"
+            }
+        ],
+        "termmeta": [],
+        "usermeta": [],
+        "commentmeta": [],
+        "terms": [],
+        "options": []
+    }
+}

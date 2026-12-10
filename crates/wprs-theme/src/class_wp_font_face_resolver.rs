@@ -165,35 +165,49 @@ pub fn get_fonts_from_theme_json<C: ThemeContext>(ctx: &mut C) -> Result<PhpArra
 pub fn get_fonts_from_style_variations<C: ThemeContext>(
     ctx: &mut C,
 ) -> Result<PhpArray, ThemeError> {
-    if crate::classic::loaded(ctx).is_some() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock, RwLock};
+    type VariationFontCache = RwLock<HashMap<&'static str, Arc<Vec<Json>>>>;
+    static VARIATION_FONTS: OnceLock<VariationFontCache> = OnceLock::new();
+
+    if crate::classic::loaded(ctx).is_some() || ctx.theme_state().dropin_stylesheet.is_some() {
         return Ok(PhpArray::new());
     }
     let active = crate::bundled::active(ctx)?;
     if active.style_variations.is_empty() {
         return Ok(PhpArray::new());
     }
+    let cache = VARIATION_FONTS.get_or_init(Default::default);
+    let families = if let Some(hit) = cache
+        .read()
+        .expect("variation font resolver cache")
+        .get(active.stylesheet)
+    {
+        Arc::clone(hit)
+    } else {
+        let mut parsed = Vec::new();
+        for (_, source) in active.style_variations.iter().copied() {
+            let variation: Json = match serde_json::from_str(source) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            if variation.get("blockTypes").is_some() {
+                continue;
+            }
+            let list = &variation["settings"]["typography"]["fontFamilies"];
+            if let Some(arr) = list.as_array() {
+                parsed.extend(arr.iter().cloned());
+            } else if let Some(arr) = list.get("theme").and_then(Json::as_array) {
+                parsed.extend(arr.iter().cloned());
+            }
+        }
+        let arc = Arc::new(parsed);
+        let mut guard = cache.write().expect("variation font resolver cache");
+        Arc::clone(guard.entry(active.stylesheet).or_insert_with(|| arc))
+    };
     let mut fonts_list = PhpArray::new();
-    let mut idx = 0i64;
-    for (_, source) in active.style_variations.iter().copied() {
-        let variation: Json = match serde_json::from_str(source) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if variation.get("blockTypes").is_some() {
-            continue;
-        }
-        let list = &variation["settings"]["typography"]["fontFamilies"];
-        if let Some(arr) = list.as_array() {
-            for item in arr {
-                fonts_list.insert(Key::Int(idx), json_to_php(item));
-                idx += 1;
-            }
-        } else if let Some(arr) = list.get("theme").and_then(Json::as_array) {
-            for item in arr {
-                fonts_list.insert(Key::Int(idx), json_to_php(item));
-                idx += 1;
-            }
-        }
+    for (idx, item) in families.iter().enumerate() {
+        fonts_list.insert(Key::Int(idx as i64), json_to_php(item));
     }
     let mut ff_by_origin = PhpArray::new();
     ff_by_origin.insert(Key::from_bytes(b"theme".to_vec()), Value::Array(fonts_list));

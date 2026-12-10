@@ -29,6 +29,10 @@ impl std::error::Error for PcreError {}
 
 const MAX_GLOBAL_CACHE: usize = 4096;
 const MAX_LOCAL_CACHE: usize = 512;
+/// Backtracking match limit matching PHP's default `pcre.backtrack_limit`.
+const PCRE_MATCH_LIMIT: u32 = 1_000_000;
+/// Maximum backtracking recursion depth to prevent catastrophic ReDoS.
+const PCRE_DEPTH_LIMIT: u32 = 10_000;
 
 fn cache() -> &'static RwLock<HashMap<Vec<u8>, Arc<Regex>>> {
     static CACHE: OnceLock<RwLock<HashMap<Vec<u8>, Arc<Regex>>>> = OnceLock::new();
@@ -83,7 +87,10 @@ pub fn compile(pattern: &[u8]) -> Result<Arc<Regex>, PcreError> {
     let body = &pattern[start + 1..end];
     let mut builder = RegexBuilder::new();
     builder.jit_if_available(true);
-    let mut source = String::with_capacity(body.len() + 4);
+    let limit_prefix =
+        format!("(*LIMIT_MATCH={PCRE_MATCH_LIMIT})(*LIMIT_DEPTH={PCRE_DEPTH_LIMIT})");
+    let mut source = String::with_capacity(limit_prefix.len() + body.len() + 4);
+    source.push_str(&limit_prefix);
     for &m in &pattern[end + 1..] {
         match m {
             b'i' => {
@@ -468,5 +475,16 @@ mod tests {
         assert_eq!(parts, vec![b"a".to_vec(), b"<b>".to_vec(), b"c".to_vec()]);
         assert!(preg_match(b"/\xc2\xa0/", b"a\xc2\xa0b").unwrap().is_some());
         assert!(compile(b"/x/e").is_err());
+    }
+
+    #[test]
+    fn backtracking_is_bounded_by_match_and_depth_limits() {
+        // Without match_limit, `/(a+)+$/` on 30 'a's + '!' takes 2^30 backtracking steps.
+        let subject = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
+        let err = preg_match(b"/(a+)+$/", subject).expect_err("expected match limit error");
+        assert!(
+            matches!(err, PcreError::Match(_)),
+            "expected PcreError::Match, got {err:?}"
+        );
     }
 }

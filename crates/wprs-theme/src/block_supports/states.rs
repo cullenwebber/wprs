@@ -34,6 +34,13 @@ fn non_empty_array(value: Option<&Value>) -> Option<&PhpArray> {
     }
 }
 
+fn style_has_viewport_key(style: &PhpArray) -> bool {
+    style.iter().any(|(k, v)| {
+        matches!(k, Key::String(bytes) if bytes.starts_with(b"@"))
+            && matches!(v, Value::Array(arr) if !arr.is_empty())
+    })
+}
+
 /// wp_normalize_state_preset_vars.
 fn normalize_preset_vars(value: &Value) -> Value {
     match value {
@@ -163,17 +170,108 @@ struct Rule {
     rules_group: Option<String>,
 }
 
-/// wp_add_block_state_style_rule.
+/// `states.php::wp_state_paints_own_background` (WordPress 7.2).
+fn state_paints_own_background(style: &PhpArray) -> bool {
+    registry::array_get(style, &["background", "gradient"]).is_some_and(Value::to_bool)
+        || registry::array_get(style, &["background", "backgroundImage"])
+            .is_some_and(Value::to_bool)
+        || registry::array_get(style, &["color", "gradient"]).is_some_and(Value::to_bool)
+}
+
+fn valid_background_clip(style: &PhpArray) -> &str {
+    match registry::array_get(style, &["background", "backgroundClip"]) {
+        Some(Value::String(bytes)) => match std::str::from_utf8(bytes) {
+            Ok(s) if style_engine::VALID_BACKGROUND_CLIP_VALUES.contains(&s) => s,
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+/// `states.php::wp_get_state_text_clip_escape` (WordPress 7.2).
+pub(crate) fn state_text_clip_escape(
+    state_style: &PhpArray,
+    base_clip: &str,
+) -> Vec<(Vec<u8>, Value)> {
+    let state_clip = valid_background_clip(state_style);
+    if state_clip.is_empty()
+        || state_clip == "text"
+        || base_clip != "text"
+        || state_paints_own_background(state_style)
+    {
+        return Vec::new();
+    }
+    vec![(
+        b"background-image".to_vec(),
+        Value::String(b"unset".to_vec()),
+    )]
+}
+
+/// `states.php::wp_get_state_text_fill_reset` (WordPress 7.2).
+pub(crate) fn state_text_fill_reset(state_style: &PhpArray) -> Vec<(Vec<u8>, Value)> {
+    let state_clip = valid_background_clip(state_style);
+    let has_text_color =
+        registry::array_get(state_style, &["color", "text"]).is_some_and(Value::to_bool);
+    if !state_clip.is_empty() || !has_text_color || state_paints_own_background(state_style) {
+        return Vec::new();
+    }
+    vec![(
+        b"-webkit-text-fill-color".to_vec(),
+        Value::String(b"currentColor".to_vec()),
+    )]
+}
+
+/// `states.php::wp_get_state_style_with_fallback_dimension_styles` (WordPress 7.2).
+fn with_fallback_dimension_styles(style: &PhpArray) -> PhpArray {
+    let Some(Value::Array(dimensions)) = style.get(&key("dimensions")) else {
+        return style.clone();
+    };
+    if dimensions.is_empty() {
+        return style.clone();
+    }
+    let explicit_aspect_ratio = match dimensions.get(&key("aspectRatio")) {
+        Some(Value::String(s)) => {
+            let trimmed = wprs_formatting::protocols::trim(s);
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(b"auto")
+        }
+        _ => false,
+    };
+    if explicit_aspect_ratio {
+        let mut out = style.clone();
+        let mut dims = dimensions.clone();
+        dims.insert(key("minHeight"), Value::String(b"unset".to_vec()));
+        dims.insert(key("height"), Value::String(b"unset".to_vec()));
+        out.insert(key("dimensions"), Value::Array(dims));
+        return out;
+    }
+    let has_non_blank = |name: &str| match dimensions.get(&key(name)) {
+        Some(Value::String(s)) => !wprs_formatting::protocols::trim(s).is_empty(),
+        Some(Value::Int(_) | Value::Float(_)) => true,
+        _ => false,
+    };
+    if has_non_blank("minHeight") || has_non_blank("height") {
+        let mut out = style.clone();
+        let mut dims = dimensions.clone();
+        dims.insert(key("aspectRatio"), Value::String(b"unset".to_vec()));
+        out.insert(key("dimensions"), Value::Array(dims));
+        return out;
+    }
+    style.clone()
+}
+
+/// wp_add_block_state_style_rule (WordPress 7.2: adds fallback dimension styles and base_style text clip escapes).
 fn add_rule(
     rules: &mut Vec<Rule>,
     state: &str,
     selector: Option<&str>,
     style: &PhpArray,
     rules_group: Option<&str>,
+    base_style: Option<&PhpArray>,
 ) -> Result<(), ThemeError> {
     if style.is_empty() {
         return Ok(());
     }
+    let style = with_fallback_dimension_styles(style);
     // wp_normalize_state_style_for_css_output: layout is rendered by the
     // layout support.
     let mut normalized = style.clone();
@@ -191,6 +289,18 @@ fn add_rule(
             b"text-align",
             Value::String(text_align.clone()),
         );
+    }
+    if let Some(base) = base_style {
+        let base_clip = match registry::array_get(base, &["background", "backgroundClip"]) {
+            Some(Value::String(b)) => std::str::from_utf8(b).unwrap_or(""),
+            _ => "",
+        };
+        for (prop, val) in state_text_clip_escape(&style, base_clip) {
+            set(&mut declarations, &prop, val);
+        }
+        for (prop, val) in state_text_fill_reset(&style) {
+            set(&mut declarations, &prop, val);
+        }
     }
     if declarations.is_empty() {
         return Ok(());
@@ -219,7 +329,17 @@ fn state_rules(
     state_style: &PhpArray,
     block_type: &BlockType,
     rules_group: Option<&str>,
+    base_style: Option<&PhpArray>,
 ) -> Result<(), ThemeError> {
+    let base_style = if registry::block_has_support(
+        Some(block_type),
+        &["background", "backgroundClip"],
+        false,
+    ) {
+        base_style
+    } else {
+        None
+    };
     for group in style_groups(state_style, &block_type.selectors)? {
         add_rule(
             rules,
@@ -227,6 +347,7 @@ fn state_rules(
             group.selector.as_deref(),
             &group.style,
             rules_group,
+            base_style,
         )?;
     }
     Ok(())
@@ -323,8 +444,71 @@ fn php_trim(s: &str) -> &str {
     s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\0' | '\x0b'))
 }
 
-/// wp_build_state_selector.
-fn build_selector(base: &str, block_selector: Option<&str>, state: &str) -> String {
+/// `states.php::wp_get_state_selector_ancestor` (WordPress 7.2).
+fn state_selector_ancestor<'a>(selector: &'a str, block_name: Option<&str>) -> &'a str {
+    let Some(block_name) = block_name.filter(|s| !s.is_empty()) else {
+        return "";
+    };
+    let Some(rest) = selector.strip_prefix(".wp-block-") else {
+        return "";
+    };
+    let class_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        .count();
+    if class_len == 0 {
+        return "";
+    }
+    let leading_class = &selector[1..1 + "wp-block-".len() + class_len];
+    let default_class = format!(
+        "wp-block-{}",
+        block_name.replace("core/", "").replace('/', "-")
+    );
+    if leading_class == default_class {
+        return "";
+    }
+
+    let bytes = selector.as_bytes();
+    let mut ancestor_length = 0usize;
+    let mut next_compound = String::new();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch == b'(' || ch == b'[' {
+            depth += 1;
+        } else if (ch == b')' || ch == b']') && depth > 0 {
+            depth -= 1;
+        } else if depth == 0 && b" \t\n\r\x0c>+~".contains(&ch) {
+            if ancestor_length > 0 {
+                break;
+            }
+            let mut j = i;
+            while j < bytes.len() && b" \t\n\r\x0c>+~".contains(&bytes[j]) {
+                j += 1;
+            }
+            ancestor_length = j;
+            i = j;
+            continue;
+        } else if depth == 0 && ancestor_length > 0 {
+            next_compound.push(ch as char);
+        }
+        i += 1;
+    }
+
+    if next_compound.is_empty() || next_compound.contains(".wp-block-") {
+        return "";
+    }
+    &selector[..ancestor_length]
+}
+
+/// wp_build_state_selector (WordPress 7.2: adds optional `block_name` for ancestor preservation).
+fn build_selector(
+    base: &str,
+    block_selector: Option<&str>,
+    state: &str,
+    block_name: Option<&str>,
+) -> String {
     let Some(block_selector) = block_selector.filter(|s| !php_trim(s).is_empty()) else {
         return format!("{base}{state}");
     };
@@ -334,9 +518,11 @@ fn build_selector(base: &str, block_selector: Option<&str>, state: &str) -> Stri
         if selector.is_empty() {
             continue;
         }
+        let ancestor = state_selector_ancestor(selector, block_name);
+        let selector = &selector[ancestor.len()..];
         match leading_selector_len(selector) {
-            Some(len) => scoped.push(format!("{base}{}{state}", &selector[len..])),
-            None => scoped.push(format!("{base}{state}")),
+            Some(len) => scoped.push(format!("{ancestor}{base}{}{state}", &selector[len..])),
+            None => scoped.push(format!("{ancestor}{base}{state}")),
         }
     }
     if scoped.is_empty() {
@@ -478,10 +664,17 @@ fn element_rules(
         for state in &element_pseudo {
             root.remove(&key(state));
         }
-        add_rule(rules, "", Some(selector), &root, Some(media_query))?;
+        add_rule(rules, "", Some(selector), &root, Some(media_query), None)?;
         for state in &element_pseudo {
             if let Some(state_style) = non_empty_array(element_style.get(&key(state))) {
-                add_rule(rules, state, Some(selector), state_style, Some(media_query))?;
+                add_rule(
+                    rules,
+                    state,
+                    Some(selector),
+                    state_style,
+                    Some(media_query),
+                    None,
+                )?;
             }
         }
     }
@@ -490,6 +683,9 @@ fn element_rules(
 
 /// wp_render_block_states_support, called by the render_block filter once
 /// the block has a non-empty style attribute and a registered type.
+///
+/// Returns `Ok(None)` when the block has no active pseudo-state or responsive
+/// rules so callers retain the original HTML buffer without copying.
 pub fn render<C: ThemeContext>(
     ctx: &mut C,
     value: &Value,
@@ -498,58 +694,93 @@ pub fn render<C: ThemeContext>(
     let name = wprs_blocks::render::shallow_block_name(value)
         .map_err(|error| ThemeError::Unsupported(error.to_string()))?;
     let Some(name) = name else {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     };
     let Some(block_type) = registry::get_registered(name) else {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     };
     let Some(attrs) = wprs_blocks::render::shallow_block_attrs(value) else {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     };
     let Some(style) = non_empty_array(registry::array_get(attrs, &["style"])) else {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     };
-    let queries = crate::layout::viewport_media_queries(ctx)?;
     let pseudo = pseudo_states(name);
-    let mut rules = Vec::new();
-    for state in pseudo {
-        if let Some(state_style) = non_empty_array(style.get_bytes(state.as_bytes())) {
-            state_rules(&mut rules, state, state_style, block_type, None)?;
-        }
+    let has_pseudo = pseudo
+        .iter()
+        .any(|state| non_empty_array(style.get_bytes(state.as_bytes())).is_some());
+    let has_viewport = style_has_viewport_key(style);
+    if !has_pseudo && !has_viewport {
+        return Ok(None);
     }
-    for (breakpoint, media_query) in queries.iter().map(|(b, q)| (*b, q.as_str())) {
-        let Some(viewport) = non_empty_array(style.get_bytes(breakpoint.as_bytes())) else {
-            continue;
-        };
-        let mut root = viewport.clone();
-        root.remove_bytes(b"elements");
+    let mut rules = Vec::new();
+    if has_pseudo {
         for state in pseudo {
-            root.remove_bytes(state.as_bytes());
-        }
-        if !root.is_empty() {
-            state_rules(&mut rules, "", &root, block_type, Some(media_query))?;
-        }
-        if let Some(elements) = non_empty_array(viewport.get_bytes(b"elements")) {
-            element_rules(&mut rules, elements, block_type, media_query)?;
-        }
-        for state in pseudo {
-            if let Some(state_style) = non_empty_array(viewport.get_bytes(state.as_bytes())) {
+            if let Some(state_style) = non_empty_array(style.get_bytes(state.as_bytes())) {
                 state_rules(
                     &mut rules,
                     state,
                     state_style,
                     block_type,
-                    Some(media_query),
+                    None,
+                    Some(style),
                 )?;
             }
         }
     }
+    if has_viewport {
+        let queries = crate::layout::viewport_media_queries(ctx)?;
+        for (breakpoint, media_query) in queries.iter().map(|(b, q)| (*b, q.as_str())) {
+            let Some(viewport) = non_empty_array(style.get_bytes(breakpoint.as_bytes())) else {
+                continue;
+            };
+            let mut root = viewport.clone();
+            root.remove_bytes(b"elements");
+            for state in pseudo {
+                root.remove_bytes(state.as_bytes());
+            }
+            if !root.is_empty() {
+                state_rules(
+                    &mut rules,
+                    "",
+                    &root,
+                    block_type,
+                    Some(media_query),
+                    Some(style),
+                )?;
+            }
+            if let Some(elements) = non_empty_array(viewport.get_bytes(b"elements")) {
+                element_rules(&mut rules, elements, block_type, media_query)?;
+            }
+            let mut viewport_base = style.clone();
+            if !root.is_empty() {
+                replace_recursive(&mut viewport_base, &root);
+            }
+            for state in pseudo {
+                if let Some(state_style) = non_empty_array(viewport.get_bytes(state.as_bytes())) {
+                    state_rules(
+                        &mut rules,
+                        state,
+                        state_style,
+                        block_type,
+                        Some(media_query),
+                        Some(&viewport_base),
+                    )?;
+                }
+            }
+        }
+    }
     if rules.is_empty() {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     }
     let class = unique_class(block_type.name, &rules)?;
     for rule in &rules {
-        let selector = build_selector(&format!(".{class}"), rule.selector.as_deref(), &rule.state);
+        let selector = build_selector(
+            &format!(".{class}"),
+            rule.selector.as_deref(),
+            &rule.state,
+            Some(block_type.name),
+        );
         let group = rule.rules_group.as_deref().unwrap_or("");
         let important = style_engine::declarations_object(
             ctx,
@@ -577,21 +808,36 @@ mod tests {
 
     #[test]
     fn scopes_block_selectors() {
-        assert_eq!(build_selector(".c", None, ":hover"), ".c:hover");
+        assert_eq!(build_selector(".c", None, ":hover", None), ".c:hover");
         assert_eq!(
             build_selector(
                 ".c",
                 Some(".wp-block-button .wp-block-button__link"),
-                ":hover"
+                ":hover",
+                Some("core/button")
             ),
             ".c .wp-block-button__link:hover"
         );
         assert_eq!(
-            build_selector(".c", Some(".wp-block-image img, .wp-block-image .x"), ""),
+            build_selector(
+                ".c",
+                Some(".wp-block-image img, .wp-block-image .x"),
+                "",
+                Some("core/image")
+            ),
             ".c img, .c .x"
         );
-        assert_eq!(build_selector(".c", Some("[data-x] a"), ""), ".c a");
-        assert_eq!(build_selector(".c", Some(":is(a,b)"), ""), ".c");
+        assert_eq!(build_selector(".c", Some("[data-x] a"), "", None), ".c a");
+        assert_eq!(build_selector(".c", Some(":is(a,b)"), "", None), ".c");
+        assert_eq!(
+            build_selector(
+                ".c",
+                Some(".wp-block-list > li"),
+                ":hover",
+                Some("core/list-item")
+            ),
+            ".wp-block-list > .c:hover"
+        );
     }
 
     #[test]
@@ -627,5 +873,87 @@ mod tests {
             normalize_preset_vars(&Value::String(b"var:preset|color|contrast".to_vec())),
             Value::String(b"var(--wp--preset--color--contrast)".to_vec())
         );
+    }
+
+    #[test]
+    fn wp72_text_clip_escapes_and_fallback_dimensions() {
+        let state_unclip = match Value::from_json(serde_json::json!({
+            "background": { "backgroundClip": "border-box" }
+        })) {
+            Value::Array(a) => a,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            state_text_clip_escape(&state_unclip, "text"),
+            vec![(
+                b"background-image".to_vec(),
+                Value::String(b"unset".to_vec())
+            )]
+        );
+        assert!(state_text_clip_escape(&state_unclip, "border-box").is_empty());
+
+        let state_text_color = match Value::from_json(serde_json::json!({
+            "color": { "text": "#ff0000" }
+        })) {
+            Value::Array(a) => a,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            state_text_fill_reset(&state_text_color),
+            vec![(
+                b"-webkit-text-fill-color".to_vec(),
+                Value::String(b"currentColor".to_vec())
+            )]
+        );
+
+        let dim_ratio = match Value::from_json(serde_json::json!({
+            "dimensions": { "aspectRatio": "16/9" }
+        })) {
+            Value::Array(a) => a,
+            _ => unreachable!(),
+        };
+        let with_ratio_fb = with_fallback_dimension_styles(&dim_ratio);
+        assert_eq!(
+            registry::array_get(&with_ratio_fb, &["dimensions", "minHeight"]),
+            Some(&Value::String(b"unset".to_vec()))
+        );
+        assert_eq!(
+            registry::array_get(&with_ratio_fb, &["dimensions", "height"]),
+            Some(&Value::String(b"unset".to_vec()))
+        );
+
+        let dim_height = match Value::from_json(serde_json::json!({
+            "dimensions": { "height": "200px" }
+        })) {
+            Value::Array(a) => a,
+            _ => unreachable!(),
+        };
+        let with_height_fb = with_fallback_dimension_styles(&dim_height);
+        assert_eq!(
+            registry::array_get(&with_height_fb, &["dimensions", "aspectRatio"]),
+            Some(&Value::String(b"unset".to_vec()))
+        );
+    }
+
+    #[test]
+    fn style_has_viewport_key_detects_non_empty_at_breakpoints_only() {
+        let plain = match Value::from_json(serde_json::json!({
+            "color": { "text": "#111" },
+            "spacing": { "padding": { "top": "10px" } },
+            "@mobile": {}
+        })) {
+            Value::Array(a) => a,
+            _ => unreachable!(),
+        };
+        assert!(!style_has_viewport_key(&plain));
+
+        let responsive = match Value::from_json(serde_json::json!({
+            "color": { "text": "#111" },
+            "@mobile": { "typography": { "fontSize": "14px" } }
+        })) {
+            Value::Array(a) => a,
+            _ => unreachable!(),
+        };
+        assert!(style_has_viewport_key(&responsive));
     }
 }

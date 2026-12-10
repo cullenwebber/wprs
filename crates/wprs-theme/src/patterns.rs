@@ -573,6 +573,183 @@ pub(crate) fn twentytwentyfour(slug: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn ipsum(slug: &str) -> Option<&'static str> {
+    match slug {
+        "ipsum/about-row" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/about-row.html"
+        )),
+        "ipsum/archive-columns" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-columns.html"
+        )),
+        "ipsum/archive-compact" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-compact.html"
+        )),
+        "ipsum/archive-full" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-full.html"
+        )),
+        "ipsum/archive-lead" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-lead.html"
+        )),
+        "ipsum/archive-minimal" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-minimal.html"
+        )),
+        "ipsum/archive-photographic" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-photographic.html"
+        )),
+        "ipsum/archive-simple" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-simple.html"
+        )),
+        "ipsum/archive-standard" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/archive-standard.html"
+        )),
+        "ipsum/contact-say-hi" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/contact-say-hi.html"
+        )),
+        "ipsum/cta-membership" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/cta-membership.html"
+        )),
+        "ipsum/cta-search" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/cta-search.html"
+        )),
+        "ipsum/events-list" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/events-list.html"
+        )),
+        "ipsum/footer-centered" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/footer-centered.html"
+        )),
+        "ipsum/footer-social" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/footer-social.html"
+        )),
+        "ipsum/footer-subscribe" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/footer-subscribe.html"
+        )),
+        "ipsum/footer-wide" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/footer-wide.html"
+        )),
+        "ipsum/footer" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/footer.html"
+        )),
+        "ipsum/format-audio" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/format-audio.html"
+        )),
+        "ipsum/format-link" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/format-link.html"
+        )),
+        "ipsum/gallery-grid-full" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/gallery-grid-full.html"
+        )),
+        "ipsum/gallery-grid-wide" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/gallery-grid-wide.html"
+        )),
+        "ipsum/gallery-grid" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/gallery-grid.html"
+        )),
+        "ipsum/gallery-offset-full" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/gallery-offset-full.html"
+        )),
+        "ipsum/gallery-offset" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/gallery-offset.html"
+        )),
+        "ipsum/header-collapsed" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/header-collapsed.html"
+        )),
+        "ipsum/header-default" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/header-default.html"
+        )),
+        "ipsum/header-sticky" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/header-sticky.html"
+        )),
+        "ipsum/header-vertical" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/header-vertical.html"
+        )),
+        "ipsum/hero-colophon" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hero-colophon.html"
+        )),
+        "ipsum/hero-epigraph" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hero-epigraph.html"
+        )),
+        "ipsum/hidden-404" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-404.html"
+        )),
+        "ipsum/hidden-archive-sidebar" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-archive-sidebar.html"
+        )),
+        "ipsum/hidden-archive" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-archive.html"
+        )),
+        "ipsum/hidden-comments" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-comments.html"
+        )),
+        "ipsum/hidden-index-sidebar" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-index-sidebar.html"
+        )),
+        "ipsum/hidden-index" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-index.html"
+        )),
+        "ipsum/hidden-keep-reading" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-keep-reading.html"
+        )),
+        "ipsum/hidden-page-no-title" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-page-no-title.html"
+        )),
+        "ipsum/hidden-page-sidebar" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-page-sidebar.html"
+        )),
+        "ipsum/hidden-page" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-page.html"
+        )),
+        "ipsum/hidden-search-bar" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-search-bar.html"
+        )),
+        "ipsum/hidden-search" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-search.html"
+        )),
+        "ipsum/hidden-sidebar" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-sidebar.html"
+        )),
+        "ipsum/hidden-single-sidebar" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-single-sidebar.html"
+        )),
+        "ipsum/hidden-single" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/hidden-single.html"
+        )),
+        "ipsum/kind-words" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/kind-words.html"
+        )),
+        "ipsum/navigation-overlay" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/navigation-overlay.html"
+        )),
+        "ipsum/overlay-contents" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/overlay-contents.html"
+        )),
+        "ipsum/overlay-profile" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/overlay-profile.html"
+        )),
+        "ipsum/page-bio" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/page-bio.html"
+        )),
+        "ipsum/page-blog-home" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/page-blog-home.html"
+        )),
+        "ipsum/page-soon" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/page-soon.html"
+        )),
+        "ipsum/text-alternating" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/text-alternating.html"
+        )),
+        "ipsum/text-faqs" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/text-faqs.html"
+        )),
+        "ipsum/text-statement-wide" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/text-statement-wide.html"
+        )),
+        "ipsum/text-statement" => Some(include_str!(
+            "../../../wp-content/themes/ipsum/patterns/text-statement.html"
+        )),
+        _ => None,
+    }
+}
+
 /// The bundled themes' pattern metadata as `_register_theme_block_patterns`
 /// registers it (generated from the pinned reference by
 /// `harness/php/theme-pattern-data.php`).

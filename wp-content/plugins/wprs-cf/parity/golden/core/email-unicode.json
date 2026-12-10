@@ -1,0 +1,273 @@
+{
+    "id": "core/email-unicode",
+    "results": [
+        {
+            "step": 0,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 1,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 2,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 3,
+            "call": "type:email->validate_value",
+            "ret": "s:51:\"'用户@例子.广告' is not a valid email address\";",
+            "json": "'用户@例子.广告' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 4,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 5,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 6,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 7,
+            "call": "type:email->validate_value",
+            "ret": "s:64:\"'&quot;quoted ü&quot;@example.com' is not a valid email address\";",
+            "json": "'&quot;quoted ü&quot;@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 8,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 9,
+            "call": "type:email->validate_value",
+            "ret": "s:47:\"'a..b@example.com' is not a valid email address\";",
+            "json": "'a..b@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 10,
+            "call": "type:email->validate_value",
+            "ret": "s:45:\"'.a@example.com' is not a valid email address\";",
+            "json": "'.a@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 11,
+            "call": "type:email->validate_value",
+            "ret": "s:45:\"'a.@example.com' is not a valid email address\";",
+            "json": "'a.@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 12,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 13,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 14,
+            "call": "type:email->validate_value",
+            "ret": "s:34:\"'a@b' is not a valid email address\";",
+            "json": "'a@b' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 15,
+            "call": "type:email->validate_value",
+            "ret": "s:39:\"'a@-b.com' is not a valid email address\";",
+            "json": "'a@-b.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 16,
+            "call": "type:email->validate_value",
+            "ret": "s:46:\"'a b@example.com' is not a valid email address\";",
+            "json": "'a b@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 17,
+            "call": "type:email->validate_value",
+            "ret": "s:53:\"'émoji😀@example.com' is not a valid email address\";",
+            "json": "'émoji😀@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 18,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 19,
+            "call": "type:email->validate_value",
+            "ret": "s:108:\"'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com' is not a valid email address\";",
+            "json": "'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 20,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 21,
+            "call": "type:email->validate_value",
+            "ret": "s:173:\"'üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü@example.com' is not a valid email address\";",
+            "json": "'üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü@example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 22,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 23,
+            "call": "type:email->validate_value",
+            "ret": "s:101:\"'a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com' is not a valid email address\";",
+            "json": "'a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 24,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 25,
+            "call": "type:email->validate_value",
+            "ret": "s:50:\"'üñî@exämple.com' is not a valid email address\";",
+            "json": "'üñî@exämple.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 26,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 27,
+            "call": "type:email->validate_value",
+            "ret": "s:36:\"'1@2.3' is not a valid email address\";",
+            "json": "'1@2.3' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 28,
+            "call": "type:email->validate_value",
+            "ret": "b:1;",
+            "json": true,
+            "out": ""
+        },
+        {
+            "step": 29,
+            "call": "type:email->validate_value",
+            "ret": "s:45:\"' @example.com' is not a valid email address\";",
+            "json": "' @example.com' is not a valid email address",
+            "out": ""
+        },
+        {
+            "step": 30,
+            "call": "type:email->validate_value",
+            "ret": "s:46:\"'á@example.com' is not a valid email address\";",
+            "json": "'á@example.com' is not a valid email address",
+            "out": ""
+        }
+    ],
+    "snapshot": {
+        "posts": [],
+        "changed_posts": [
+            {
+                "ID": "1",
+                "post_title": "Hello world!",
+                "post_name": "hello-world",
+                "post_content_md5": "afd8792d81e800ce5e00b2a7df403f22",
+                "post_status": "publish",
+                "post_type": "post",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "2",
+                "post_title": "Sample Page",
+                "post_name": "sample-page",
+                "post_content_md5": "19bead4e19024a69a9d896a1ce2e4b10",
+                "post_status": "publish",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "3",
+                "post_title": "Privacy Policy",
+                "post_name": "privacy-policy",
+                "post_content_md5": "400932ca99096bd6b48a9e9b444d3fef",
+                "post_status": "draft",
+                "post_type": "page",
+                "post_parent": "0",
+                "menu_order": "0"
+            },
+            {
+                "ID": "4",
+                "post_title": "Navigation",
+                "post_name": "navigation",
+                "post_content_md5": "d61b69226e011512a3ef8f18a655b649",
+                "post_status": "publish",
+                "post_type": "wp_navigation",
+                "post_parent": "0",
+                "menu_order": "0"
+            }
+        ],
+        "postmeta": [],
+        "termmeta": [],
+        "usermeta": [],
+        "commentmeta": [],
+        "terms": [],
+        "options": []
+    }
+}

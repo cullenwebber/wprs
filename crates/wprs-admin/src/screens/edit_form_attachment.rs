@@ -370,7 +370,8 @@ pub(crate) fn build(
     if message.is_some_and(|m| !m.is_empty() && m != b"0") {
         let ajax = login::admin_url(ctx, "admin-ajax.php", "relative")?;
         let ajax = esc_url(ctx, &ajax)?;
-        out.push_str(&format!("<script>\n\tjQuery( function($) {{\n\t\t$.get(\"{ajax}?action=oembed-cache&post={id}\");\n\t}} );\n</script>\n\t\t"));
+        let oembed_nonce = nonce(ctx, &format!("oembed-cache_{id}"))?;
+        out.push_str(&format!("<script>\n\tjQuery( function($) {{\n\t\t$.get(\"{ajax}?action=oembed-cache&post={id}&_wpnonce={oembed_nonce}\");\n\t}} );\n</script>\n\t\t"));
     }
     out.push_str("<div id=\"advanced-sortables\" class=\"meta-box-sortables\"></div></div>\n</div><!-- /post-body -->\n<br class=\"clear\" />\n</div><!-- /poststuff -->\n</form>\n</div>\n\n");
     // wp_comment_reply(): _WP_Editors' quicktags editor for replycontent;
@@ -651,14 +652,14 @@ fn image_editor(ctx: &mut Ctx, admin: &mut Admin, post: &Row) -> Result<String> 
     admin.editor_used = true;
     admin.quicktags_editors.push("attachment_content");
     let site = lossy(&super::page::option_bytes(ctx, "siteurl")?);
-    out.push_str(&format!("<div id=\"wp-attachment_content-wrap\" class=\"wp-core-ui wp-editor-wrap html-active\"><link rel='stylesheet' id='editor-buttons-css' href='{site}/wp-includes/css/editor.min.css?ver=7.1.4' media='all' />\n<div id=\"wp-attachment_content-editor-container\" class=\"wp-editor-container\"><div id=\"qt_attachment_content_toolbar\" class=\"quicktags-toolbar hide-if-no-js\"></div><textarea class=\"wp-editor-area\" rows=\"5\" cols=\"40\" name=\"content\" id=\"attachment_content\">{}</textarea></div>\n</div>\n\n\n\t</div>\n\t", lossy(&content)));
+    out.push_str(&format!("<div id=\"wp-attachment_content-wrap\" class=\"wp-core-ui wp-editor-wrap html-active\"><link rel='stylesheet' id='editor-buttons-css' href='{site}/wp-includes/css/editor.min.css?ver=7.2' media='all' />\n<div id=\"wp-attachment_content-editor-container\" class=\"wp-editor-container\"><div id=\"qt_attachment_content_toolbar\" class=\"quicktags-toolbar hide-if-no-js\"></div><textarea class=\"wp-editor-area\" rows=\"5\" cols=\"40\" name=\"content\" id=\"attachment_content\">{}</textarea></div>\n</div>\n\n\n\t</div>\n\t", lossy(&content)));
     // get_compat_media_markup(): no extra fields.
     out.push_str("<input type=\"hidden\" id=\"image-edit-context\" value=\"edit-attachment\" />\n");
     Ok(out)
 }
 
 /// get_post_meta( $id, '_wp_attachment_image_alt', true ).
-pub(super) fn attachment_alt(ctx: &mut Ctx, id: i64) -> Result<Vec<u8>> {
+fn attachment_alt(ctx: &mut Ctx, id: i64) -> Result<Vec<u8>> {
     let p = ctx.table_prefix();
     Ok(ctx
         .query_column(&format!(

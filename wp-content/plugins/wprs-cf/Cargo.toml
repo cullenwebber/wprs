@@ -1,18 +1,18 @@
 [package]
 name = "wprs-plugin-cf"
-version = "1.0.0"
+version = "6.9.10"
 edition.workspace = true
 license.workspace = true
-description = "Custom Fields (SCF/ACF-compatible) for WPRS with Block Bindings, Shortcodes, REST API, ACF JSON sync, and wp-admin Field Group Builder."
+description = "Secure Custom Fields 6.9.10 ported to Rust for wprs."
 
 [package.metadata.wprs]
-name = "WPRS Custom Fields"
-version = "1.0.0"
-description = "Custom Fields (SCF/ACF-compatible) for WPRS with Block Bindings, Shortcodes, REST API, ACF JSON sync, and wp-admin Field Group Builder."
-author = "WPRS Contributors"
+name = "Secure Custom Fields"
+version = "6.9.10"
+description = "Secure Custom Fields (SCF) offers an intuitive way for developers to enhance WordPress content management by adding extra fields and options without coding requirements."
+author = "WordPress.org"
 author_uri = "https://wordpress.org/"
-plugin_uri = "https://wordpress.org/"
-text_domain = "wprs-cf"
+plugin_uri = "https://developer.wordpress.org/secure-custom-fields/"
+text_domain = "secure-custom-fields"
 sdk_version = "1.0.0"
 
 [dependencies]
@@ -23,3 +23,7 @@ wprs-hooks = { path = "../../../crates/wprs-hooks" }
 wprs-options = { path = "../../../crates/wprs-options" }
 wprs-php = { path = "../../../crates/wprs-php" }
 wprs-sdk = { path = "../../../crates/wprs-sdk" }
+
+[dev-dependencies]
+wprs-runtime = { path = "../../../crates/wprs-runtime", features = ["sqlite"] }
+wprs-db = { path = "../../../crates/wprs-db", default-features = false, features = ["sqlite"] }

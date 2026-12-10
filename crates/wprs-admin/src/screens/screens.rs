@@ -17,7 +17,7 @@ pub const SCREENS: &[Screen] = &[
             editor_screen(ctx, pagenow, query)
         }
     }),
-    Screen::get("post-new.php", editor_screen),
+    Screen::get_post("post-new.php", editor_screen),
     Screen::get("media.php", |ctx, _, query| media_php(ctx, query)),
     Screen::get_post("async-upload.php", async_upload),
     Screen::get("edit-comments.php", |ctx, _, query| {
@@ -127,7 +127,7 @@ fn form_response(
 /// The screens rendered here from a prepare step and a content step.
 fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> {
     let mut settings_updated = false;
-    let mut welcome_toggle: Option<bool> = None;
+    let mut welcome_toggle: Option<(bool, Vec<u8>)> = None;
     let args = if pagenow == "edit.php" {
         super::edit::Args::parse(query)?
     } else if pagenow.starts_with("options-") && !query.is_empty() {
@@ -147,11 +147,7 @@ fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> 
         super::edit::Args::default()
     } else if pagenow == "index.php" && !query.is_empty() {
         // index.php reads admin_email_remind_later and welcome (WP_Screen::render_screen_options).
-        if let Some(get) = wprs_php::functions::parse_str(query.as_bytes())
-            && let Some(Value::String(v)) = get.get(&wprs_php::Key::from_bytes(b"welcome".to_vec()))
-        {
-            welcome_toggle = Some(!v.is_empty() && v.as_slice() != b"0");
-        }
+        welcome_toggle = parse_welcome_toggle(query);
         super::edit::Args::default()
     } else {
         super::edit::Args::default()
@@ -161,10 +157,35 @@ fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> 
     } else {
         String::new()
     };
+    if pagenow == "edit.php" && !ctx.plugin_extensions.admin_pages.is_empty() {
+        let get = wprs_php::functions::parse_str(query.as_bytes()).unwrap_or_default();
+        if let Some(Value::String(page_bytes)) =
+            get.get(&wprs_php::Key::from_bytes(b"page".to_vec()))
+        {
+            let page_name = lossy(page_bytes);
+            let full_slug = format!("edit.php?post_type={typenow}&page={page_name}");
+            if let Some(reg) = ctx
+                .plugin_extensions
+                .find_admin_page(&full_slug)
+                .or_else(|| ctx.plugin_extensions.find_admin_page(&page_name))
+            {
+                return serve_plugin_admin_page(ctx, query, get, reg);
+            }
+        }
+        let cpt_slug = format!("edit.php?post_type={typenow}");
+        if let Some(reg) = ctx.plugin_extensions.find_admin_page(&cpt_slug) {
+            return serve_plugin_admin_page(ctx, query, get, reg);
+        }
+    }
     let mut admin = match bootstrap(ctx, pagenow, &typenow)? {
         Ok(admin) => admin,
         Err(denied) => return Ok(denied),
     };
+    if pagenow == "edit.php"
+        && let Some(resp) = plugin_cpt_redirect(ctx, &admin, pagenow, &typenow)?
+    {
+        return Ok(resp);
+    }
     if pagenow == "edit.php" {
         // WP_Screen::get() keeps a registered $_REQUEST['taxonomy'].
         admin.screen.taxonomy = args.screen_taxonomy();
@@ -179,7 +200,10 @@ fn serve(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> 
             }
         }
         "index.php" => {
-            if let Some(show) = welcome_toggle {
+            if let Some((show, nonce)) = welcome_toggle {
+                if !super::media_ajax::verify_nonce(ctx, &nonce, "welcome-panel-nonce")? {
+                    return die(ctx, &admin, "The link you followed has expired.", None, 403);
+                }
                 super::dashboard::set_welcome_panel(ctx, &mut admin, show)?;
             }
             super::dashboard::prepare(ctx, &mut admin)?;
@@ -406,7 +430,7 @@ fn maybe_update_checks(ctx: &mut Ctx) -> Result<()> {
         p.get(&wprs_php::Key::from_bytes(b"version_checked".to_vec()))
             .cloned()
     });
-    let current_version = matches!(&version, Some(Value::String(v)) if v == b"7.1.4");
+    let current_version = matches!(&version, Some(Value::String(v)) if v == b"7.2");
     let fresh = last_checked(&core)?.is_some_and(|t| 12 * 3600 > now - t);
     if !(fresh && current_version) {
         wp_version_check(ctx, false)?;
@@ -446,7 +470,7 @@ pub fn wp_version_check(ctx: &mut Ctx, force: bool) -> Result<()> {
         p.get(&wprs_php::Key::from_bytes(b"version_checked".to_vec()))
             .cloned()
     });
-    let current_version = matches!(&version, Some(Value::String(v)) if v == b"7.1.4");
+    let current_version = matches!(&version, Some(Value::String(v)) if v == b"7.2");
     let mut properties = match stored {
         Some((class, properties)) if class == "stdClass" && current_version => properties,
         _ => {
@@ -457,7 +481,7 @@ pub fn wp_version_check(ctx: &mut Ctx, force: bool) -> Result<()> {
             );
             p.insert(
                 wprs_php::Key::from_bytes(b"version_checked".to_vec()),
-                Value::String(b"7.1.4".to_vec()),
+                Value::String(b"7.2".to_vec()),
             );
             p
         }
@@ -676,6 +700,37 @@ fn tools(ctx: &mut Ctx, admin: &mut Admin) -> Result<String> {
 
 /// A POST to post.php: the editpost action for attachments (and plugin meta boxes on posts/pages).
 fn post_php_post(ctx: &mut Ctx, query: &str) -> Result<Response> {
+    if !ctx.plugin_extensions.admin_pages.is_empty() {
+        let raw_get = wprs_php::functions::parse_str(query.as_bytes()).unwrap_or_default();
+        let raw_post = wprs_php::functions::parse_str_arrays(&ctx.rest_body.0);
+        let id = raw_post
+            .get(&wprs_php::Key::from_bytes(b"post_ID".to_vec()))
+            .or_else(|| raw_get.get(&wprs_php::Key::from_bytes(b"post".to_vec())))
+            .map(Value::to_int)
+            .unwrap_or(0);
+        let post_type = if id > 0 {
+            ctx.query_rows(&format!(
+                "SELECT post_type FROM {}posts WHERE ID = {id} LIMIT 1",
+                ctx.table_prefix()
+            ))
+            .ok()
+            .and_then(|rows| rows.into_iter().next())
+            .map(|r| lossy(&wprs_feeds::content::field(&r, "post_type")))
+            .unwrap_or_default()
+        } else {
+            raw_post
+                .get(&wprs_php::Key::from_bytes(b"post_type".to_vec()))
+                .or_else(|| raw_get.get(&wprs_php::Key::from_bytes(b"post_type".to_vec())))
+                .map(|v| lossy(&v.to_string_bytes()))
+                .unwrap_or_default()
+        };
+        if !post_type.is_empty() {
+            let slug = format!("post.php?post_type={post_type}");
+            if let Some(reg) = ctx.plugin_extensions.find_admin_page(&slug) {
+                return serve_plugin_admin_page(ctx, query, raw_get, reg);
+            }
+        }
+    }
     if !ctx.plugin_extensions.meta_boxes.is_empty() {
         let raw_get = wprs_php::functions::parse_str_arrays(query.as_bytes());
         let raw_post = wprs_php::functions::parse_str_arrays(&ctx.rest_body.0);
@@ -895,8 +950,85 @@ fn post_php_post(ctx: &mut Ctx, query: &str) -> Result<Response> {
     }
 }
 
+/// Redirect classic WordPress CPT admin URLs (`edit.php?post_type=...`,
+/// `post-new.php?post_type=...`) to the owning plugin's registered admin screen
+/// when that plugin is active (e.g. `wprs-commerce` Products, Coupons, Orders).
+fn plugin_cpt_redirect(
+    ctx: &mut Ctx,
+    admin: &Admin,
+    pagenow: &str,
+    post_type: &str,
+) -> Result<Option<Response>> {
+    let target = match (pagenow, post_type) {
+        ("post-new.php", "product") => {
+            Some(("wc-products", "admin.php?page=wc-products&action=new"))
+        }
+        ("edit.php", "product") => Some(("wc-products", "admin.php?page=wc-products")),
+        ("post-new.php", "shop_coupon") => {
+            Some(("wc-coupons", "admin.php?page=wc-coupons&action=new"))
+        }
+        ("edit.php", "shop_coupon") => Some(("wc-coupons", "admin.php?page=wc-coupons")),
+        ("post-new.php", "shop_order") => {
+            Some(("wc-orders", "admin.php?page=wc-orders&action=new"))
+        }
+        ("edit.php", "shop_order") => Some(("wc-orders", "admin.php?page=wc-orders")),
+        _ => None,
+    };
+    let Some((slug, rel)) = target else {
+        return Ok(None);
+    };
+    if ctx.plugin_extensions.find_admin_page(slug).is_none() {
+        return Ok(None);
+    }
+    let location = login::admin_url(ctx, rel, "admin")?;
+    let headers = page::response_headers(ctx, admin)?;
+    Ok(Some(login::redirect(ctx, headers, location, 302)?))
+}
+
 /// post-new.php and post.php?action=edit: the block editor screen.
 fn editor_screen(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Response> {
+    if !ctx.plugin_extensions.admin_pages.is_empty() {
+        let get = wprs_php::functions::parse_str(query.as_bytes()).unwrap_or_default();
+        let action = get
+            .get(&wprs_php::Key::from_bytes(b"action".to_vec()))
+            .map(|v| lossy(&v.to_string_bytes()))
+            .unwrap_or_default();
+        let is_post_method = ctx.method.eq_ignore_ascii_case("POST");
+        let intercept =
+            pagenow == "post-new.php" || is_post_method || action.is_empty() || action == "edit";
+        if intercept {
+            let pt = if pagenow == "post-new.php" {
+                get.get(&wprs_php::Key::from_bytes(b"post_type".to_vec()))
+                    .map(|v| lossy(&v.to_string_bytes()))
+                    .unwrap_or_default()
+            } else {
+                let id = get
+                    .get(&wprs_php::Key::from_bytes(b"post".to_vec()))
+                    .map(Value::to_int)
+                    .unwrap_or(0);
+                if id > 0 {
+                    ctx.query_rows(&format!(
+                        "SELECT post_type FROM {}posts WHERE ID = {id} LIMIT 1",
+                        ctx.table_prefix()
+                    ))
+                    .ok()
+                    .and_then(|rows| rows.into_iter().next())
+                    .map(|r| lossy(&wprs_feeds::content::field(&r, "post_type")))
+                    .unwrap_or_default()
+                } else {
+                    get.get(&wprs_php::Key::from_bytes(b"post_type".to_vec()))
+                        .map(|v| lossy(&v.to_string_bytes()))
+                        .unwrap_or_default()
+                }
+            };
+            if !pt.is_empty() {
+                let slug = format!("{pagenow}?post_type={pt}");
+                if let Some(reg) = ctx.plugin_extensions.find_admin_page(&slug) {
+                    return serve_plugin_admin_page(ctx, query, get, reg);
+                }
+            }
+        }
+    }
     let request = super::editor::Request::parse(pagenow, query)?;
     let typenow = super::editor::typenow(ctx, pagenow, &request)?;
     let mut admin = match bootstrap(ctx, pagenow, &typenow)? {
@@ -907,6 +1039,11 @@ fn editor_screen(ctx: &mut Ctx, pagenow: &'static str, query: &str) -> Result<Re
         let location = login::admin_url(ctx, "edit.php", "admin")?;
         let headers = page::response_headers(ctx, &admin)?;
         return login::redirect(ctx, headers, location, 302);
+    }
+    if pagenow == "post-new.php"
+        && let Some(resp) = plugin_cpt_redirect(ctx, &admin, pagenow, &typenow)?
+    {
+        return Ok(resp);
     }
     if matches!(request.action.as_slice(), b"delete" | b"trash" | b"untrash") {
         return super::editor::post_action(ctx, &admin, &request, query);
@@ -1082,4 +1219,200 @@ fn theme_feature_screen(ctx: &mut Ctx, pagenow: &'static str, _query: &str) -> R
     }
     let _ = &mut admin;
     super::widgets_screen::serve(ctx, admin)
+}
+
+/// Dispatch a registered compiled-in plugin admin page (for `admin.php?page=...`,
+/// `edit.php?post_type=...`, `post-new.php?post_type=...`, and `post.php?post_type=...`).
+pub fn serve_plugin_admin_page(
+    ctx: &mut Ctx,
+    raw_query: &str,
+    get: wprs_php::PhpArray,
+    reg: wprs_sdk::AdminPageRegistration<Ctx>,
+) -> Result<Response> {
+    let mut admin = match bootstrap(ctx, "admin.php", "")? {
+        Ok(admin) => admin,
+        Err(denied) => return Ok(denied),
+    };
+    if !admin.can(ctx, &reg.meta.capability)? {
+        return die(
+            ctx,
+            &admin,
+            "Sorry, you are not allowed to access this page.",
+            None,
+            403,
+        );
+    }
+    let page_slug = if reg.meta.slug.contains(".php") {
+        reg.meta.slug.clone()
+    } else {
+        format!("admin.php?page={}", reg.meta.slug)
+    };
+    let parent_file = match reg.meta.parent_slug.as_deref() {
+        Some(parent) if parent.contains(".php") => parent.to_owned(),
+        Some(parent) => format!("admin.php?page={parent}"),
+        None => page_slug.clone(),
+    };
+    admin.title = reg.meta.page_title.clone();
+    admin.parent_file = parent_file;
+    admin.submenu_file = Some(page_slug);
+    if let Some(Value::String(path)) = get.get(&wprs_php::Key::from_bytes(b"path".to_vec())) {
+        let encoded: String = lossy(path)
+            .chars()
+            .map(|c| {
+                if c == '/' {
+                    "%2F".to_owned()
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect();
+        let route_slug = format!("{}&path={encoded}", reg.meta.slug);
+        if let Some(route) = ctx.plugin_extensions.find_admin_page(&route_slug) {
+            admin.parent_file = match route.meta.parent_slug.as_deref() {
+                Some(parent) if parent.contains(".php") => parent.to_owned(),
+                Some(parent) => format!("admin.php?page={parent}"),
+                None => format!("admin.php?page={route_slug}"),
+            };
+            admin.submenu_file = Some(format!("admin.php?page={route_slug}"));
+        }
+    }
+    let screen_id = format!(
+        "toplevel_page_{}",
+        reg.meta
+            .slug
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+    );
+    admin.screen.id = screen_id.clone();
+    admin.screen.base = screen_id;
+
+    let post = if ctx.method == "POST" {
+        wprs_php::functions::parse_str_arrays(&ctx.rest_body.0)
+    } else {
+        wprs_php::PhpArray::new()
+    };
+    let req = wprs_sdk::AdminPageRequest {
+        method: ctx.method.clone(),
+        query: get,
+        post,
+        raw_query: raw_query.to_owned(),
+    };
+    match (reg.handler)(ctx, &req) {
+        wprs_sdk::AdminPageResponse::Html(content) => {
+            let menu_html = super::menu::output(ctx, &mut admin)?;
+            let mut body = page::header(ctx, &mut admin, &menu_html)?;
+            body.extend(content.into_bytes());
+            body.extend(page::footer(ctx, &mut admin)?);
+            let headers = page::response_headers(ctx, &admin)?;
+            Ok(Response {
+                status: 200,
+                headers,
+                body,
+            })
+        }
+        wprs_sdk::AdminPageResponse::Page {
+            body_classes,
+            head_html,
+            content,
+            footer_html,
+        } => {
+            if !body_classes.is_empty() {
+                if !admin.admin_body_class.is_empty() {
+                    admin.admin_body_class.push(' ');
+                }
+                admin.admin_body_class.push_str(&body_classes.join(" "));
+            }
+            if !head_html.is_empty() {
+                admin.admin_head.push_str(&head_html);
+            }
+            if !footer_html.is_empty() {
+                admin.footer_scripts.push_str(&footer_html);
+            }
+            let menu_html = super::menu::output(ctx, &mut admin)?;
+            let mut body = page::header(ctx, &mut admin, &menu_html)?;
+            body.extend(content.into_bytes());
+            body.extend(page::footer(ctx, &mut admin)?);
+            let headers = page::response_headers(ctx, &admin)?;
+            Ok(Response {
+                status: 200,
+                headers,
+                body,
+            })
+        }
+        wprs_sdk::AdminPageResponse::Redirect(location) => {
+            let headers = page::response_headers(ctx, &admin)?;
+            crate::login::redirect(ctx, headers, location.into_bytes(), 302)
+        }
+        wprs_sdk::AdminPageResponse::Download {
+            content_type,
+            filename,
+            body,
+        } => {
+            let safe_name: String = filename
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
+            let safe_name = if safe_name.is_empty() {
+                "export.json".to_owned()
+            } else {
+                safe_name
+            };
+            Ok(Response {
+                status: 200,
+                headers: vec![
+                    ("Content-Type".into(), content_type),
+                    (
+                        "Content-Disposition".into(),
+                        format!("attachment; filename=\"{safe_name}\""),
+                    ),
+                    ("X-Content-Type-Options".into(), "nosniff".into()),
+                ],
+                body,
+            })
+        }
+        wprs_sdk::AdminPageResponse::Error { status, message } => {
+            die(ctx, &admin, &message, None, status)
+        }
+    }
+}
+
+fn parse_welcome_toggle(query: &str) -> Option<(bool, Vec<u8>)> {
+    let get = wprs_php::functions::parse_str(query.as_bytes())?;
+    let Some(Value::String(v)) = get.get(&wprs_php::Key::from_bytes(b"welcome".to_vec())) else {
+        return None;
+    };
+    let nonce = match get
+        .get(&wprs_php::Key::from_bytes(b"welcomepanelnonce".to_vec()))
+        .or_else(|| get.get(&wprs_php::Key::from_bytes(b"_wpnonce".to_vec())))
+    {
+        Some(Value::String(n)) => n.clone(),
+        _ => Vec::new(),
+    };
+    Some((!v.is_empty() && v.as_slice() != b"0", nonce))
+}
+
+#[cfg(test)]
+mod welcome_csrf_tests {
+    use super::*;
+
+    #[test]
+    fn parse_welcome_toggle_extracts_show_and_nonce() {
+        assert_eq!(parse_welcome_toggle("foo=bar"), None);
+        assert_eq!(parse_welcome_toggle("welcome=0"), Some((false, Vec::new())));
+        assert_eq!(
+            parse_welcome_toggle("welcome=0&welcomepanelnonce=abc123"),
+            Some((false, b"abc123".to_vec()))
+        );
+        assert_eq!(
+            parse_welcome_toggle("welcome=1&_wpnonce=xyz789"),
+            Some((true, b"xyz789".to_vec()))
+        );
+    }
 }

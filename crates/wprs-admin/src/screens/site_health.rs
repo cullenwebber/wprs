@@ -163,11 +163,7 @@ fn wordpress_version(ctx: &mut Ctx) -> Result<Json> {
                 );
             } else {
                 set(&mut r, "status", "good");
-                set(
-                    &mut r,
-                    "label",
-                    "Your version of WPRS (7.1.4) is up to date",
-                );
+                set(&mut r, "label", "Your version of WPRS (7.2) is up to date");
                 set(
                     &mut r,
                     "description",
@@ -177,7 +173,7 @@ fn wordpress_version(ctx: &mut Ctx) -> Result<Json> {
         }
         _ => {
             set(&mut r, "status", "recommended");
-            set(&mut r, "label", "WPRS version 7.1.4");
+            set(&mut r, "label", "WPRS version 7.2");
             set(
                 &mut r,
                 "description",
@@ -1348,7 +1344,7 @@ fn wp_core(ctx: &mut Ctx, admin: &Admin) -> Result<Section> {
         show_count: false,
         description: None,
         fields: vec![
-            field_debug("version", "Version", "7.1.4", "7.1.4"),
+            field_debug("version", "Version", "7.2", "7.2"),
             field("site_language", "Site Language", locale),
             field("user_language", "User Language", user_locale),
             field("timezone", "Timezone", timezone),

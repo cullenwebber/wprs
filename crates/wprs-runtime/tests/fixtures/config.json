@@ -1,5 +1,5 @@
 {
-  "reference_version": "7.1.4",
+  "reference_version": "7.2",
   "source": "wp-includes/load.php::is_multisite",
   "cases": [
     {

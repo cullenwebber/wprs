@@ -64,20 +64,173 @@ fn php_gettype(v: &Value) -> &'static str {
     }
 }
 
-fn unique_temp_path(ext: &str) -> String {
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let dir = std::env::temp_dir();
-    format!(
-        "{}/pclzip-{pid}-{seq}.{ext}",
-        dir.to_string_lossy().trim_end_matches('/')
-    )
+fn random_hex_16() -> String {
+    let mut seed = [0u8; 16];
+    let mut got_os_rand = false;
+    #[cfg(unix)]
+    if let Ok(mut f) = File::open("/dev/urandom")
+        && f.read_exact(&mut seed).is_ok()
+    {
+        got_os_rand = true;
+    }
+    if !got_os_rand {
+        use sha2::{Digest, Sha256};
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = Sha256::new();
+        for i in 0u64..4 {
+            let rs = RandomState::new();
+            let mut h = rs.build_hasher();
+            h.write_u64(i);
+            hasher.update(h.finish().to_le_bytes());
+        }
+        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        hasher.update(seq.to_le_bytes());
+        hasher.update(std::process::id().to_le_bytes());
+        if let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) {
+            hasher.update(dur.as_nanos().to_le_bytes());
+        }
+        let digest = hasher.finalize();
+        seed.copy_from_slice(&digest[..16]);
+    }
+    let mut out = String::with_capacity(32);
+    for b in seed {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
+fn create_unique_temp_file(ext: &str) -> std::io::Result<(String, File)> {
+    let dir = std::env::temp_dir();
+    let dir_str = dir.to_string_lossy();
+    let base = dir_str.trim_end_matches('/');
+    for _ in 0..16 {
+        let token = random_hex_16();
+        let path = format!("{base}/pclzip-{token}.{ext}");
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "unable to allocate unique temporary file",
+    ))
+}
+
+fn validate_extract_entry_path(raw_entry: &str) -> Result<String, &'static str> {
+    if raw_entry.contains('\0') {
+        return Err("contains null byte");
+    }
+    let bytes = raw_entry.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err("contains Windows drive prefix");
+    }
+    if raw_entry.starts_with("\\\\") || raw_entry.starts_with("//") || raw_entry.starts_with('\\') {
+        return Err("is an absolute or UNC path");
+    }
+    let normalized = raw_entry.replace('\\', "/");
+    for candidate in [raw_entry, normalized.as_str()] {
+        for comp in Path::new(candidate).components() {
+            match comp {
+                std::path::Component::ParentDir => {
+                    return Err("contains parent directory traversal");
+                }
+                std::path::Component::RootDir => return Err("is an absolute path"),
+                std::path::Component::Prefix(_) => return Err("contains path prefix"),
+                std::path::Component::CurDir | std::path::Component::Normal(_) => {}
+            }
+        }
+    }
+    let mut clean_parts: Vec<&str> = Vec::new();
+    for part in normalized.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err("contains parent directory traversal");
+        }
+        clean_parts.push(part);
+    }
+    let mut out = clean_parts.join("/");
+    if normalized.ends_with('/') && !out.is_empty() {
+        out.push('/');
+    }
+    Ok(out)
+}
+
+fn canonicalize_best_effort(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    if let Ok(c) = fs::canonicalize(path) {
+        return Ok(c);
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        if cur.exists() || fs::symlink_metadata(cur).is_ok() {
+            // Fail closed if an ancestor is a dangling symlink (canonicalize returns Err).
+            let mut base = fs::canonicalize(cur)?;
+            for part in missing.into_iter().rev() {
+                base.push(part);
+            }
+            return Ok(base);
+        }
+        let Some(name) = cur.file_name() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "cannot resolve path root",
+            ));
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "cannot resolve path parent",
+            ));
+        };
+        cur = parent;
+    }
+}
+
+fn verify_within_extract_root(dest_root: &Path, target: &Path) -> Result<(), &'static str> {
+    let canon_root =
+        canonicalize_best_effort(dest_root).map_err(|_| "cannot resolve destination root")?;
+    if fs::symlink_metadata(target)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("target path is a symlink");
+    }
+    let canon_target =
+        canonicalize_best_effort(target).map_err(|_| "cannot resolve target path")?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err("target resolves outside destination root");
+    }
+    Ok(())
+}
+
+const MAX_PCLZIP_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+
 fn inflate_raw(data: &[u8]) -> Option<Vec<u8>> {
-    let mut dec = DeflateDecoder::new(data);
+    let mut dec = DeflateDecoder::new(data).take(MAX_PCLZIP_ENTRY_BYTES as u64 + 1);
     let mut out = Vec::new();
     dec.read_to_end(&mut out).ok()?;
+    if out.len() > MAX_PCLZIP_ENTRY_BYTES {
+        return None;
+    }
     Some(out)
 }
 
@@ -229,19 +382,16 @@ impl PclZipArchive {
             }
         };
 
-        let gz_temp_name = unique_temp_path("gz");
+        let (gz_temp_name, gz_file) = match create_unique_temp_file("gz") {
+            Ok(pair) => pair,
+            Err(_) => {
+                return self.error_log(
+                    PCLZIP_ERR_WRITE_OPEN_FAIL,
+                    "Unable to create temporary file in binary write mode",
+                );
+            }
+        };
         {
-            let gz_file = match File::create(&gz_temp_name) {
-                Ok(f) => f,
-                Err(_) => {
-                    return self.error_log(
-                        PCLZIP_ERR_WRITE_OPEN_FAIL,
-                        &format!(
-                            "Unable to open temporary file '{gz_temp_name}' in binary write mode"
-                        ),
-                    );
-                }
-            };
             let mut encoder = GzEncoder::new(gz_file, Compression::default());
             let mut buf = [0u8; PCLZIP_READ_BLOCK_SIZE];
             loop {
@@ -518,15 +668,14 @@ impl PclZipArchive {
             let _ = fd.seek(SeekFrom::Start(0));
         }
 
-        let temp_name = unique_temp_path("tmp");
-        let mut temp_fd = match File::create(&temp_name) {
-            Ok(f) => f,
+        let (temp_name, mut temp_fd) = match create_unique_temp_file("tmp") {
+            Ok(pair) => pair,
             Err(_) => {
                 self.priv_close_fd();
                 self.priv_swap_back_magic_quotes();
                 return self.error_log(
                     PCLZIP_ERR_READ_OPEN_FAIL,
-                    &format!("Unable to open temporary file '{temp_name}' in binary write mode"),
+                    "Unable to create temporary file in binary write mode",
                 );
             }
         };
@@ -759,7 +908,15 @@ impl PclZipArchive {
         entry: &mut PhpArray,
         _options: &PhpArray,
     ) -> i64 {
-        let gz_temp_name = unique_temp_path("gz");
+        let (gz_temp_name, mut gz_file) = match create_unique_temp_file("gz") {
+            Ok(pair) => pair,
+            Err(_) => {
+                return self.error_log(
+                    PCLZIP_ERR_WRITE_OPEN_FAIL,
+                    "Unable to create temporary file in binary write mode",
+                );
+            }
+        };
         let compression = entry
             .get(&key("compression"))
             .map(Value::to_int)
@@ -772,17 +929,6 @@ impl PclZipArchive {
         let size = entry.get(&key("size")).map(Value::to_int).unwrap_or(0) as u32;
 
         {
-            let mut gz_file = match File::create(&gz_temp_name) {
-                Ok(f) => f,
-                Err(_) => {
-                    return self.error_log(
-                        PCLZIP_ERR_WRITE_OPEN_FAIL,
-                        &format!(
-                            "Unable to open temporary file '{gz_temp_name}' in binary write mode"
-                        ),
-                    );
-                }
-            };
             let mut hdr10 = [0u8; 10];
             hdr10[0] = 0x1f;
             hdr10[1] = 0x8b;
@@ -794,6 +940,7 @@ impl PclZipArchive {
             }
             let _ = gz_file.write_all(&crc.to_le_bytes());
             let _ = gz_file.write_all(&size.to_le_bytes());
+            drop(gz_file);
         }
 
         let dest_filename = entry.get(&key("filename")).map(str_of).unwrap_or_default();
@@ -810,6 +957,7 @@ impl PclZipArchive {
             Ok(f) => f,
             Err(_) => {
                 drop(dest_file);
+                let _ = fs::remove_file(&gz_temp_name);
                 entry.insert(key("status"), s(b"read_error"));
                 return self.error_log(
                     PCLZIP_ERR_READ_OPEN_FAIL,
@@ -819,14 +967,21 @@ impl PclZipArchive {
         };
 
         let mut decoder = GzDecoder::new(gz_src);
-        let mut remaining = size as usize;
+        let size_capped = (size as usize).min(MAX_PCLZIP_ENTRY_BYTES);
+        let mut remaining = size_capped;
         let mut buf = [0u8; PCLZIP_READ_BLOCK_SIZE];
         while remaining > 0 {
             let to_read = remaining.min(PCLZIP_READ_BLOCK_SIZE);
             match decoder.read(&mut buf[..to_read]) {
                 Ok(0) => break,
                 Ok(n) => {
-                    let _ = dest_file.write_all(&buf[..n]);
+                    if dest_file.write_all(&buf[..n]).is_err() {
+                        drop(dest_file);
+                        drop(decoder);
+                        let _ = fs::remove_file(&gz_temp_name);
+                        entry.insert(key("status"), s(b"write_error"));
+                        return 1;
+                    }
                     remaining -= n;
                 }
                 Err(_) => break,
@@ -855,21 +1010,35 @@ impl PclZipArchive {
         if entry.get(&key("status")).map(str_of).as_deref() == Some("ok") {
             let external = entry.get(&key("external")).map(Value::to_int).unwrap_or(0);
             if (external & 0x0000_0010) != 0x0000_0010 {
-                let comp_size = entry
+                let comp_size_i64 = entry
                     .get(&key("compressed_size"))
                     .map(Value::to_int)
-                    .unwrap_or(0) as usize;
-                let size = entry.get(&key("size")).map(Value::to_int).unwrap_or(0) as usize;
+                    .unwrap_or(0);
+                let size_i64 = entry.get(&key("size")).map(Value::to_int).unwrap_or(0);
+                if comp_size_i64 < 0
+                    || size_i64 < 0
+                    || comp_size_i64 as usize > MAX_PCLZIP_ENTRY_BYTES
+                    || size_i64 as usize > MAX_PCLZIP_ENTRY_BYTES
+                {
+                    entry.insert(key("status"), s(b"error"));
+                    return 1;
+                }
+                let comp_size = comp_size_i64 as usize;
+                let size = size_i64 as usize;
                 let mut buf = vec![0u8; comp_size];
                 if comp_size > 0
                     && let Some(fd) = self.fd.as_mut()
+                    && fd.read_exact(&mut buf).is_err()
                 {
-                    let _ = fd.read_exact(&mut buf);
+                    entry.insert(key("status"), s(b"error"));
+                    return 1;
                 }
                 if comp_size == size {
                     output.extend_from_slice(&buf);
                 } else if let Some(inflated) = inflate_raw(&buf) {
                     output.extend_from_slice(&inflated);
+                } else {
+                    entry.insert(key("status"), s(b"error"));
                 }
             }
         }
@@ -897,15 +1066,24 @@ impl PclZipArchive {
                     .get(&key("compression"))
                     .map(Value::to_int)
                     .unwrap_or(0);
-                let comp_size = entry
+                let comp_size_i64 = entry
                     .get(&key("compressed_size"))
                     .map(Value::to_int)
-                    .unwrap_or(0) as usize;
+                    .unwrap_or(0);
+                if comp_size_i64 < 0 || comp_size_i64 as usize > MAX_PCLZIP_ENTRY_BYTES {
+                    entry.insert(key("status"), s(b"error"));
+                    out_string.clear();
+                    return 1;
+                }
+                let comp_size = comp_size_i64 as usize;
                 let mut buf = vec![0u8; comp_size];
                 if comp_size > 0
                     && let Some(fd) = self.fd.as_mut()
+                    && fd.read_exact(&mut buf).is_err()
                 {
-                    let _ = fd.read_exact(&mut buf);
+                    entry.insert(key("status"), s(b"error"));
+                    out_string.clear();
+                    return 1;
                 }
                 if compression == 0 {
                     *out_string = buf;
@@ -959,10 +1137,47 @@ impl PclZipArchive {
             }
         }
 
+        // Unconditionally validate and normalize the relative entry path to prevent Zip Slip
+        // (reject `..`, absolute paths, Windows prefixes, backslashes/UNC, and null bytes).
+        let raw_entry_name = entry.get(&key("filename")).map(str_of).unwrap_or_default();
+        let clean_rel = match validate_extract_entry_path(&raw_entry_name) {
+            Ok(clean) => clean,
+            Err(reason) => {
+                return self.error_log(
+                    PCLZIP_ERR_DIRECTORY_RESTRICTION,
+                    &format!("Filename '{raw_entry_name}' rejected: {reason}"),
+                );
+            }
+        };
+        if !is_folder && clean_rel.is_empty() {
+            return self.error_log(
+                PCLZIP_ERR_DIRECTORY_RESTRICTION,
+                &format!("Filename '{raw_entry_name}' rejected: empty target path"),
+            );
+        }
+        entry.insert(key("filename"), s(clean_rel.as_bytes()));
+
+        let dest_root = if path.is_empty() {
+            Path::new(".")
+        } else {
+            Path::new(path)
+        };
+
         if !path.is_empty() {
-            let fname = entry.get(&key("filename")).map(str_of).unwrap_or_default();
-            let joined = format!("{path}/{fname}");
+            let joined = if clean_rel.is_empty() {
+                path.to_owned()
+            } else {
+                format!("{path}/{clean_rel}")
+            };
             entry.insert(key("filename"), s(joined.as_bytes()));
+        }
+
+        let target_fname = entry.get(&key("filename")).map(str_of).unwrap_or_default();
+        if let Err(reason) = verify_within_extract_root(dest_root, Path::new(&target_fname)) {
+            return self.error_log(
+                PCLZIP_ERR_DIRECTORY_RESTRICTION,
+                &format!("Filename '{target_fname}' escapes destination directory: {reason}"),
+            );
         }
 
         if let Some(restrict) = options.get(&Key::Int(PCLZIP_OPT_EXTRACT_DIR_RESTRICTION)) {
@@ -1037,15 +1252,31 @@ impl PclZipArchive {
 
         if entry.get(&key("status")).map(str_of).as_deref() == Some("ok") && !is_folder {
             let fname = entry.get(&key("filename")).map(str_of).unwrap_or_default();
+            if let Err(reason) = verify_within_extract_root(dest_root, Path::new(&fname)) {
+                return self.error_log(
+                    PCLZIP_ERR_DIRECTORY_RESTRICTION,
+                    &format!("Filename '{fname}' escapes destination directory: {reason}"),
+                );
+            }
             let compression = entry
                 .get(&key("compression"))
                 .map(Value::to_int)
                 .unwrap_or(0);
-            let comp_size = entry
+            let comp_size_i64 = entry
                 .get(&key("compressed_size"))
                 .map(Value::to_int)
-                .unwrap_or(0) as usize;
-            let size = entry.get(&key("size")).map(Value::to_int).unwrap_or(0) as usize;
+                .unwrap_or(0);
+            let size_i64 = entry.get(&key("size")).map(Value::to_int).unwrap_or(0);
+            if comp_size_i64 < 0
+                || size_i64 < 0
+                || comp_size_i64 as usize > MAX_PCLZIP_ENTRY_BYTES
+                || size_i64 as usize > MAX_PCLZIP_ENTRY_BYTES
+            {
+                entry.insert(key("status"), s(b"error"));
+                return 1;
+            }
+            let comp_size = comp_size_i64 as usize;
+            let size = size_i64 as usize;
             let mtime = entry.get(&key("mtime")).map(Value::to_int).unwrap_or(0);
 
             if compression == 0 {
@@ -1088,8 +1319,10 @@ impl PclZipArchive {
                     let mut buf = vec![0u8; comp_size];
                     if comp_size > 0
                         && let Some(fd) = self.fd.as_mut()
+                        && fd.read_exact(&mut buf).is_err()
                     {
-                        let _ = fd.read_exact(&mut buf);
+                        entry.insert(key("status"), s(b"error"));
+                        return 1;
                     }
                     let Some(inflated) = inflate_raw(&buf) else {
                         entry.insert(key("status"), s(b"error"));
@@ -1103,7 +1336,10 @@ impl PclZipArchive {
                         }
                     };
                     let write_len = size.min(inflated.len());
-                    let _ = dest.write_all(&inflated[..write_len]);
+                    if dest.write_all(&inflated[..write_len]).is_err() {
+                        entry.insert(key("status"), s(b"write_error"));
+                        return 1;
+                    }
                     drop(dest);
                 }
                 touch_mtime(&fname, mtime);
@@ -1573,13 +1809,19 @@ impl PclZipArchive {
         }
 
         if !kept_headers.is_empty() {
-            let temp_name = unique_temp_path("tmp");
+            let (temp_name, temp_file) = match create_unique_temp_file("tmp") {
+                Ok(pair) => pair,
+                Err(_) => {
+                    self.priv_close_fd();
+                    return self.error_log(
+                        PCLZIP_ERR_WRITE_OPEN_FAIL,
+                        "Unable to create temporary archive file in binary write mode",
+                    );
+                }
+            };
             let mut temp_zip = PclZipArchive::new(&temp_name);
-            let res = temp_zip.priv_open_fd("wb");
-            if res != 1 {
-                self.priv_close_fd();
-                return res;
-            }
+            temp_zip.fd = Some(temp_file);
+            temp_zip.inner.zip_fd = Value::Int(1);
 
             for hdr in &mut kept_headers {
                 let offset = hdr.get(&key("offset")).map(Value::to_int).unwrap_or(0) as u64;
@@ -1837,15 +2079,14 @@ impl PclZipArchive {
             let _ = fd.seek(SeekFrom::Start(0));
         }
 
-        let temp_name = unique_temp_path("tmp");
-        let mut temp_fd = match File::create(&temp_name) {
-            Ok(f) => f,
+        let (temp_name, mut temp_fd) = match create_unique_temp_file("tmp") {
+            Ok(pair) => pair,
             Err(_) => {
                 self.priv_close_fd();
                 archive_to_add.priv_close_fd();
                 return self.error_log(
                     PCLZIP_ERR_READ_OPEN_FAIL,
-                    &format!("Unable to open temporary file '{temp_name}' in binary write mode"),
+                    "Unable to create temporary file in binary write mode",
                 );
             }
         };
@@ -1954,5 +2195,208 @@ impl PclZipArchive {
                 PCLZIP_ERR_INVALID_PARAMETER
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn build_stored_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data) in entries {
+            let offset = out.len() as u32;
+            let crc = crc32(data);
+            let len = data.len() as u32;
+            let name_len = name.len() as u16;
+
+            // Local file header
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // compression = stored
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name);
+            out.extend_from_slice(data);
+
+            // Central directory header
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            central.extend_from_slice(&0u16.to_le_bytes()); // flags
+            central.extend_from_slice(&0u16.to_le_bytes()); // compression
+            central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            central.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+            central.extend_from_slice(&0u16.to_le_bytes()); // internal attr
+            central.extend_from_slice(&0u32.to_le_bytes()); // external attr
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+
+        // End of central directory
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn rejects_zip_slip_paths_during_extract() {
+        let base = std::env::temp_dir().join(format!("wprs-zipslip-{}", random_hex_16()));
+        let dest = base.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+
+        let bad_names: &[&[u8]] = &[
+            b"../evil.txt",
+            b"sub/../../evil.txt",
+            b"/tmp/wprs_abs_evil.txt",
+            b"..\\win_evil.txt",
+            b"C:\\evil.txt",
+            b"bad\0name.txt",
+        ];
+
+        for (i, &name) in bad_names.iter().enumerate() {
+            let zip_path = base.join(format!("bad-{i}.zip"));
+            fs::write(&zip_path, build_stored_zip(&[(name, b"pwned")])).unwrap();
+            let mut archive = PclZipArchive::new(zip_path.to_str().unwrap());
+            let mut out = Vec::new();
+            let res = archive.extract(
+                &[
+                    Value::Int(PCLZIP_OPT_PATH),
+                    Value::String(dest.to_str().unwrap().as_bytes().to_vec()),
+                ],
+                &mut out,
+            );
+            assert_eq!(
+                res,
+                Value::Int(0),
+                "expected malicious entry {:?} to be rejected",
+                String::from_utf8_lossy(name)
+            );
+            assert_eq!(archive.error_code(), PCLZIP_ERR_DIRECTORY_RESTRICTION);
+        }
+
+        assert!(!base.join("evil.txt").exists());
+        assert!(!Path::new("/tmp/wprs_abs_evil.txt").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escape_during_extract() {
+        let base = std::env::temp_dir().join(format!("wprs-zipsym-{}", random_hex_16()));
+        let dest = base.join("dest");
+        let outside = base.join("outside");
+        fs::create_dir_all(&dest).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, dest.join("escape")).unwrap();
+
+        let zip_path = base.join("sym.zip");
+        fs::write(
+            &zip_path,
+            build_stored_zip(&[(b"escape/escaped.txt", b"pwned")]),
+        )
+        .unwrap();
+
+        let mut archive = PclZipArchive::new(zip_path.to_str().unwrap());
+        let mut out = Vec::new();
+        let res = archive.extract(
+            &[
+                Value::Int(PCLZIP_OPT_PATH),
+                Value::String(dest.to_str().unwrap().as_bytes().to_vec()),
+            ],
+            &mut out,
+        );
+        assert_eq!(res, Value::Int(0));
+        assert_eq!(archive.error_code(), PCLZIP_ERR_DIRECTORY_RESTRICTION);
+        assert!(!outside.join("escaped.txt").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn extracts_safe_relative_entries_and_creates_unpredictable_temp_files() {
+        let base = std::env::temp_dir().join(format!("wprs-zipok-{}", random_hex_16()));
+        let dest = base.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+
+        let zip_path = base.join("good.zip");
+        fs::write(
+            &zip_path,
+            build_stored_zip(&[(b"nested/hello.txt", b"hello world")]),
+        )
+        .unwrap();
+
+        let mut archive = PclZipArchive::new(zip_path.to_str().unwrap());
+        let mut out = Vec::new();
+        let res = archive.extract(
+            &[
+                Value::Int(PCLZIP_OPT_PATH),
+                Value::String(dest.to_str().unwrap().as_bytes().to_vec()),
+            ],
+            &mut out,
+        );
+        assert!(matches!(res, Value::Array(_)));
+        assert_eq!(
+            fs::read(dest.join("nested/hello.txt")).unwrap(),
+            b"hello world"
+        );
+        let _ = fs::remove_dir_all(&base);
+
+        // Verify unpredictable temp file creation with O_EXCL and 0600 on Unix.
+        let (p1, f1) = create_unique_temp_file("tmp").unwrap();
+        let (p2, f2) = create_unique_temp_file("tmp").unwrap();
+        assert_ne!(p1, p2);
+        let pid_prefix = format!("pclzip-{}-", std::process::id());
+        assert!(
+            !Path::new(&p1)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&pid_prefix)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&p1).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        drop(f1);
+        drop(f2);
+        let _ = fs::remove_file(&p1);
+        let _ = fs::remove_file(&p2);
     }
 }

@@ -2,6 +2,7 @@
 
 pub mod class_wp_list_util;
 pub mod date;
+pub mod filter;
 pub mod functions;
 pub mod functions_php;
 pub mod json;
@@ -87,80 +88,16 @@ fn next_swar_lane(mask: &mut u64) -> usize {
     }
 }
 
-/// Fast safe 8-byte SWAR single-byte search.
+/// Fast SIMD single-byte search via `memchr`.
 #[inline]
 pub fn find_byte(haystack: &[u8], needle: u8) -> Option<usize> {
-    let splat = (needle as u64).wrapping_mul(SWAR_LO);
-    let mut i = 0;
-    let len = haystack.len();
-    while i + 8 <= len {
-        let word = u64::from_ne_bytes(haystack[i..i + 8].try_into().unwrap());
-        let mut m = swar_eq_mask(word, splat);
-        while m != 0 {
-            let pos = i + next_swar_lane(&mut m);
-            if haystack[pos] == needle {
-                return Some(pos);
-            }
-        }
-        i += 8;
-    }
-    while i < len {
-        if haystack[i] == needle {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    memchr::memchr(needle, haystack)
 }
 
-/// Fast safe byte-slice substring search using 8-byte SWAR first+last byte filtering.
+/// Fast SIMD byte-slice substring search via `memchr::memmem`.
 #[inline]
 pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let nlen = needle.len();
-    if nlen == 0 {
-        return Some(0);
-    }
-    if nlen > haystack.len() {
-        return None;
-    }
-    let first = needle[0];
-    if nlen == 1 {
-        return find_byte(haystack, first);
-    }
-    let last_idx = nlen - 1;
-    let last = needle[last_idx];
-    let limit = haystack.len() - nlen + 1;
-    let first_splat = (first as u64).wrapping_mul(SWAR_LO);
-    let last_splat = (last as u64).wrapping_mul(SWAR_LO);
-    let mut i = 0;
-    while i + 8 <= limit {
-        let w_first = u64::from_ne_bytes(haystack[i..i + 8].try_into().unwrap());
-        let w_last =
-            u64::from_ne_bytes(haystack[i + last_idx..i + last_idx + 8].try_into().unwrap());
-        let mut both = swar_eq_mask(w_first, first_splat) & swar_eq_mask(w_last, last_splat);
-        while both != 0 {
-            let lane = next_swar_lane(&mut both);
-            let pos = i + lane;
-            // Verify the full slice because `swar_eq_mask`'s borrow from a
-            // matching `0x00` lane into an adjacent `0x01` lane can trigger a
-            // false positive on higher lanes (e.g. `&` `0x26` followed by `'`
-            // `0x27`, or `<` `0x3c` followed by `=` `0x3d`).
-            if &haystack[pos..pos + nlen] == needle {
-                return Some(pos);
-            }
-        }
-        i += 8;
-    }
-    while i < limit {
-        if haystack[i] == first
-            && haystack[i + last_idx] == last
-            && haystack[i + 1..i + last_idx] == needle[1..last_idx]
-        {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    memchr::memmem::find(haystack, needle)
 }
 
 /// Fast safe byte-slice substring containment check.

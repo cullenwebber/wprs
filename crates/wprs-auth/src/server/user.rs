@@ -824,7 +824,7 @@ pub(crate) fn check_password_reset_key(ctx: &mut Ctx, key: &[u8], login: &[u8]) 
             error_value(&[("expired_key", b"Invalid key.".to_vec())])
         });
     }
-    if stored == key || (correct && live.is_none()) {
+    if wprs_auth::cookie::constant_time_eq(&stored, &key) || (correct && live.is_none()) {
         let expired = error_value(&[("expired_key", b"Invalid key.".to_vec())]);
         return Ok(wprs_hooks::apply_filters(
             ctx,

@@ -32,11 +32,16 @@ pub fn wp_get_connectors() -> BTreeMap<String, Map<String, Json>> {
 
 /// `_wp_connectors_mask_api_key( string $key ): string`
 pub fn mask_api_key(key: &str) -> String {
-    if key.len() <= 4 {
+    let char_count = key.chars().count();
+    if char_count <= 4 {
         return key.to_string();
     }
-    let dots = "\u{2022}".repeat((key.len() - 4).min(16));
-    format!("{dots}{}", &key[key.len() - 4..])
+    let dots = "\u{2022}".repeat((char_count - 4).min(16));
+    let tail_start = key
+        .char_indices()
+        .nth(char_count - 4)
+        .map_or(key.len(), |(idx, _)| idx);
+    format!("{dots}{}", &key[tail_start..])
 }
 
 /// `_wp_connectors_resolve_ai_provider_logo_url( string $path ): ?string`
@@ -48,24 +53,34 @@ pub fn resolve_ai_provider_logo_url<C: HookContext>(
     plugins_url: &str,
     mu_plugins_url: &str,
 ) -> Option<String> {
-    if path.is_empty() {
+    if path.is_empty() || path.contains('\0') {
         return None;
     }
     let norm_path = path.replace('\\', "/");
-    if !Path::new(&norm_path).exists() {
+    if Path::new(&norm_path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
         return None;
     }
-    let norm_mu = mu_plugin_dir.replace('\\', "/");
-    let mu_prefix = format!("{norm_mu}/");
-    if let Some(rel) = norm_path.strip_prefix(&mu_prefix) {
-        let base = mu_plugins_url.trim_end_matches('/');
-        return Some(format!("{base}/{rel}"));
+    let canon_target = std::fs::canonicalize(&norm_path).ok()?;
+    if let Ok(canon_mu) = std::fs::canonicalize(mu_plugin_dir.replace('\\', "/"))
+        && let Ok(rel) = canon_target.strip_prefix(&canon_mu)
+    {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if !rel_str.is_empty() {
+            let base = mu_plugins_url.trim_end_matches('/');
+            return Some(format!("{base}/{rel_str}"));
+        }
     }
-    let norm_pl = plugin_dir.replace('\\', "/");
-    let pl_prefix = format!("{norm_pl}/");
-    if let Some(rel) = norm_path.strip_prefix(&pl_prefix) {
-        let base = plugins_url.trim_end_matches('/');
-        return Some(format!("{base}/{rel}"));
+    if let Ok(canon_pl) = std::fs::canonicalize(plugin_dir.replace('\\', "/"))
+        && let Ok(rel) = canon_target.strip_prefix(&canon_pl)
+    {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if !rel_str.is_empty() {
+            let base = plugins_url.trim_end_matches('/');
+            return Some(format!("{base}/{rel_str}"));
+        }
     }
     do_action(
         ctx,

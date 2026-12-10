@@ -534,6 +534,16 @@ impl WpRestIconsController {
                     ("context", list_of_strs(&["view", "edit", "embed"])),
                 ])),
             ),
+            (
+                "keywords",
+                Value::Array(assoc(vec![
+                    ("description", text("Additional search terms for the icon.")),
+                    ("type", text("array")),
+                    ("items", Value::Array(assoc(vec![("type", text("string"))]))),
+                    ("readonly", Value::Bool(true)),
+                    ("context", list_of_strs(&["view", "edit", "embed"])),
+                ])),
+            ),
         ]);
 
         assoc(vec![
@@ -809,6 +819,15 @@ impl WpRestIconsController {
             {
                 data.insert(key(k_name), val.clone());
             }
+        }
+        if rest_is_field_included(b"keywords", &fields) {
+            let mut kw_out = PhpArray::new();
+            if let Some(Value::Array(kws)) = item.get(&key("keywords")) {
+                for (idx, (_, v)) in kws.iter().enumerate() {
+                    kw_out.insert(Key::Int(idx as i64), v.clone());
+                }
+            }
+            data.insert(key("keywords"), Value::Array(kw_out));
         }
 
         let ctx_val = request.get_param(ctx, &text("context"));

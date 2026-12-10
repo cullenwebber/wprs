@@ -262,15 +262,25 @@ fn not_found(cli: &mut Cli, name: &str) -> Halt {
 
 fn cli_installed_plugins(cli: &Cli) -> Vec<wprs_sdk::PluginMeta> {
     let dir = cli.root.join("wp-content/plugins");
-    if !dir.is_dir() {
-        return Vec::new();
+    let mut out: Vec<wprs_sdk::PluginMeta> = if dir.is_dir() {
+        cli.ctx
+            .plugins
+            .list()
+            .into_iter()
+            .filter(|meta| dir.join(&meta.file).exists() || dir.join(&meta.slug).exists())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for meta in wprs_runtime::dropin::installed_dropin_plugin_metas() {
+        if !out
+            .iter()
+            .any(|existing| existing.file == meta.file || existing.slug == meta.slug)
+        {
+            out.push(meta);
+        }
     }
-    cli.ctx
-        .plugins
-        .list()
-        .into_iter()
-        .filter(|meta| dir.join(&meta.file).exists() || dir.join(&meta.slug).exists())
-        .collect()
+    out
 }
 
 fn cli_plugin_short_name(meta: &wprs_sdk::PluginMeta) -> String {
@@ -355,8 +365,12 @@ fn activate(cli: &mut Cli, args: &[String], assoc: &Assoc) -> Result<(), Halt> {
                 cli.log(format!("Plugin '{short}' is already active.").as_bytes());
             } else {
                 active.push(meta.file.clone());
-                let registry = std::sync::Arc::clone(&cli.ctx.plugins);
-                let _ = registry.activate(&meta.file, &mut cli.ctx);
+                if wprs_runtime::dropin::is_dropin_plugin(&meta.file) {
+                    let _ = wprs_runtime::dropin::activate_dropin_plugin(&mut cli.ctx, &meta.file);
+                } else {
+                    let registry = std::sync::Arc::clone(&cli.ctx.plugins);
+                    let _ = registry.activate(&meta.file, &mut cli.ctx);
+                }
                 cli.log(format!("Plugin '{short}' activated.").as_bytes());
                 activated += 1;
             }
@@ -412,8 +426,13 @@ fn deactivate(cli: &mut Cli, args: &[String], assoc: &Assoc) -> Result<(), Halt>
             let before = active.len();
             active.retain(|f| f != &meta.file);
             if active.len() != before {
-                let registry = std::sync::Arc::clone(&cli.ctx.plugins);
-                let _ = registry.deactivate(&meta.file, &mut cli.ctx);
+                if wprs_runtime::dropin::is_dropin_plugin(&meta.file) {
+                    let _ =
+                        wprs_runtime::dropin::deactivate_dropin_plugin(&mut cli.ctx, &meta.file);
+                } else {
+                    let registry = std::sync::Arc::clone(&cli.ctx.plugins);
+                    let _ = registry.deactivate(&meta.file, &mut cli.ctx);
+                }
                 cli.log(format!("Plugin '{short}' deactivated.").as_bytes());
                 deactivated += 1;
             } else {
@@ -579,7 +598,11 @@ fn read_plugin_header_version(path: &std::path::Path) -> String {
     let text = String::from_utf8_lossy(&buf[..n]).replace('\r', "\n");
     for line in text.lines() {
         let trimmed = line.trim_start_matches([' ', '\t', '/', '*', '#', '@']);
-        if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("version:") {
+        if trimmed
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"version:"))
+        {
             let val = trimmed[8..].trim();
             let val = val
                 .split("*/")
@@ -776,5 +799,28 @@ fn search(cli: &mut Cli, _args: &[String], _assoc: &Assoc) -> Result<(), Halt> {
         Err(super::unsupported(
             "searching the wordpress.org plugin directory",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_plugin_header_version_handles_multibyte_utf8_without_panic() {
+        let dir = std::env::temp_dir().join(format!("wprs-plugin-hdr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("multibyte-only.php");
+        std::fs::write(&p1, "<?php\n// 日本語テストプラグイン\n// éééééé\n").unwrap();
+        assert_eq!(read_plugin_header_version(&p1), "");
+
+        let p2 = dir.join("multibyte-with-version.php");
+        std::fs::write(
+            &p2,
+            "<?php\n/*\n * Plugin Name: 日本語プラグイン\n * Version: 2.3.4\n */\n",
+        )
+        .unwrap();
+        assert_eq!(read_plugin_header_version(&p2), "2.3.4");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -390,22 +390,40 @@ pub fn wp_safe_redirect(
         Value::String(b) => String::from_utf8_lossy(&b).into_owned(),
         _ => fallback_admin_url.to_string(),
     };
-    let validated = if loc.starts_with('/') && !loc.starts_with("//") {
-        loc
-    } else if let Some(rest) = loc
-        .strip_prefix("http://")
-        .or_else(|| loc.strip_prefix("https://"))
-    {
-        let host = rest.split('/').next().unwrap_or("");
-        let host_no_port = host.split(':').next().unwrap_or("");
-        if host_no_port.eq_ignore_ascii_case(allowed_host) {
+    let validated =
+        if loc.is_empty() || loc.bytes().any(|b| b < 0x20 || b == 0x7f) || loc.contains('\\') {
+            fallback
+        } else if loc.starts_with('/') && !loc.starts_with("//") && !loc.starts_with("/\\") {
             loc
+        } else if let Some(rest_offset) = if loc.to_ascii_lowercase().starts_with("http://") {
+            Some(7)
+        } else if loc.to_ascii_lowercase().starts_with("https://") {
+            Some(8)
+        } else {
+            None
+        } {
+            let rest = &loc[rest_offset..];
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if authority.is_empty() || authority.contains('@') {
+                fallback
+            } else {
+                let host_no_port = if authority.starts_with('[') {
+                    authority
+                        .find(']')
+                        .map(|end| &authority[1..end])
+                        .unwrap_or("")
+                } else {
+                    authority.split(':').next().unwrap_or("")
+                };
+                if !host_no_port.is_empty() && host_no_port.eq_ignore_ascii_case(allowed_host) {
+                    loc
+                } else {
+                    fallback
+                }
+            }
         } else {
             fallback
-        }
-    } else {
-        fallback
-    };
+        };
     wp_redirect(ctx, state, &validated, status, x_redirect_by)
 }
 

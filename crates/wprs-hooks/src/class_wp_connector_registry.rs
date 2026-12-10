@@ -2,15 +2,13 @@
 
 use indexmap::IndexMap;
 use serde_json::{Map, Value as Json};
-use std::sync::{Mutex, OnceLock};
+use std::cell::RefCell;
 
 use crate::{HookContext, apply_filters};
 use wprs_php::Value;
 
-static INSTANCE: OnceLock<Mutex<Option<WpConnectorRegistry>>> = OnceLock::new();
-
-fn instance_lock() -> &'static Mutex<Option<WpConnectorRegistry>> {
-    INSTANCE.get_or_init(|| Mutex::new(None))
+thread_local! {
+    static INSTANCE: RefCell<Option<WpConnectorRegistry>> = const { RefCell::new(None) };
 }
 
 /// WordPress `WP_Connector_Registry` class.
@@ -155,7 +153,7 @@ impl WpConnectorRegistry {
 
     /// `WP_Connector_Registry::get_instance()`.
     pub fn get_instance() -> Option<Self> {
-        instance_lock().lock().unwrap().clone()
+        INSTANCE.with(|cell| cell.borrow().clone())
     }
 
     /// `WP_Connector_Registry::set_instance( WP_Connector_Registry $registry )`.
@@ -163,7 +161,9 @@ impl WpConnectorRegistry {
         if !doing_init {
             return false;
         }
-        *instance_lock().lock().unwrap() = Some(registry);
+        INSTANCE.with(|cell| {
+            *cell.borrow_mut() = Some(registry);
+        });
         true
     }
 }

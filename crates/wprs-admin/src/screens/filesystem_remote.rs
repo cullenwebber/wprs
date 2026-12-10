@@ -240,6 +240,10 @@ impl FtpExtLink {
     }
 
     fn cmd(&mut self, line: &str) -> Option<(i64, String)> {
+        // Prevent FTP command injection via CR/LF/NUL in credentials or paths.
+        if line.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+            return None;
+        }
         let stream = self.control.get_mut();
         stream.write_all(format!("{line}\r\n").as_bytes()).ok()?;
         stream.flush().ok()?;
@@ -270,17 +274,15 @@ impl FtpExtLink {
         if parts.len() != 6 {
             return None;
         }
-        let host = format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]);
         let hi: u16 = parts[4].trim().parse().ok()?;
         let lo: u16 = parts[5].trim().parse().ok()?;
         let port = (hi << 8) | lo;
         let dur = Duration::from_secs(self.timeout_secs);
-        let addr = format!("{host}:{port}");
-        let stream = addr
-            .parse::<SocketAddr>()
-            .ok()
-            .and_then(|sa| TcpStream::connect_timeout(&sa, dur).ok())
-            .or_else(|| TcpStream::connect(&addr).ok())?;
+        // Always connect PASV data sockets to the control connection's peer IP
+        // (ignoring the server-advertised IPv4 address to prevent FTP PASV SSRF/bounce).
+        let peer_ip = self.control.get_ref().peer_addr().ok()?.ip();
+        let sa = SocketAddr::new(peer_ip, port);
+        let stream = TcpStream::connect_timeout(&sa, dur).ok()?;
         let _ = stream.set_read_timeout(Some(dur));
         let _ = stream.set_write_timeout(Some(dur));
         Some(stream)

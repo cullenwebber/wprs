@@ -233,7 +233,9 @@ pub fn get_search_form_value<C: ThemeContext + 'static>(
 
     let html5_support = match super::active(ctx)? {
         None => {
-            crate::bundled::active(ctx)?;
+            if ctx.theme_state().dropin_stylesheet.is_none() {
+                crate::bundled::active(ctx)?;
+            }
             true
         }
         Some(_) => super::supports::current_theme_supports(

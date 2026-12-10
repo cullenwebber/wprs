@@ -107,6 +107,7 @@ fn user_roles(
     let caps = user_caps(ctx, user_id)?;
     Ok(caps
         .iter()
+        .filter(|(_, v)| v.to_bool())
         .map(|(k, _)| lossy(&key_text(k)))
         .filter(|k| all.iter().any(|(r, _, _)| r == k))
         .collect())
@@ -705,16 +706,18 @@ pub(crate) fn serve(ctx: &mut Ctx, query: &str) -> Result<Response> {
     let mut referer_field = referer_field.unwrap_or_default();
     let redirect: Vec<u8> = match request.request_value("wp_http_referer") {
         Some(Value::String(r)) if !request_empty => {
-            let redirect = super::terms::remove_args(
+            let cleaned = super::terms::remove_args(
                 ctx,
                 &["wp_http_referer", "updated", "delete_count"],
                 &r,
             )?;
+            let fallback = login::admin_url(ctx, "users.php", "admin")?;
+            let safe = crate::login_post::safe_redirect(ctx, &cleaned, &fallback)?;
             referer_field = format!(
                 "<input type=\"hidden\" name=\"wp_http_referer\" value=\"{}\" />",
-                esc_attr(ctx, &redirect)?
+                esc_attr(ctx, &safe)?
             );
-            redirect
+            safe
         }
         _ => b"users.php".to_vec(),
     };

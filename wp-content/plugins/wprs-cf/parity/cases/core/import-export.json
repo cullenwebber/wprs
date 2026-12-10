@@ -1,0 +1,15 @@
+{"id": "core/import-export", "steps": [
+  {"call": "acf_import_field_group", "args": [{"key": "group_imp", "title": "Imported", "fields": [
+    {"key": "field_i1", "label": "One", "name": "one", "type": "text"},
+    {"key": "field_i2", "label": "Two", "name": "two", "type": "select", "choices": "a\nb"},
+    {"key": "field_i3", "label": "Three", "name": "three", "type": "radio", "choices": {"x": "X"}}
+  ]}], "as": "g"},
+  {"call": "acf_get_fields", "args": ["group_imp"]},
+  {"call": "acf_import_field_group", "args": [{"ID": "@g.ID", "key": "group_imp", "title": "Imported v2", "fields": [
+    {"key": "field_i2", "label": "Two!", "name": "two", "type": "select", "choices": {"a": "A"}},
+    {"key": "field_i4", "label": "Four", "name": "four", "type": "true_false"}
+  ]}]},
+  {"call": "acf_get_fields", "args": ["group_imp"]},
+  {"call": "acf_get_field_group", "args": ["group_imp"]},
+  {"call": "acf_prepare_field_group_for_export", "args": [{"key": "group_imp", "title": "x", "ID": 5, "local": "php", "_valid": 1, "fields": ["@g"]}]}
+]}

@@ -368,24 +368,37 @@ pub fn navigation_container<C: ThemeContext>(
 ) -> Result<Option<Vec<u8>>, ThemeError> {
     let _ = wprs_blocks::render::shallow_block_name(value)
         .map_err(|error| ThemeError::Unsupported(error.to_string()))?;
-    let style = attr(value, &["style"])?;
-    let mut viewport_layouts = Vec::new();
-    let queries = viewport_media_queries(ctx)?;
-    for (breakpoint, media_query) in queries.iter().map(|(b, q)| (*b, q.as_str())) {
-        match &style[breakpoint]["layout"] {
-            Json::Object(layout) if !layout.is_empty() => {
-                viewport_layouts.push((media_query, layout.clone()))
+    let has_viewport_layout = wprs_blocks::render::shallow_block_attrs(value)
+        .and_then(|attrs| match attrs.get_bytes(b"style") {
+            Some(Value::Array(style)) => Some(style),
+            _ => None,
+        })
+        .is_some_and(|style| {
+            style.iter().any(|(k, v)| {
+                matches!(k, Key::String(bytes) if bytes.starts_with(b"@"))
+                    && matches!(v, Value::Array(vp) if matches!(vp.get_bytes(b"layout"), Some(Value::Array(l)) if !l.is_empty()))
+            })
+        });
+    let mut viewport_layouts: Vec<(String, Map<String, Json>)> = Vec::new();
+    if has_viewport_layout {
+        let style = attr(value, &["style"])?;
+        let queries = viewport_media_queries(ctx)?;
+        for (breakpoint, media_query) in queries {
+            match &style[breakpoint]["layout"] {
+                Json::Object(layout) if !layout.is_empty() => {
+                    viewport_layouts.push((media_query, layout.clone()))
+                }
+                // array_replace() with list keys leaves the declarations alone.
+                Json::Array(layout) if !layout.is_empty() => {
+                    viewport_layouts.push((media_query, Map::new()))
+                }
+                _ => {}
             }
-            // array_replace() with list keys leaves the declarations alone.
-            Json::Array(layout) if !layout.is_empty() => {
-                viewport_layouts.push((media_query, Map::new()))
-            }
-            _ => {}
         }
     }
     let mut tags = TagProcessor::new(content);
     if !tags.next_tag(None) {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     }
     let state_class = class_attribute(&mut tags).and_then(|class| state_class_in(&class));
     let mut layout_class = None;
@@ -407,12 +420,12 @@ pub fn navigation_container<C: ThemeContext>(
                 ctx,
                 &crate::style_engine::Declarations(navigation_layout_declarations(&layout)),
             )?;
-            crate::style_engine::store_grouped_rule(ctx, &selector, media_query, &declarations)?;
+            crate::style_engine::store_grouped_rule(ctx, &selector, &media_query, &declarations)?;
         }
         layout_class = Some(class);
     }
     if state_class.is_none() && layout_class.is_none() {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     }
     while tags.next_tag(None) {
         if tags.has_class(b"wp-block-navigation") == Some(true)
@@ -527,7 +540,7 @@ pub fn render<C: ThemeContext>(
         .and_then(|a| a.get_bytes(b"style"))
         .is_some_and(|v| !matches!(v, Value::Null));
     if !supports && !has_style {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     }
     let resolved = global_styles::resolved(ctx)?;
     let data = resolved.data();
@@ -539,7 +552,7 @@ pub fn render<C: ThemeContext>(
                 || style["spacing"].is_object()
                 || style["spacing"].as_array().is_some_and(Vec::is_empty))
             {
-                return Ok(None);
+                return Err(ThemeError::Unsupported("layout block support".into()));
             }
         }
     }
@@ -567,7 +580,7 @@ pub fn render<C: ThemeContext>(
                 Json::Null => Map::new(),
                 Json::Array(values) if values.is_empty() => Map::new(),
                 Json::Object(values) => values,
-                _ => return Ok(None),
+                _ => return Err(ThemeError::Unsupported("layout block support".into())),
             };
             // wp_unique_id_from_values() over the child layout, the parent's
             // grid sizing and each viewport's child layout.
@@ -593,7 +606,7 @@ pub fn render<C: ThemeContext>(
                 .expect("layout JSON")
                 .replace('/', "\\/");
             if !input.is_ascii() {
-                return Ok(None);
+                return Err(ThemeError::Unsupported("layout block support".into()));
             }
             let hash = format!("{:x}", Md5::digest(input.as_bytes()));
             let class = format!("wp-container-content-{}", &hash[..8]);
@@ -621,7 +634,7 @@ pub fn render<C: ThemeContext>(
         }
     }
     if !supports && outer.is_empty() {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     }
     if !supports {
         let refs: Vec<&[u8]> = outer.iter().map(String::as_bytes).collect();
@@ -631,7 +644,7 @@ pub fn render<C: ThemeContext>(
     let fast_prefix_end = leading_open_tag_end(content);
     let has_tag = fast_prefix_end.is_some() || TagProcessor::new(content).next_tag(None);
     if !has_tag {
-        return Ok(Some(content.to_vec()));
+        return Ok(None);
     }
     let explicit = attr(value, &["layout"])?;
     let mut used = if explicit.is_null() {
@@ -648,7 +661,7 @@ pub fn render<C: ThemeContext>(
     // Keys the layout support does not read (such as the legacy
     // setCascadingProperties) only enter the container class hash.
     if used.as_object().is_none() && !used.as_array().is_some_and(Vec::is_empty) {
-        return Ok(None);
+        return Err(ThemeError::Unsupported("layout block support".into()));
     }
     if used["inherit"] == Json::Bool(true)
         || used["contentSize"]
@@ -663,7 +676,7 @@ pub fn render<C: ThemeContext>(
         "constrained" => "is-layout-constrained",
         "flex" => "is-layout-flex",
         "grid" => "is-layout-grid",
-        _ => return Ok(None),
+        _ => return Err(ThemeError::Unsupported("layout block support".into())),
     };
     let mut classes = Vec::new();
     if kind == "constrained" && resolved.root_padding_aware() {
@@ -682,7 +695,7 @@ pub fn render<C: ThemeContext>(
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
             {
-                return Ok(None);
+                return Err(ThemeError::Unsupported("layout block support".into()));
             }
             classes.push(format!("{prefix}{value}"));
         }
@@ -844,7 +857,7 @@ pub fn render<C: ThemeContext>(
         }
         let mut tags = TagProcessor::new(content);
         if !tags.next_tag(None) {
-            return Ok(Some(content.to_vec()));
+            return Ok(None);
         }
         for class in &outer {
             tags.add_class(class.as_bytes());

@@ -1,0 +1,284 @@
+{
+"id": "core/email-unicode",
+"steps": [
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"bob@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"jörg@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"例え@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"用户@例子.广告",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"user@xn--fsqu00a.xn--3lr804guic",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"Ünïcödé.dots@example.org",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"٣٤@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"\"quoted ü\"@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"\"quoted\"@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a..b@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+".a@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a.@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a@[127.0.0.1]",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a@[IPv6:2001:db8::1]",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a@b",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a@-b.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a b@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"émoji😀@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"a@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"test\\@example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"üñî@exämple.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"A@EXAMPLE.COM",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"1@2.3",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"x@y.z1",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+" @example.com",
+{},
+"x"
+]
+},
+{
+"call": "type:email->validate_value",
+"args": [
+true,
+"á@example.com",
+{},
+"x"
+]
+}
+]
+}

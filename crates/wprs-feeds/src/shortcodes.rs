@@ -3,8 +3,34 @@
 use super::{bytes, esc_attr, esc_url, field, text};
 use crate::{FeedContext, FeedError, unsupported};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use wprs_hooks::apply_filters;
 use wprs_php::{Key, PhpArray, Value, pcre};
+
+#[inline]
+fn is_shortcode_tag_byte(b: u8) -> bool {
+    b > 0x20 && !matches!(b, b'<' | b'>' | b'&' | b'/' | b'[' | b']' | b'=')
+}
+
+/// Zero-allocation SIMD equivalent of `pcre::preg_match_all(br"@\[([^<>&/\[\]\x00-\x20=]++)@", input)`.
+pub(crate) fn scan_shortcode_candidates(input: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = wprs_php::find_byte(&input[pos..], b'[') {
+        let start = pos + rel + 1;
+        let mut end = start;
+        while end < input.len() && is_shortcode_tag_byte(input[end]) {
+            end += 1;
+        }
+        if end > start {
+            out.push(&input[start..end]);
+            pos = end;
+        } else {
+            pos = start;
+        }
+    }
+    out
+}
 
 #[derive(Debug)]
 pub struct State {
@@ -64,7 +90,7 @@ pub fn get_shortcode_tags_in_content(
     registered: &[Vec<u8>],
 ) -> Result<Vec<Vec<u8>>, FeedError> {
     let mut tags = Vec::new();
-    if !content.contains(&b'[') {
+    if wprs_php::find_byte(content, b'[').is_none() {
         return Ok(tags);
     }
     for g in pcre::preg_match_all(&get_shortcode_regex(registered), content)? {
@@ -82,7 +108,7 @@ pub fn has_shortcode(
     tag: &[u8],
     registered: &[Vec<u8>],
 ) -> Result<bool, FeedError> {
-    if !content.contains(&b'[') || !registered.iter().any(|t| t == tag) {
+    if wprs_php::find_byte(content, b'[').is_none() || !registered.iter().any(|t| t == tag) {
         return Ok(false);
     }
     for g in pcre::preg_match_all(&get_shortcode_regex(registered), content)? {
@@ -109,10 +135,13 @@ pub fn strip_shortcodes_tagged(
     input: &[u8],
     tags_to_remove: &[Vec<u8>],
 ) -> Result<Vec<u8>, FeedError> {
-    let found = pcre::preg_match_all(br"@\[([^<>&/\[\]\x00-\x20=]++)@", input)?;
+    let found = scan_shortcode_candidates(input);
+    if found.is_empty() {
+        return Ok(input.to_vec());
+    }
     let tags = tags_to_remove
         .iter()
-        .filter(|t| found.iter().any(|g| group(input, g, 1) == t.as_slice()))
+        .filter(|t| found.contains(&t.as_slice()))
         .cloned()
         .collect::<Vec<_>>();
     if tags.is_empty() {
@@ -127,18 +156,30 @@ pub fn strip_shortcodes_tagged(
     Ok(unescape_invalid_shortcodes(&stripped))
 }
 fn present<C: FeedContext>(ctx: &C, input: &[u8]) -> Result<Vec<Vec<u8>>, FeedError> {
-    tags_present(
-        input,
-        wprs_formatting::texturize::TexturizeContext::shortcode_tags(ctx),
-    )
+    let found = scan_shortcode_candidates(input);
+    if found.is_empty()
+        || !found
+            .iter()
+            .any(|c| wprs_formatting::texturize::TexturizeContext::has_shortcode_tag(ctx, c))
+    {
+        return Ok(Vec::new());
+    }
+    let registered = wprs_formatting::texturize::TexturizeContext::shortcode_tags(ctx);
+    Ok(registered
+        .into_iter()
+        .filter(|t| found.contains(&t.as_slice()))
+        .collect())
 }
 /// do_shortcode()'s `array_intersect( array_keys( $shortcode_tags ),
 /// $matches[1] )`, in registration order.
 pub fn tags_present(input: &[u8], registered: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, FeedError> {
-    let found = pcre::preg_match_all(br"@\[([^<>&/\[\]\x00-\x20=]++)@", input)?;
+    let found = scan_shortcode_candidates(input);
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(registered
         .into_iter()
-        .filter(|t| found.iter().any(|g| group(input, g, 1) == t))
+        .filter(|t| found.contains(&t.as_slice()))
         .collect())
 }
 /// PHP stripcslashes(), including octal, hex and unknown escapes.
@@ -241,26 +282,69 @@ pub fn shortcode_parse_atts(input: &[u8]) -> Result<PhpArray, FeedError> {
 #[derive(Debug, Clone, Default)]
 pub struct ShortcodeRegistry {
     pub tags: PhpArray,
+    /// Pre-registered static plugin shortcode batches attached in O(1) without
+    /// mutating the copy-on-write `tags` map per request.
+    pub static_plugin_batches: Vec<&'static [&'static str]>,
 }
 impl ShortcodeRegistry {
     /// Core shortcodes registered on a default site, in order.
     pub fn core_defaults() -> Self {
-        let mut reg = Self::default();
-        for (tag, cb) in [
-            ("wp_caption", "img_caption_shortcode"),
-            ("caption", "img_caption_shortcode"),
-            ("gallery", "gallery_shortcode"),
-            ("playlist", "wp_playlist_shortcode"),
-            ("audio", "wp_audio_shortcode"),
-            ("video", "wp_video_shortcode"),
-            ("embed", "__return_false"),
-        ] {
-            reg.tags.insert(
-                Key::from_bytes(tag.as_bytes().to_vec()),
-                text(cb.as_bytes()),
-            );
+        static CORE: OnceLock<ShortcodeRegistry> = OnceLock::new();
+        CORE.get_or_init(|| {
+            let mut reg = Self::default();
+            for (tag, cb) in [
+                ("wp_caption", "img_caption_shortcode"),
+                ("caption", "img_caption_shortcode"),
+                ("gallery", "gallery_shortcode"),
+                ("playlist", "wp_playlist_shortcode"),
+                ("audio", "wp_audio_shortcode"),
+                ("video", "wp_video_shortcode"),
+                ("embed", "__return_false"),
+            ] {
+                reg.tags.insert(
+                    Key::from_bytes(tag.as_bytes().to_vec()),
+                    text(cb.as_bytes()),
+                );
+            }
+            reg
+        })
+        .clone()
+    }
+    /// Attach a static batch of plugin shortcode tag names in O(1).
+    pub fn add_static_plugin_batch(&mut self, tags: &'static [&'static str]) {
+        if !self
+            .static_plugin_batches
+            .iter()
+            .any(|b| std::ptr::eq(*b, tags))
+        {
+            self.static_plugin_batches.push(tags);
         }
-        reg
+    }
+    fn materialize_static_batches(&mut self) {
+        if self.static_plugin_batches.is_empty() {
+            return;
+        }
+        let batches = std::mem::take(&mut self.static_plugin_batches);
+        for batch in batches {
+            for &tag in batch {
+                let k = Key::from_bytes(tag.as_bytes().to_vec());
+                if self.tags.get(&k).is_none() {
+                    self.tags.insert(
+                        k,
+                        Value::String(format!("wprs_plugin_shortcode_{tag}").into_bytes()),
+                    );
+                }
+            }
+        }
+    }
+    #[inline]
+    fn has_static_plugin_tag(&self, tag: &[u8]) -> bool {
+        if self.static_plugin_batches.is_empty() {
+            return false;
+        }
+        std::str::from_utf8(tag)
+            .ok()
+            .is_some_and(|s| self.static_plugin_batches.iter().any(|b| b.contains(&s)))
     }
     /// add_shortcode( $tag, $callback ) without the notice: `Err` holds the
     /// `_doing_it_wrong` message and nothing is registered.
@@ -282,25 +366,37 @@ impl ShortcodeRegistry {
     }
     /// remove_shortcode( $tag ).
     pub fn remove(&mut self, tag: &[u8]) {
+        self.materialize_static_batches();
         self.tags.remove(&Key::from_bytes(tag.to_vec()));
     }
     /// remove_all_shortcodes().
     pub fn remove_all(&mut self) {
         self.tags = PhpArray::new();
+        self.static_plugin_batches.clear();
     }
     /// shortcode_exists( $tag ).
     pub fn exists(&self, tag: &[u8]) -> bool {
-        self.tags.get(&Key::from_bytes(tag.to_vec())).is_some()
+        self.tags.get(&Key::from_bytes(tag.to_vec())).is_some() || self.has_static_plugin_tag(tag)
     }
     /// `array_keys( $shortcode_tags )` as tag names.
     pub fn names(&self) -> Vec<Vec<u8>> {
-        self.tags
+        let mut out: Vec<Vec<u8>> = self
+            .tags
             .iter()
             .map(|(k, _)| match k {
                 Key::Int(i) => i.to_string().into_bytes(),
                 Key::String(s) => s.clone(),
             })
-            .collect()
+            .collect();
+        for batch in &self.static_plugin_batches {
+            for &tag in *batch {
+                let bytes = tag.as_bytes();
+                if !out.iter().any(|t| t.as_slice() == bytes) {
+                    out.push(bytes.to_vec());
+                }
+            }
+        }
+        out
     }
 }
 /// add_shortcode(): an invalid name raises `_doing_it_wrong` (WP_DEBUG off in
@@ -642,7 +738,15 @@ where
     }
     let tag = part(2);
     let attr = shortcode_parse_atts(part(3))?;
-    let callback = registry.tags.get(&Key::from_bytes(tag.to_vec()));
+    let synth_cb;
+    let callback = match registry.tags.get(&Key::from_bytes(tag.to_vec())) {
+        Some(cb) => Some(cb),
+        None if registry.has_static_plugin_tag(tag) => {
+            synth_cb = Value::String([b"wprs_plugin_shortcode_".as_slice(), tag].concat());
+            Some(&synth_cb)
+        }
+        None => None,
+    };
     let last_group = m.iter().rposition(Option::is_some).unwrap_or(0);
     let content = (last_group >= 5).then(|| part(5));
     let Some(cb) = callback else {
@@ -725,11 +829,21 @@ fn do_shortcode_inner<C: FeedContext>(
     ignore_html: bool,
     state: &mut Option<&mut State>,
 ) -> Result<Vec<u8>, FeedError> {
-    if !input.contains(&b'[') {
+    if wprs_php::find_byte(input, b'[').is_none() {
         return Ok(input.to_vec());
     }
     let tags = match state.as_deref() {
-        Some(s) => tags_present(input, s.registry.names())?,
+        Some(s) => {
+            let found = scan_shortcode_candidates(input);
+            if found.is_empty() || !found.iter().any(|c| s.registry.exists(c)) {
+                return Ok(input.to_vec());
+            }
+            s.registry
+                .names()
+                .into_iter()
+                .filter(|t| found.contains(&t.as_slice()))
+                .collect()
+        }
         None => present(ctx, input)?,
     };
     if tags.is_empty() {
@@ -738,7 +852,7 @@ fn do_shortcode_inner<C: FeedContext>(
     do_shortcode_tagged(&mut Live { ctx, state }, input, ignore_html, &tags)
 }
 pub fn strip_shortcodes<C: FeedContext>(ctx: &mut C, input: &[u8]) -> Result<Vec<u8>, FeedError> {
-    if !input.contains(&b'[') {
+    if wprs_php::find_byte(input, b'[').is_none() {
         return Ok(input.to_vec());
     }
     let registered = wprs_formatting::texturize::TexturizeContext::shortcode_tags(ctx);

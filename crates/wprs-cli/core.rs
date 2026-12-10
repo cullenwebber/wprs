@@ -66,7 +66,7 @@ const MULTISITE_INSTALL_PARAMS: &[Param] = &[
 
 /// The pinned wp-includes/version.php values Core_Command::get_wp_details
 /// reads (`$wp_local_package` is not set there).
-const WP_VERSION: &str = "7.1.4";
+const WP_VERSION: &str = "7.2";
 const TINYMCE_VERSION: &str = "49110-20250317";
 
 pub(super) static COMMANDS: &[Command] = &[

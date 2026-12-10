@@ -116,5 +116,6 @@ pub(crate) fn handle<C: RestContext>(ctx: &mut C, path: &[u8]) -> Result<RestRes
     }
     let mut response = RestResponse::new(Value::Array(data));
     response.matched_route = Some(matched.index);
+    response.matched_state = Some(matched);
     Ok(response)
 }

@@ -1724,7 +1724,7 @@ pub fn xmlrpc_removepostdata(content: &[u8]) -> Vec<u8> {
 
 /// wp-includes/functions.php::wp_get_wp_version().
 pub fn wp_get_wp_version() -> &'static str {
-    "7.1.4"
+    "7.2"
 }
 
 fn canonicalize_php_version(v: &[u8]) -> Vec<u8> {

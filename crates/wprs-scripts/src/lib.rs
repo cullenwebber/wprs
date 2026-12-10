@@ -21,6 +21,7 @@ pub mod loader_functions;
 pub mod module_registry;
 #[path = "wp_script_modules/defaults.rs"]
 pub mod modules;
+pub mod prefetch;
 pub mod script_loader_compat;
 pub mod script_modules_api;
 
@@ -1158,6 +1159,54 @@ impl Dependencies {
         Ok(true)
     }
 
+    /// `WP_Scripts::get_src( $handle )` / `WP_Styles::get_src( $handle )` (`@since 7.2.0`).
+    ///
+    /// Returns the unescaped URL after `script_loader_src` / `style_loader_src`,
+    /// or an empty string when the handle is not registered, has no source of its
+    /// own, or was filtered away.
+    pub fn get_src<C: ScriptsContext>(
+        &self,
+        ctx: &mut C,
+        handle: &str,
+    ) -> Result<String, ScriptError> {
+        let Some(obj) = self.get(handle) else {
+            return Ok(String::new());
+        };
+        let filter_name = match self.kind {
+            Kind::Scripts => "script_loader_src",
+            Kind::Styles => "style_loader_src",
+        };
+        let mut src = match (self.kind, &obj.bool_src, &obj.src) {
+            (Kind::Styles, Some(url), _) => return Ok(url.clone()),
+            (_, _, Some(s)) if !s.is_empty() => s.clone(),
+            _ => return Ok(String::new()),
+        };
+        let absolute = src.starts_with("//")
+            || src.starts_with("http://")
+            || src.starts_with("https://")
+            || (!self.content_url.is_empty() && src.starts_with(self.content_url.as_str()));
+        if !absolute {
+            src = format!("{}{}", self.base_url, src);
+        }
+        let ver_to_add = match &obj.ver {
+            Ver::Default => self.default_version.as_str(),
+            Ver::Null => "",
+            Ver::Text(v) if v.is_empty() => self.default_version.as_str(),
+            Ver::Text(v) => v.as_str(),
+        };
+        if !ver_to_add.is_empty() {
+            let fragment = src.find('#').map(|at| src.split_off(at));
+            src.push(if src.contains('?') { '&' } else { '?' });
+            src.push_str("ver=");
+            src.push_str(&rawurlencode(ver_to_add));
+            if let Some(fragment) = fragment {
+                src.push_str(&fragment);
+            }
+        }
+        let filtered = apply_filters(ctx, filter_name, text(&src), &[text(handle)]);
+        string(filtered, filter_name)
+    }
+
     /// _print_scripts.
     fn print_scripts<C: ScriptsContext>(
         &mut self,
@@ -1674,20 +1723,19 @@ pub struct ConcatSettings {
     pub compress_css: bool,
 }
 
-/// script_concat_settings. `concatenate` is the CONCATENATE_SCRIPTS default
-/// after the is_admin()/did_action( 'login_init' ) and SCRIPT_DEBUG checks.
-/// Output compression (zlib.output_compression) is never enabled by wprs.
+/// `script_concat_settings()` (`@deprecated 7.2.0`).
+///
+/// Since WordPress 7.2.0, scripts and styles are no longer concatenated, and
+/// `$concatenate_scripts`, `$compress_scripts`, and `$compress_css` all default
+/// to `false` (PHP compression of scripts and styles was removed in 4.9.9).
 pub fn script_concat_settings<C: ScriptsContext>(
-    ctx: &mut C,
-    concatenate: bool,
+    _ctx: &mut C,
+    _concatenate: bool,
 ) -> Result<ConcatSettings, ScriptError> {
-    let can_compress = wprs_options::site::get(ctx, "can_compress_scripts", Value::Bool(false))
-        .map_err(|e| ScriptError(e.to_string()))?
-        .to_bool();
     Ok(ConcatSettings {
-        concatenate_scripts: concatenate,
-        compress_scripts: can_compress,
-        compress_css: can_compress,
+        concatenate_scripts: false,
+        compress_scripts: false,
+        compress_css: false,
     })
 }
 
@@ -1835,5 +1883,546 @@ mod tests {
             String::from_utf8(out).unwrap(),
             "<script id=\"a-js\" src=\"http://example.org/a.js\">"
         );
+    }
+
+    struct MockScriptsCtx {
+        hooks: wprs_hooks::Hooks<Self>,
+        cache: wprs_cache::ObjectCache,
+        entities: wprs_formatting::entities::EntityTables,
+        utf8_charset: Option<bool>,
+        protocols: wprs_formatting::protocols::ProtocolState,
+    }
+
+    impl MockScriptsCtx {
+        fn new() -> Self {
+            Self {
+                hooks: wprs_hooks::Hooks::default(),
+                cache: wprs_cache::ObjectCache::default(),
+                entities: wprs_formatting::entities::EntityTables::default(),
+                utf8_charset: Some(true),
+                protocols: wprs_formatting::protocols::ProtocolState::default(),
+            }
+        }
+    }
+
+    impl wprs_hooks::HookContext for MockScriptsCtx {
+        fn hooks(&mut self) -> &mut wprs_hooks::Hooks<Self> {
+            &mut self.hooks
+        }
+    }
+
+    impl wprs_formatting::utf8::Utf8Context for MockScriptsCtx {
+        type Error = ();
+        fn cached_utf8_charset(&mut self) -> &mut Option<bool> {
+            &mut self.utf8_charset
+        }
+        fn blog_charset(&mut self) -> Result<Value, Self::Error> {
+            Ok(text("UTF-8"))
+        }
+    }
+
+    impl wprs_formatting::escaping::EscapeContext for MockScriptsCtx {
+        fn entity_tables(&self) -> &wprs_formatting::entities::EntityTables {
+            &self.entities
+        }
+    }
+
+    impl wprs_formatting::protocols::ProtocolContext for MockScriptsCtx {
+        fn protocol_state(&mut self) -> &mut wprs_formatting::protocols::ProtocolState {
+            &mut self.protocols
+        }
+    }
+
+    impl wprs_formatting::url::UrlContext for MockScriptsCtx {
+        fn url_entity_tables(&self) -> &wprs_formatting::entities::EntityTables {
+            &self.entities
+        }
+    }
+
+    impl wprs_options::OptionsContext for MockScriptsCtx {
+        fn cache(&mut self) -> &mut wprs_cache::ObjectCache {
+            &mut self.cache
+        }
+        fn option_flags(&self) -> wprs_options::Flags {
+            wprs_options::Flags::default()
+        }
+        fn option_rows(
+            &mut self,
+            _autoload: Option<&[Vec<u8>]>,
+        ) -> Result<wprs_options::Rows, wprs_options::OptionError> {
+            Ok(vec![(b"blog_charset".to_vec(), b"UTF-8".to_vec())])
+        }
+        fn option_rows_named(
+            &mut self,
+            _names: &[Vec<u8>],
+        ) -> Result<wprs_options::Rows, wprs_options::OptionError> {
+            Ok(Vec::new())
+        }
+        fn option_value(
+            &mut self,
+            name: &[u8],
+        ) -> Result<Option<Vec<u8>>, wprs_options::OptionError> {
+            if name == b"blog_charset" {
+                Ok(Some(b"UTF-8".to_vec()))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    fn make_wp_deps(kind: deps::DepsKind, base_url: &str, default_version: &str) -> deps::WpDeps {
+        let mut d = deps::WpDeps::new(kind);
+        d.base_url = text(base_url);
+        d.default_version = text(default_version);
+        d
+    }
+
+    #[test]
+    fn script_concat_settings_defaults_all_false_in_wp_7_2() {
+        let mut ctx = MockScriptsCtx::new();
+        let settings = script_concat_settings(&mut ctx, true).unwrap();
+        assert!(!settings.concatenate_scripts);
+        assert!(!settings.compress_scripts);
+        assert!(!settings.compress_css);
+    }
+
+    #[test]
+    fn wp_deps_get_src_and_get_rtl_src_match_wp_7_2() {
+        let mut ctx = MockScriptsCtx::new();
+
+        // Scripts get_src
+        let mut scripts = make_wp_deps(deps::DepsKind::Scripts, "https://example.org", "7.2");
+        scripts.add(
+            "app",
+            text("/wp-includes/js/app.min.js#frag"),
+            Value::Array(PhpArray::new()),
+            Value::Bool(false),
+            Value::Null,
+        );
+        scripts.add(
+            "alias",
+            Value::Bool(false),
+            Value::Array(PhpArray::new()),
+            Value::Null,
+            Value::Null,
+        );
+        assert_eq!(
+            String::from_utf8(scripts.get_src(&mut ctx, "app").unwrap()).unwrap(),
+            "https://example.org/wp-includes/js/app.min.js?ver=7.2#frag"
+        );
+        assert!(scripts.get_src(&mut ctx, "alias").unwrap().is_empty());
+        assert!(scripts.get_src(&mut ctx, "missing").unwrap().is_empty());
+
+        // Styles get_src & get_rtl_src
+        let mut styles = make_wp_deps(deps::DepsKind::Styles, "https://example.org", "7.2");
+        styles.add(
+            "admin",
+            text("/wp-admin/css/admin.min.css"),
+            Value::Array(PhpArray::new()),
+            Value::Bool(false),
+            Value::Null,
+        );
+        styles.add_data("admin", &text("rtl"), text("replace"));
+        styles.add_data("admin", &text("suffix"), text(".min"));
+
+        styles.add(
+            "custom-rtl",
+            text("/wp-admin/css/custom.css"),
+            Value::Array(PhpArray::new()),
+            text("1.0"),
+            Value::Null,
+        );
+        styles.add_data(
+            "custom-rtl",
+            &text("rtl"),
+            text("/wp-admin/css/custom-custom-rtl.css"),
+        );
+
+        assert_eq!(
+            String::from_utf8(styles.get_src(&mut ctx, "admin").unwrap()).unwrap(),
+            "https://example.org/wp-admin/css/admin.min.css?ver=7.2"
+        );
+        // LTR returns None for get_rtl_src.
+        assert_eq!(styles.get_rtl_src(&mut ctx, "admin").unwrap(), None);
+
+        // RTL resolves suffix replacement and custom URL.
+        styles.text_direction = "rtl".to_string();
+        assert_eq!(
+            String::from_utf8(styles.get_rtl_src(&mut ctx, "admin").unwrap().unwrap()).unwrap(),
+            "https://example.org/wp-admin/css/admin-rtl.min.css?ver=7.2"
+        );
+        assert_eq!(
+            String::from_utf8(styles.get_rtl_src(&mut ctx, "custom-rtl").unwrap().unwrap())
+                .unwrap(),
+            "https://example.org/wp-admin/css/custom-custom-rtl.css?ver=1.0"
+        );
+        assert_eq!(styles.get_rtl_src(&mut ctx, "missing").unwrap(), None);
+
+        // Dependencies::get_src (lightweight registry)
+        let mut light = Dependencies::new(
+            Kind::Scripts,
+            "https://example.org",
+            "7.2",
+            &["/wp-includes/js/"],
+        );
+        light.add(Dependency::new(
+            "foo",
+            Some("/wp-includes/js/foo.js#top"),
+            &[],
+            Ver::Default,
+            false,
+        ));
+        light.add(Dependency::new("alias", None, &["foo"], Ver::Null, false));
+        assert_eq!(
+            light.get_src(&mut ctx, "foo").unwrap(),
+            "https://example.org/wp-includes/js/foo.js?ver=7.2#top"
+        );
+        assert_eq!(light.get_src(&mut ctx, "alias").unwrap(), "");
+        assert_eq!(light.get_src(&mut ctx, "missing").unwrap(), "");
+    }
+
+    #[test]
+    fn script_modules_loadable_ids_and_missing_script_deps_match_wp_7_2() {
+        let mut ctx = MockScriptsCtx::new();
+        let mut mods = module_registry::WpScriptModules::new();
+        let empty = Value::Array(PhpArray::new());
+        mods.register(
+            "@wordpress/dep-a",
+            "https://example.org/dep-a.js",
+            &empty,
+            text("1.0"),
+            &empty,
+        );
+        let mut enqueued_deps = PhpArray::new();
+        enqueued_deps.insert(Key::Int(0), text("@wordpress/dep-a"));
+        mods.register(
+            "@wordpress/enqueued",
+            "https://example.org/enqueued.js",
+            &Value::Array(enqueued_deps),
+            text("1.0"),
+            &empty,
+        );
+        mods.register(
+            "@wordpress/classic-dep",
+            "https://example.org/classic-dep.js",
+            &empty,
+            text("1.0"),
+            &empty,
+        );
+        mods.enqueue(
+            "@wordpress/enqueued",
+            "",
+            &empty,
+            Value::Bool(false),
+            &empty,
+        );
+
+        let mut scripts = make_wp_deps(deps::DepsKind::Scripts, "https://example.org", "7.2");
+        scripts.add(
+            "wp-upload-media",
+            text("/wp-includes/js/dist/upload-media.min.js"),
+            Value::Array(PhpArray::new()),
+            text("1.0"),
+            Value::Int(1),
+        );
+        let mut mod_deps = PhpArray::new();
+        mod_deps.insert(Key::Int(0), text("@wordpress/classic-dep"));
+        mod_deps.insert(Key::Int(1), text("@wordpress/unregistered-mod"));
+        scripts.add_data(
+            "wp-upload-media",
+            &text("module_dependencies"),
+            Value::Array(mod_deps),
+        );
+        scripts.enqueue(&["wp-upload-media".into()]);
+
+        // Enqueued modules come first, followed by import map (including classic script module_dependencies).
+        let loadable = mods
+            .get_loadable_script_module_ids(&mut ctx, Some(&scripts), "7.2")
+            .unwrap();
+        assert_eq!(loadable[0], "@wordpress/enqueued");
+        assert!(loadable.contains(&"@wordpress/dep-a".to_string()));
+        assert!(loadable.contains(&"@wordpress/classic-dep".to_string()));
+        assert_eq!(
+            mods.get_translation_module_ids(&mut ctx, Some(&scripts), "7.2")
+                .unwrap(),
+            loadable
+        );
+
+        // Missing module dependencies on classic scripts are recorded once without duplicate warnings.
+        let first = mods.record_missing_script_module_dependencies(&scripts);
+        assert_eq!(
+            first,
+            vec![(
+                "wp-upload-media".to_string(),
+                vec!["@wordpress/unregistered-mod".to_string()]
+            )]
+        );
+        assert_eq!(
+            mods.scripts_with_missing_module_dependencies(),
+            &["wp-upload-media".to_string()]
+        );
+        let second = mods.record_missing_script_module_dependencies(&scripts);
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn wp_7_2_script_modules_and_asset_registry_data_valid() {
+        // Verify all 42 WP 7.2 script modules loaded from script-modules.json.
+        let all_modules = modules::registry();
+        assert_eq!(all_modules.len(), 42);
+        for required in [
+            "@wordpress/block-library/cover/view",
+            "@wordpress/block-library/tabs/view",
+            "@wordpress/block-library/video/view",
+            "@wordpress/core-actions/page",
+            "@wordpress/core-actions/post_type_supports",
+            "@wordpress/core-actions/wp_block",
+            "@wordpress/core-actions/wp_template_part",
+            "@wordpress/core-fields/attachment",
+            "@wordpress/core-fields/page",
+            "@wordpress/core-fields/post_type_supports",
+            "@wordpress/core-fields/root_site",
+            "@wordpress/core-fields/wp_block",
+            "@wordpress/core-fields/wp_template",
+            "@wordpress/core-fields/wp_template_part",
+            "@wordpress/dashboard-init",
+            "@wordpress/video-conversion/loader",
+            "@wordpress/video-conversion/worker",
+            "@wordpress/vips/loader",
+            "@wordpress/vips/worker",
+            "@wordpress/widget-primitives",
+        ] {
+            assert!(
+                modules::get(required).is_some(),
+                "missing WP 7.2 script module {required}"
+            );
+        }
+        assert!(
+            modules::get("@wordpress/block-library/cover/view")
+                .unwrap()
+                .in_footer
+        );
+        assert_eq!(
+            modules::get("@wordpress/block-library/cover/view")
+                .unwrap()
+                .fetchpriority,
+            "low"
+        );
+        assert!(
+            !modules::get("@wordpress/core-fields/page")
+                .unwrap()
+                .in_footer
+        );
+
+        // Verify asset-registry.json is bumped to 7.2 and registers the 3 new media upload handles.
+        let ar: serde_json::Value =
+            serde_json::from_str(defaults::ASSET_REGISTRY_JSON).expect("valid asset-registry.json");
+        assert_eq!(ar["version"].as_str(), Some("7.2"));
+        for handle in [
+            "media-upload-pipeline",
+            "media-frame-upload",
+            "media-new-upload",
+        ] {
+            assert!(
+                ar["scripts"].get(handle).is_some(),
+                "missing WP 7.2 script handle {handle}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefetch_admin_assets_matches_wp_7_2() {
+        let mut ctx = MockScriptsCtx::new();
+
+        // Login screen targeting admin root prefetches login scripts + styles.
+        let login = prefetch::PrefetchScreen::Login {
+            admin_url: "https://example.org/wp-admin/",
+            next_screen: "https://example.org/wp-admin/",
+            use_block_editor: true,
+        };
+        let (_, s_roots, st_roots) = prefetch::resolve_prefetch_roots(&login).unwrap();
+        assert_eq!(s_roots, prefetch::LOGIN_SCRIPT_ROOTS);
+        assert_eq!(st_roots, prefetch::LOGIN_STYLE_ROOTS);
+
+        // Login targeting post-new.php also includes block editor styles.
+        let login_editor = prefetch::PrefetchScreen::Login {
+            admin_url: "https://example.org/wp-admin/",
+            next_screen: "https://example.org/wp-admin/post-new.php",
+            use_block_editor: true,
+        };
+        let (_, _, ed_styles) = prefetch::resolve_prefetch_roots(&login_editor).unwrap();
+        assert!(ed_styles.contains(&"wp-edit-post"));
+
+        // Off-host or non-admin redirect returns None.
+        assert!(
+            prefetch::resolve_prefetch_roots(&prefetch::PrefetchScreen::Login {
+                admin_url: "https://example.org/wp-admin/",
+                next_screen: "https://other.org/wp-admin/",
+                use_block_editor: true,
+            })
+            .is_none()
+        );
+        assert!(
+            prefetch::resolve_prefetch_roots(&prefetch::PrefetchScreen::Login {
+                admin_url: "https://example.org/wp-admin/",
+                next_screen: "https://example.org/about/",
+                use_block_editor: true,
+            })
+            .is_none()
+        );
+
+        // Dashboard prefetches only block editor styles (no scripts) when user can edit posts.
+        let dash = prefetch::PrefetchScreen::Admin {
+            screen_base: "dashboard",
+            post_type: "post",
+            can_edit_posts: true,
+            admin_url: "https://example.org/wp-admin/",
+            use_block_editor: true,
+        };
+        let (_, dash_scripts, dash_styles) = prefetch::resolve_prefetch_roots(&dash).unwrap();
+        assert!(dash_scripts.is_empty());
+        assert_eq!(dash_styles, prefetch::BLOCK_EDITOR_STYLE_ROOTS);
+
+        // Collect & render with exclusion of current-screen handles and RTL replace.
+        let mut scripts = make_wp_deps(deps::DepsKind::Scripts, "https://example.org", "7.2");
+        let mut jquery_deps = PhpArray::new();
+        jquery_deps.insert(Key::Int(0), text("jquery-core"));
+        scripts.add(
+            "jquery",
+            Value::Bool(false),
+            Value::Array(jquery_deps),
+            text("3.7.1"),
+            Value::Null,
+        );
+        scripts.add(
+            "jquery-core",
+            text("/wp-includes/js/jquery/jquery.min.js"),
+            Value::Array(PhpArray::new()),
+            text("3.7.1"),
+            Value::Null,
+        );
+        scripts.add(
+            "utils",
+            text("/wp-includes/js/utils.min.js"),
+            Value::Array(PhpArray::new()),
+            Value::Bool(false),
+            Value::Null,
+        );
+        // Mark `utils` already queued on current screen -> must be excluded from prefetch.
+        scripts.enqueue(&["utils".into()]);
+
+        let mut styles = make_wp_deps(deps::DepsKind::Styles, "https://example.org", "7.2");
+        styles.text_direction = "rtl".into();
+        styles.add(
+            "buttons",
+            text("/wp-includes/css/buttons.min.css"),
+            Value::Array(PhpArray::new()),
+            Value::Bool(false),
+            Value::Null,
+        );
+        styles.add_data("buttons", &text("rtl"), text("replace"));
+        styles.add_data("buttons", &text("suffix"), text(".min"));
+
+        let res = prefetch::collect_admin_prefetch_resources(
+            &mut ctx,
+            &scripts,
+            &styles,
+            &["jquery", "utils"],
+            &["buttons"],
+        )
+        .unwrap();
+        assert_eq!(
+            res,
+            vec![
+                prefetch::PrefetchResource {
+                    href: "https://example.org/wp-includes/js/jquery/jquery.min.js?ver=3.7.1"
+                        .into(),
+                    r#as: "script".into(),
+                },
+                prefetch::PrefetchResource {
+                    href: "https://example.org/wp-includes/css/buttons-rtl.min.css?ver=7.2".into(),
+                    r#as: "style".into(),
+                },
+            ]
+        );
+
+        let html =
+            String::from_utf8(prefetch::render_prefetch_html(&mut ctx, &res).unwrap()).unwrap();
+        assert!(html.contains(
+            "<link rel='prefetch' href='https://example.org/wp-includes/js/jquery/jquery.min.js?ver=3.7.1' as='script' />"
+        ));
+        assert!(html.contains(
+            "<link rel='prefetch' href='https://example.org/wp-includes/css/buttons-rtl.min.css?ver=7.2' as='style' />"
+        ));
+        assert!(html.contains("//# sourceURL=wp_prefetch_admin_assets"));
+    }
+
+    #[test]
+    fn bundled_ipsum_theme_json_and_structure_are_valid() {
+        let ipsum_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wp-content/themes/ipsum");
+        assert!(ipsum_dir.join("style.css").is_file());
+        assert!(ipsum_dir.join("style.min.css").is_file());
+        assert!(ipsum_dir.join("screenshot.jpg").is_file());
+
+        let style_css = std::fs::read_to_string(ipsum_dir.join("style.css")).unwrap();
+        assert!(style_css.contains("Theme Name: Ipsum"));
+        assert!(style_css.contains("Requires at least: 7.2"));
+
+        let theme_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(ipsum_dir.join("theme.json")).unwrap())
+                .expect("ipsum theme.json must be valid JSON");
+        assert_eq!(theme_json["version"].as_u64(), Some(3));
+
+        // Verify all 7 time-of-day color variations parse as valid JSON.
+        let color_files = [
+            "01-blue-hour.json",
+            "02-sunrise.json",
+            "03-morning.json",
+            "04-high-noon.json",
+            "05-golden-hour.json",
+            "06-evening.json",
+            "07-after-hours.json",
+        ];
+        for file in color_files {
+            let path = ipsum_dir.join("styles/colors").join(file);
+            let doc: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                    .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+            assert_eq!(doc["version"].as_u64(), Some(3));
+        }
+
+        // Verify every JSON under styles/ parses cleanly.
+        for subdir in ["blocks", "colors", "typography"] {
+            let dir = ipsum_dir.join("styles").join(subdir);
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    let _: serde_json::Value =
+                        serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                            .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+                }
+            }
+        }
+
+        // Verify all 57 patterns are static HTML with no remaining PHP tags.
+        let mut pattern_count = 0usize;
+        for entry in std::fs::read_dir(ipsum_dir.join("patterns")).unwrap() {
+            let path = entry.unwrap().path();
+            assert_eq!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("html"),
+                "unexpected non-html pattern {}",
+                path.display()
+            );
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !content.contains("<?php"),
+                "leftover PHP in {}",
+                path.display()
+            );
+            pattern_count += 1;
+        }
+        assert_eq!(pattern_count, 57);
     }
 }

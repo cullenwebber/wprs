@@ -3,7 +3,7 @@
 //! `wp-admin/includes/credits.php`, and
 //! `wp-admin/includes/translation-install.php`.
 //!
-//! Ported from pinned WordPress 7.1.4 (29 symbols total):
+//! Ported from pinned WordPress 7.2 (29 symbols total):
 //! - `WP_Privacy_Policy_Content` (6): `__construct`, `add`,
 //!   `add_suggested_content`, `_policy_page_updated`,
 //!   `policy_text_changed_notice`, `notice`.
@@ -881,7 +881,7 @@ pub fn wp_credits<C: UpgradeDbContext>(
     version: &str,
     locale: &str,
 ) -> Result<Value, ModelError> {
-    let ver = if version.is_empty() { "7.1.4" } else { version };
+    let ver = if version.is_empty() { "7.2" } else { version };
     let loc = if locale.is_empty() { "en_US" } else { locale };
     let results = site_transients::get(ctx, &format!("wordpress_credits_{loc}"))?;
     if let Value::Array(arr) = &results

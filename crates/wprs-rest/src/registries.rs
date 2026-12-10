@@ -124,7 +124,8 @@ fn require_bundled_theme<C: RestContext>(
     let categories = match wprs_options::get(ctx, "stylesheet", None)? {
         Value::String(s) if s == b"twentytwentyfive" => TWENTY_TWENTY_FIVE_CATEGORIES,
         Value::String(s) if s == b"twentytwentyfour" => TWENTY_TWENTY_FOUR_CATEGORIES,
-        Value::String(s) if s == b"twentytwentythree" => &[],
+        Value::String(s) if s == b"twentytwentythree" || s == b"ipsum" => &[],
+        _ if ctx.theme_state().dropin_stylesheet.is_some() => &[],
         _ => return unsupported("registries of themes other than the bundled block themes"),
     };
     require_english(ctx)?;

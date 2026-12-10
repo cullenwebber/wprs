@@ -12,7 +12,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const WP_VERSION: &str = "7.1.4";
+const WP_VERSION: &str = "7.2";
 
 const BLOCK_CATEGORY: Param = Param {
     name: "category",

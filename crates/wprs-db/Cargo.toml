@@ -22,7 +22,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 md-5 = { version = "0.10", optional = true }
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "rustls-tls-ring"], optional = true }
 regex = { version = "1", optional = true }
-rusqlite = { version = "0.32", features = ["bundled", "functions"], optional = true }
+rusqlite = { version = "0.32", features = ["bundled", "functions", "backup"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 serde.workspace = true
 sha2 = { version = "0.10", optional = true }

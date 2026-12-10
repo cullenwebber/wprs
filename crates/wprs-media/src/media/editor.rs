@@ -355,7 +355,7 @@ pub fn supports_mime_type(mime: &str) -> bool {
 
 /// `wp_show_heic_upload_error( $plupload_settings )` (`wp-includes/media.php`).
 ///
-/// In WordPress 7.1.4 this checks `wp_image_editor_supports( array( 'mime_type' => 'image/heic' ) )`
+/// In WordPress 7.2 this checks `wp_image_editor_supports( array( 'mime_type' => 'image/heic' ) )`
 /// and assigns to an unused local `$plupload_init['heic_upload_error'] = true`,
 /// returning `$plupload_settings` unchanged.
 pub fn wp_show_heic_upload_error<T>(plupload_settings: T) -> T {
@@ -392,6 +392,35 @@ fn split_path_dir_stem_ext(filename: &str) -> (String, String, String) {
     (dir, stem.to_string(), ext.to_string())
 }
 
+const MAX_DECODE_DIMENSION: u32 = 16_384;
+const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_RESIZE_DIMENSION: i64 = 16_384;
+const MAX_RESIZE_PIXELS: i64 = 64_000_000;
+
+fn load_image_bounded(data: &[u8]) -> Result<::image::DynamicImage, MediaError> {
+    let mut reader = ::image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .map_err(|e| MediaError::Io(e.to_string()))?;
+    let mut limits = ::image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    reader.decode().map_err(|e| MediaError::Io(e.to_string()))
+}
+
+fn validate_resize_target(w: i64, h: i64) -> Result<(u32, u32), MediaError> {
+    if w <= 0
+        || h <= 0
+        || w > MAX_RESIZE_DIMENSION
+        || h > MAX_RESIZE_DIMENSION
+        || w.saturating_mul(h) > MAX_RESIZE_PIXELS
+    {
+        return Err(MediaError::Io("image_resize_dimensions_exceeded".into()));
+    }
+    Ok((w as u32, h as u32))
+}
+
 impl Editor {
     /// `WP_Image_Editor::test()` for the built-in Rust image editor.
     pub fn test() -> bool {
@@ -399,7 +428,7 @@ impl Editor {
     }
 
     pub fn load(file: &Path, data: &[u8], mime: &'static str) -> Result<Self, MediaError> {
-        let image = ::image::load_from_memory(data).map_err(|e| MediaError::Io(e.to_string()))?;
+        let image = load_image_bounded(data)?;
         let size = Some((i64::from(image.width()), i64::from(image.height())));
         Ok(Self {
             file: file.to_path_buf(),
@@ -549,9 +578,8 @@ impl Editor {
             "FILTER_LANCZOS" | "FILTER_SINC" => ::image::imageops::FilterType::Lanczos3,
             _ => ::image::imageops::FilterType::Triangle,
         };
-        self.image = self
-            .image
-            .resize_exact(dst_w as u32, dst_h as u32, filter_type);
+        let (tw, th) = validate_resize_target(dst_w, dst_h)?;
+        self.image = self.image.resize_exact(tw, th, filter_type);
         if self.mime == "image/jpeg" {
             self.imagick_options
                 .insert("jpeg:fancy-upsampling".into(), "off".into());
@@ -609,7 +637,7 @@ impl Editor {
             self.imagick_options
                 .insert("pdf:use-cropbox".into(), use_cropbox.to_string());
             if let Ok(bytes) = std::fs::read(&self.file)
-                && let Ok(img) = ::image::load_from_memory(&bytes)
+                && let Ok(img) = load_image_bounded(&bytes)
             {
                 let size = Some((i64::from(img.width()), i64::from(img.height())));
                 self.image = img;
@@ -711,10 +739,9 @@ impl Editor {
     /// `WP_Image_Editor::get_mime_type( $extension = null )`.
     pub fn get_mime_type(extension: Option<&str>) -> Option<&'static str> {
         let ext = extension.filter(|e| !e.is_empty() && *e != "0")?;
-        let ext_lower = ext.to_ascii_lowercase();
         crate::mime::MIME_TYPES
             .iter()
-            .find(|(key, _)| key.to_ascii_lowercase().contains(&ext_lower))
+            .find(|(key, _)| key.split('|').any(|alt| alt.eq_ignore_ascii_case(ext)))
             .map(|(_, mime)| *mime)
     }
 
@@ -930,6 +957,22 @@ impl Editor {
         Ok(bytes)
     }
 
+    /// `WP_Image_Editor::make_image()` stream path (`@since 7.2.0`):
+    /// encodes the image and writes all bytes to `writer`, flushing the stream.
+    /// Returns `Err(MediaError::Io(_))` if the image cannot be fully written or flushed.
+    pub fn make_image_to_writer<W: std::io::Write>(
+        &self,
+        writer: &mut W,
+        image: &::image::DynamicImage,
+        mime: &'static str,
+    ) -> Result<Vec<u8>, MediaError> {
+        let io = |e: &dyn std::fmt::Display| MediaError::Io(e.to_string());
+        let bytes = Self::encode_image(image, mime, self.effective_quality(mime))?;
+        writer.write_all(&bytes).map_err(|e| io(&e))?;
+        writer.flush().map_err(|e| io(&e))?;
+        Ok(bytes)
+    }
+
     fn save(&self, image: &::image::DynamicImage, path: &Path) -> Result<Saved, MediaError> {
         let bytes = self.make_image(path, image, self.mime)?;
         let file = path
@@ -1057,7 +1100,14 @@ impl Editor {
     /// WP_Image_Editor::flip( $horz, $vert ): flip along horizontal axis
     /// (vertical mirror) for `horz`, along vertical axis (horizontal mirror)
     /// for `vert`.
+    ///
+    /// Matches WordPress 7.2 (`WP_Image_Editor_GD::flip`, Trac #66113): resets
+    /// resolution to 96x96 DPI and disables interlacing even when neither axis
+    /// is flipped, so a flip gives the same result as `rotate()`, `crop()`, and
+    /// `resize()`.
     pub fn flip(&mut self, horz: bool, vert: bool) {
+        self.resolution = Some((96, 96));
+        self.progressive = false;
         if horz {
             self.image = self.image.flipv();
         }
@@ -1079,15 +1129,21 @@ impl Editor {
         src_abs: bool,
     ) -> Result<(), MediaError> {
         if src_abs {
-            src_w -= src_x;
-            src_h -= src_y;
+            src_w = src_w
+                .checked_sub(src_x)
+                .ok_or_else(|| MediaError::Io("image_crop_error".into()))?;
+            src_h = src_h
+                .checked_sub(src_y)
+                .ok_or_else(|| MediaError::Io("image_crop_error".into()))?;
         }
+        let end_x = src_x.checked_add(src_w);
+        let end_y = src_y.checked_add(src_h);
         if src_x < 0
             || src_y < 0
             || src_w <= 0
             || src_h <= 0
-            || src_x + src_w > self.width()
-            || src_y + src_h > self.height()
+            || end_x.is_none_or(|x| x > self.width())
+            || end_y.is_none_or(|y| y > self.height())
         {
             return Err(MediaError::Io("image_crop_error".into()));
         }
@@ -1097,11 +1153,8 @@ impl Editor {
         if dst_w.is_some_and(|w| w > 0) || dst_h.is_some_and(|h| h > 0) {
             let dw = dst_w.filter(|&w| w > 0).unwrap_or(src_w);
             let dh = dst_h.filter(|&h| h > 0).unwrap_or(src_h);
-            image = image.resize_exact(
-                dw as u32,
-                dh as u32,
-                ::image::imageops::FilterType::Triangle,
-            );
+            let (tw, th) = validate_resize_target(dw, dh)?;
+            image = image.resize_exact(tw, th, ::image::imageops::FilterType::Triangle);
         }
         self.image = image;
         self.update_size(None, None);
@@ -1227,7 +1280,13 @@ impl Editor {
     /// WP_Image_Editor_Imagick::crop( $x, $y, $w, $h ) without a
     /// destination size, inside the image.
     pub fn cropped(self, x: i64, y: i64, w: i64, h: i64) -> Result<Editor, MediaError> {
-        if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > self.width() || y + h > self.height() {
+        if x < 0
+            || y < 0
+            || w <= 0
+            || h <= 0
+            || x.checked_add(w).is_none_or(|ex| ex > self.width())
+            || y.checked_add(h).is_none_or(|ey| ey > self.height())
+        {
             return Err(MediaError::Unsupported("crops outside the image".into()));
         }
         let image = self.image.crop_imm(x as u32, y as u32, w as u32, h as u32);
@@ -1453,6 +1512,89 @@ mod tests {
         // stream with unsupported MIME falls back to default_mime_type (image/jpeg).
         let (fallback_mime, _) = editor.stream(Some("image/bmp")).unwrap();
         assert_eq!(fallback_mime, "image/jpeg");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mime_lookup_requires_exact_extension_and_crop_checks_overflow() {
+        assert_eq!(Editor::get_mime_type(Some("g")), None);
+        assert_eq!(Editor::get_mime_type(Some("jpg")), Some("image/jpeg"));
+
+        let dir = std::env::temp_dir().join("wprs-editor-overflow-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("tiny.png");
+        let img = ::image::DynamicImage::new_rgb8(16, 16);
+        let bytes = Editor::encode_image(&img, "image/png", 82).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        let mut editor = Editor::load(&file, &bytes, "image/png").unwrap();
+        assert!(editor.crop(i64::MAX, 0, 10, 10, None, None, false).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flip_resets_resolution_and_interlace_and_stream_write_checks_errors() {
+        struct FailingWriter {
+            fail_on_flush: bool,
+        }
+        impl std::io::Write for FailingWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.fail_on_flush {
+                    Ok(buf.len())
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "short stream write",
+                    ))
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.fail_on_flush {
+                    Err(std::io::Error::other("stream flush failed"))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join("wprs-editor-7-2-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("tiny.png");
+        let img = ::image::DynamicImage::new_rgb8(8, 8);
+        let bytes = Editor::encode_image(&img, "image/png", 82).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        let mut editor = Editor::load(&file, &bytes, "image/png").unwrap();
+
+        editor.resolution = Some((300, 300));
+        editor.progressive = true;
+        // Even a no-op flip resets resolution to 96x96 and disables interlacing (Trac #66113).
+        editor.flip(false, false);
+        assert_eq!(editor.resolution(), Some((96, 96)));
+        assert!(!editor.progressive());
+
+        // Stream write failure and flush failure both return Err (WP 7.2 make_image).
+        let mut short_w = FailingWriter {
+            fail_on_flush: false,
+        };
+        assert!(
+            editor
+                .make_image_to_writer(&mut short_w, &img, "image/png")
+                .is_err()
+        );
+        let mut flush_w = FailingWriter {
+            fail_on_flush: true,
+        };
+        assert!(
+            editor
+                .make_image_to_writer(&mut flush_w, &img, "image/png")
+                .is_err()
+        );
+        let mut ok_buf = Vec::new();
+        let written = editor
+            .make_image_to_writer(&mut ok_buf, &img, "image/png")
+            .unwrap();
+        assert_eq!(written, ok_buf);
+        assert!(!written.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -6,6 +6,69 @@ pub fn file(theme: &str, kind: &str, slug: &str) -> Option<&'static str> {
     crate::bundled::by_stylesheet(theme).and_then(|theme| (theme.file)(kind, slug))
 }
 
+pub(crate) fn ipsum(kind: &str, slug: &str) -> Option<&'static str> {
+    match (kind, slug) {
+        ("wp_template", "404") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/404.html"
+        )),
+        ("wp_template", "archive-sidebar") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/archive-sidebar.html"
+        )),
+        ("wp_template", "archive") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/archive.html"
+        )),
+        ("wp_template", "index-sidebar") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/index-sidebar.html"
+        )),
+        ("wp_template", "index") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/index.html"
+        )),
+        ("wp_template", "page-no-title") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/page-no-title.html"
+        )),
+        ("wp_template", "page-sidebar") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/page-sidebar.html"
+        )),
+        ("wp_template", "page") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/page.html"
+        )),
+        ("wp_template", "search") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/search.html"
+        )),
+        ("wp_template", "single-sidebar") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/single-sidebar.html"
+        )),
+        ("wp_template", "single") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/templates/single.html"
+        )),
+        ("wp_template_part", "footer-wide") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/footer-wide.html"
+        )),
+        ("wp_template_part", "footer") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/footer.html"
+        )),
+        ("wp_template_part", "header-collapsed") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/header-collapsed.html"
+        )),
+        ("wp_template_part", "header-sticky") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/header-sticky.html"
+        )),
+        ("wp_template_part", "header") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/header.html"
+        )),
+        ("wp_template_part", "navigation-overlay") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/navigation-overlay.html"
+        )),
+        ("wp_template_part", "search-bar") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/search-bar.html"
+        )),
+        ("wp_template_part", "sidebar") => Some(include_str!(
+            "../../../wp-content/themes/ipsum/parts/sidebar.html"
+        )),
+        _ => None,
+    }
+}
+
 pub(crate) fn twentytwentyfive(kind: &str, slug: &str) -> Option<&'static str> {
     match (kind, slug) {
         ("wp_template", "404") => Some(include_str!(

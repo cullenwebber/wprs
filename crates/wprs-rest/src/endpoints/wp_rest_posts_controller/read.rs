@@ -58,15 +58,28 @@ pub(crate) struct PostType {
     /// WP_REST_Blocks_Controller: raw-only title/content and
     /// wp_pattern_sync_status lifted out of meta.
     pub synced_pattern: bool,
+    /// A plugin-registered type: its registration (supports, taxonomies).
+    pub registered: Option<&'static crate::RegisteredPostType>,
 }
 impl PostType {
     /// post_type_supports( 'excerpt' ) and ( 'custom-fields' ): every ported
     /// type but wp_navigation (title, editor and revisions only).
     pub(crate) fn excerpt(&self) -> bool {
-        self.name != "wp_navigation"
+        match self.registered {
+            Some(registered) => registered.supports.iter().any(|f| f == "excerpt"),
+            None => self.name != "wp_navigation",
+        }
     }
     pub(crate) fn custom_fields(&self) -> bool {
-        self.name != "wp_navigation"
+        match self.registered {
+            Some(registered) => registered.supports.iter().any(|f| f == "custom-fields"),
+            None => self.name != "wp_navigation",
+        }
+    }
+    /// post_type_supports( $name, $feature ) for a plugin-registered type.
+    pub(crate) fn registered_supports(&self, feature: &str) -> bool {
+        self.registered
+            .is_some_and(|registered| registered.supports.iter().any(|f| f == feature))
     }
 }
 pub(crate) const POST: PostType = PostType {
@@ -85,6 +98,7 @@ pub(crate) const POST: PostType = PostType {
     comments: true,
     viewable: true,
     synced_pattern: false,
+    registered: None,
 };
 pub(crate) const PAGE: PostType = PostType {
     name: "page",
@@ -98,6 +112,7 @@ pub(crate) const PAGE: PostType = PostType {
     comments: true,
     viewable: true,
     synced_pattern: false,
+    registered: None,
 };
 /// The wp_block (synced pattern) post type, for its collection's checks.
 pub(crate) const WP_BLOCK: PostType = PostType {
@@ -112,6 +127,7 @@ pub(crate) const WP_BLOCK: PostType = PostType {
     comments: false,
     viewable: false,
     synced_pattern: true,
+    registered: None,
 };
 /// The site editor's post types (internal, not viewable).
 pub(crate) const fn site_type(
@@ -132,6 +148,7 @@ pub(crate) const fn site_type(
         comments: false,
         viewable: false,
         synced_pattern: false,
+        registered: None,
     }
 }
 pub(crate) const WP_GLOBAL_STYLES: PostType = site_type(
@@ -175,6 +192,7 @@ pub(crate) const ATTACHMENT: PostType = PostType {
     comments: true,
     viewable: true,
     synced_pattern: false,
+    registered: None,
 };
 
 /// A term attached to a post, in wp_get_object_terms name order.
@@ -463,7 +481,7 @@ pub(crate) fn get_item_permission<C: RestContext>(
     }
     // get_query_params()['password']: a non-empty password must match.
     if let Some(password) = request_password(q)?
-        && password != field(&post, "post_password")
+        && !wprs_auth::cookie::constant_time_eq(&password, &field(&post, "post_password"))
     {
         return Ok(Err(RestErrorResponse {
             code: "rest_post_incorrect_password",
@@ -782,7 +800,9 @@ fn prepare_item<C: RestContext + 'static>(
     // check_password_required with the post marked as checked.
     let password_filter = protected
         && ((edit && crate::can(ctx, b"edit_post", &[Value::Int(id)])?)
-            || q_password.is_some_and(|p| p == field(post, "post_password").as_slice()));
+            || q_password.is_some_and(|p| {
+                wprs_auth::cookie::constant_time_eq(p, field(post, "post_password").as_slice())
+            }));
     if password_filter {
         ctx.hooks().add(
             "post_password_required",
@@ -797,7 +817,8 @@ fn prepare_item<C: RestContext + 'static>(
     if ty.media {
         crate::media::install_prepend_attachment(ctx);
     }
-    let rendered_content = if content::post_password_required(ctx, post) {
+    let pw_required = content::post_password_required(ctx, post);
+    let rendered_content = if pw_required {
         Vec::new()
     } else {
         content::the_content(ctx, &field(post, "post_content"))?
@@ -933,30 +954,30 @@ fn prepare_item<C: RestContext + 'static>(
                 assoc(vec![("rendered", text(&title))])
             },
         ),
-        (
-            "content",
+        ("content", {
+            let exposed_raw: &[u8] = if pw_required { &[] } else { &raw_content };
             if edit && ty.synced_pattern {
                 assoc(vec![
-                    ("raw", text(&raw_content)),
+                    ("raw", text(exposed_raw)),
                     ("protected", Value::Bool(protected)),
                     (
                         "block_version",
-                        Value::Int(i64::from(wprs_blocks::render::has_blocks(&raw_content))),
+                        Value::Int(i64::from(wprs_blocks::render::has_blocks(exposed_raw))),
                     ),
                 ])
             } else if ty.synced_pattern {
                 assoc(vec![
-                    ("raw", text(&raw_content)),
+                    ("raw", text(exposed_raw)),
                     ("protected", Value::Bool(protected)),
                 ])
             } else if edit {
                 assoc(vec![
-                    ("raw", text(&raw_content)),
+                    ("raw", text(exposed_raw)),
                     ("rendered", text(&rendered_content)),
                     ("protected", Value::Bool(protected)),
                     (
                         "block_version",
-                        Value::Int(i64::from(wprs_blocks::render::has_blocks(&raw_content))),
+                        Value::Int(i64::from(wprs_blocks::render::has_blocks(exposed_raw))),
                     ),
                 ])
             } else {
@@ -964,8 +985,8 @@ fn prepare_item<C: RestContext + 'static>(
                     ("rendered", text(&rendered_content)),
                     ("protected", Value::Bool(protected)),
                 ])
-            },
-        ),
+            }
+        }),
         (
             "excerpt",
             if edit {
@@ -1058,7 +1079,20 @@ fn prepare_item<C: RestContext + 'static>(
         && let Value::Array(ref mut map) = body
     {
         for (name, value) in extra_fields {
-            map.insert(Key::from_bytes(name.into_bytes()), value);
+            if name == "meta"
+                && let Value::Array(extra_meta) = value
+            {
+                let meta_key = Key::from_bytes(b"meta".to_vec());
+                if let Some(Value::Array(existing_meta)) = map.get_mut(&meta_key) {
+                    for (mk, mv) in extra_meta.iter() {
+                        existing_meta.insert(mk.clone(), mv.clone());
+                    }
+                } else {
+                    map.insert(meta_key, Value::Array(extra_meta));
+                }
+            } else {
+                map.insert(Key::from_bytes(name.into_bytes()), value);
+            }
         }
     }
     let mut response = RestResponse::new(body);
@@ -1136,12 +1170,7 @@ fn sample_permalink<C: RestContext>(
     ty: &PostType,
     post: &Row,
 ) -> Result<(Vec<u8>, Vec<u8>), RestError> {
-    for name in [
-        "pre_wp_unique_post_slug",
-        "wp_unique_post_slug",
-        "editable_slug",
-        "get_sample_permalink",
-    ] {
+    for name in ["editable_slug", "get_sample_permalink"] {
         require_unhooked(ctx, name)?;
     }
     let id = post_id(post);
@@ -2092,4 +2121,49 @@ pub(crate) fn permissions<C: RestContext>() -> Vec<crate::handlers::Permission<C
             get_item_permission(ctx, &WP_NAVIGATION, c.matched, c.query)
         }),
     ]
+}
+
+/// The write-path descriptor of a plugin-registered post type
+/// (`register_post_type()` this request), interned so it lives as long as
+/// the core descriptors. Core types and unknown names give None.
+pub(crate) fn registered_type<C: crate::RestContext>(
+    ctx: &mut C,
+    name: &[u8],
+) -> Option<&'static PostType> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static INTERNED: OnceLock<Mutex<HashMap<crate::RegisteredPostType, &'static PostType>>> =
+        OnceLock::new();
+    let registered = ctx.registered_post_type(name)?;
+    let mut interned = INTERNED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(ty) = interned.get(&registered) {
+        return Some(ty);
+    }
+    let leak = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+    let taxonomies: Vec<(&'static str, &'static str)> = registered
+        .taxonomies
+        .iter()
+        .map(|taxonomy| (leak(taxonomy), ""))
+        .collect();
+    let info: &'static crate::RegisteredPostType = Box::leak(Box::new(registered.clone()));
+    let supports = |feature: &str| info.supports.iter().any(|f| f == feature);
+    let ty: &'static PostType = Box::leak(Box::new(PostType {
+        name: leak(&info.name),
+        rest_base: "",
+        hierarchical: info.hierarchical,
+        formats: supports("post-formats"),
+        taxonomies: Box::leak(taxonomies.into_boxed_slice()),
+        media: false,
+        author: supports("author"),
+        thumbnail: supports("thumbnail"),
+        comments: supports("comments"),
+        viewable: info.viewable,
+        synced_pattern: false,
+        registered: Some(info),
+    }));
+    interned.insert(registered, ty);
+    Some(ty)
 }

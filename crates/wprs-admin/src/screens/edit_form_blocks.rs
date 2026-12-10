@@ -84,14 +84,9 @@ pub fn build(
     let rest_base = if ty.name == "page" { "pages" } else { "posts" };
     let rest_path = format!("/wp/v2/{rest_base}/{id}");
     // get_stylesheet().
-    let stylesheet = match wprs_theme::classic::loaded(ctx) {
-        Some((stylesheet, _)) => stylesheet,
-        None => {
-            wprs_theme::bundled::active(ctx)
-                .map_err(|e| e.to_string())?
-                .stylesheet
-        }
-    };
+    let stylesheet = wprs_theme::bundled::current(ctx)
+        .map_err(|e| e.to_string())?
+        .0;
     let global_styles_context = if admin.can(ctx, "edit_theme_options")? {
         "edit"
     } else {
@@ -913,6 +908,27 @@ pub fn enqueue_block_editor_assets_with(
         .add_inline_style("global-styles-css-custom-properties", &variables);
     admin.enqueue_style("global-styles-css-custom-properties")?;
     // _wp_enqueue_auto_register_blocks: no core block declares autoRegister.
+    // Enqueue compiled-in plugin block editor scripts when active.
+    if ctx
+        .loaded_plugin_files
+        .iter()
+        .any(|f| f == "wprs-commerce/wprs-commerce.php")
+    {
+        admin.scripts.add(wprs_scripts::Dependency::new(
+            "wprs-commerce-blocks-editor",
+            Some("/wp-content/plugins/wprs-commerce/assets/blocks-editor.js"),
+            &[
+                "wp-blocks",
+                "wp-element",
+                "wp-components",
+                "wp-block-editor",
+                "wp-server-side-render",
+            ],
+            wprs_scripts::Ver::Text("1.0.0".into()),
+            true,
+        ));
+        admin.enqueue_script("wprs-commerce-blocks-editor")?;
+    }
     // The theme's callbacks follow core's.
     let empty = |kind| wprs_scripts::Dependencies::new(kind, "", "", &[]);
     let (mut scripts, mut styles) = (
@@ -1045,7 +1061,10 @@ pub fn editor_registry(ctx: &mut Ctx) -> Result<(Value, Value)> {
         && data["stylesheet"].as_str() != Some(theme.stylesheet)
     {
         if data["stylesheet"].as_str() != Some("twentytwentyfive")
-            || !matches!(theme.stylesheet, "twentytwentyfour" | "twentytwentythree")
+            || !matches!(
+                theme.stylesheet,
+                "twentytwentyfour" | "twentytwentythree" | "ipsum"
+            )
         {
             return unsupported("block editor definitions for another theme");
         }
@@ -1125,6 +1144,14 @@ fn registered_block_styles(
         }
         // Twenty Twenty-Three has no functions.php.
         "twentytwentythree" => {}
+        // ipsum_register_block_styles().
+        "ipsum" => {
+            add("core/code", "evening", "Evening");
+            add("core/site-logo", "sharp", "Sharp");
+            add("core/template-part", "sticky-bottom", "Pinned to Bottom");
+            add("core/search", "outline", "Outline");
+            add("core/post-template", "hover-together", "Row Hover");
+        }
         _ => return unsupported("this theme's registered block styles"),
     }
     for source in theme.partials {

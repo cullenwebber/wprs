@@ -8,7 +8,7 @@
 //! bundle served zero-copy on the Tokio edge at `/__wprs/bundle/<hash>.js` with
 //! `Cache-Control: public, max-age=31536000, immutable`.
 //!
-//! Disabled by default so strict WordPress 7.1.4 HTML parity tests see zero
+//! Disabled by default so strict WordPress 7.2 HTML parity tests see zero
 //! byte differences.
 
 use super::assets::{self, AssetCache};
@@ -431,23 +431,32 @@ fn is_dynamic_inline(open_attrs: &str, code: &[u8]) -> bool {
     const DYNAMIC_MARKERS: &[&[u8]] = &[
         b"nonce",
         b"_wpnonce",
-        b"createNonceMiddleware",
-        b"createPreloadingMiddleware",
-        b"initializeEditor",
-        b"initializeCommandPalette",
-        b"_wpLoadBlockEditor",
-        b"_wpLoadGutenbergEditor",
-        b"wpApiSettings",
-        b"heartbeatSettings",
-        b"_wpMetaBoxUrl",
+        b"createnoncemiddleware",
+        b"createpreloadingmiddleware",
+        b"initializeeditor",
+        b"initializecommandpalette",
+        b"_wploadblockeditor",
+        b"_wploadgutenbergeditor",
+        b"wpapisettings",
+        b"heartbeatsettings",
+        b"_wpmetaboxurl",
         b"post.php",
-        b"serverData",
-        b"userId",
-        b"compressionNonce",
+        b"serverdata",
+        b"userid",
+        b"compressionnonce",
+        b"apikey",
+        b"api_key",
+        b"secret",
+        b"token",
+        b"password",
+        b"session",
+        b"csrf",
+        b"bearer",
     ];
+    let lower = code.to_ascii_lowercase();
     DYNAMIC_MARKERS
         .iter()
-        .any(|marker| wprs_php::contains_bytes(code, marker))
+        .any(|marker| wprs_php::contains_bytes(&lower, marker))
 }
 
 fn extract_local_script_path(src: &str) -> Option<(String, String)> {

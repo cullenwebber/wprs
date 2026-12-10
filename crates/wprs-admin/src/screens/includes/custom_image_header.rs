@@ -304,7 +304,7 @@ pub(crate) fn admin_page(ctx: &mut Ctx, can_edit_theme_options: bool, step_num: 
 
 fn post_meta_present(ctx: &mut Ctx, id: i64, mkey: &str) -> bool {
     let p = ctx.table_prefix().to_owned();
-    let escaped = mkey.replace('\'', "''");
+    let escaped = String::from_utf8_lossy(&wprs_db::esc_sql(mkey.as_bytes())).into_owned();
     ctx.query_column(&format!(
         "SELECT meta_value FROM {p}postmeta WHERE post_id = {id} AND meta_key = '{escaped}' ORDER BY meta_id LIMIT 1"
     ))
@@ -314,7 +314,7 @@ fn post_meta_present(ctx: &mut Ctx, id: i64, mkey: &str) -> bool {
 
 fn delete_post_meta_key(ctx: &mut Ctx, id: i64, mkey: &str) {
     let p = ctx.table_prefix().to_owned();
-    let escaped = mkey.replace('\'', "''");
+    let escaped = String::from_utf8_lossy(&wprs_db::esc_sql(mkey.as_bytes())).into_owned();
     let _ = ctx.query_rows(&format!(
         "DELETE FROM {p}postmeta WHERE post_id = {id} AND meta_key = '{escaped}'"
     ));

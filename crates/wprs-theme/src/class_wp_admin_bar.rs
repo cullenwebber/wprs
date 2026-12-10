@@ -618,16 +618,17 @@ impl WpAdminBar {
                 if bytes.is_empty() || bytes == b"0" {
                     continue;
                 }
-                let escaped = if attr == "onclick" {
-                    esc_js(ctx, &bytes)
+                if attr == "onclick" {
+                    let escaped = esc_js(ctx, &bytes)
                         .map(|v| String::from_utf8_lossy(&v.to_string_bytes()).into_owned())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    out.push_str(&format!(" {attr}=\"{escaped}\""));
                 } else {
-                    esc_attr(ctx, &bytes)
+                    let escaped = esc_attr(ctx, &bytes)
                         .map(|v| String::from_utf8_lossy(&v.to_string_bytes()).into_owned())
-                        .unwrap_or_default()
-                };
-                out.push_str(&format!(" {attr}='{escaped}'"));
+                        .unwrap_or_default();
+                    out.push_str(&format!(" {attr}='{escaped}'"));
+                }
             }
         }
 

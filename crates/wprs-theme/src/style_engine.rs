@@ -16,7 +16,12 @@ fn unsupported<T>(part: impl Into<String>) -> Result<T, ThemeError> {
 enum ValueFunc {
     Individual,
     UrlOrValue,
+    BackgroundClip,
 }
+
+/// `WP_Style_Engine::VALID_BACKGROUND_CLIP_VALUES` (WordPress 7.2).
+pub const VALID_BACKGROUND_CLIP_VALUES: &[&str] =
+    &["border-box", "padding-box", "content-box", "text"];
 
 struct Definition {
     key: &'static str,
@@ -112,6 +117,15 @@ const DEFINITIONS: &[(&str, &[Definition])] = &[
                 GRADIENT_VAR,
                 &[("has-background", None)],
                 None,
+            ),
+            def(
+                "backgroundClip",
+                None,
+                None,
+                &["background", "backgroundClip"],
+                &[],
+                &[],
+                Some(ValueFunc::BackgroundClip),
             ),
         ],
     ),
@@ -403,6 +417,15 @@ const DEFINITIONS: &[(&str, &[Definition])] = &[
                 None,
             ),
             def(
+                "textShadow",
+                Some("text-shadow"),
+                None,
+                &["typography", "textShadow"],
+                &[("text-shadow", "--wp--preset--text-shadow--$slug")],
+                &[("has-$slug-text-shadow", Some("text-shadow"))],
+                None,
+            ),
+            def(
                 "textTransform",
                 Some("text-transform"),
                 None,
@@ -672,6 +695,34 @@ fn css_declarations(
                 } else if let Value::String(_) = value {
                     out.set(default.as_bytes().to_vec(), value.clone());
                 }
+            }
+            return Ok(out);
+        }
+        Some(ValueFunc::BackgroundClip) => {
+            let Value::String(clip) = value else {
+                return Ok(out);
+            };
+            let Ok(clip_str) = std::str::from_utf8(clip) else {
+                return Ok(out);
+            };
+            if !VALID_BACKGROUND_CLIP_VALUES.contains(&clip_str) {
+                return Ok(out);
+            }
+            out.set(b"background-clip".to_vec(), Value::String(clip.clone()));
+            if clip_str == "text" {
+                out.set(
+                    b"-webkit-background-clip".to_vec(),
+                    Value::String(b"text".to_vec()),
+                );
+                out.set(
+                    b"-webkit-text-fill-color".to_vec(),
+                    Value::String(b"transparent".to_vec()),
+                );
+            } else {
+                out.set(
+                    b"-webkit-text-fill-color".to_vec(),
+                    Value::String(b"currentColor".to_vec()),
+                );
             }
             return Ok(out);
         }
@@ -1811,4 +1862,89 @@ pub fn wp_style_engine_get_stylesheet_from_context<C: ProtocolContext>(
         .map(|(_, r)| r.clone())
         .collect();
     compile_stylesheet_from_css_rules(ctx, rules, options)
+}
+
+#[cfg(test)]
+mod wp72_tests {
+    use super::*;
+    use wprs_php::Value;
+
+    #[test]
+    fn parses_text_shadow_preset_and_custom() {
+        let preset_input = Value::from_json(serde_json::json!({
+            "typography": { "textShadow": "var:preset|text-shadow|light" }
+        }));
+        let with_classes = parse_block_styles(&preset_input, true).unwrap();
+        assert_eq!(
+            with_classes.classnames,
+            vec![b"has-light-text-shadow".to_vec()]
+        );
+        assert!(with_classes.declarations.0.is_empty());
+
+        let with_vars = parse_block_styles(&preset_input, false).unwrap();
+        assert_eq!(
+            with_vars.declarations.get(b"text-shadow"),
+            Some(&Value::String(
+                b"var(--wp--preset--text-shadow--light)".to_vec()
+            ))
+        );
+
+        let custom_input = Value::from_json(serde_json::json!({
+            "typography": { "textShadow": "2px 2px 4px rgba(0, 0, 0, 0.4)" }
+        }));
+        let custom = parse_block_styles(&custom_input, true).unwrap();
+        assert!(custom.classnames.is_empty());
+        assert_eq!(
+            custom.declarations.get(b"text-shadow"),
+            Some(&Value::String(b"2px 2px 4px rgba(0, 0, 0, 0.4)".to_vec()))
+        );
+    }
+
+    #[test]
+    fn parses_background_clip_declarations() {
+        let text_clip = Value::from_json(serde_json::json!({
+            "background": { "backgroundClip": "text" }
+        }));
+        let parsed = parse_block_styles(&text_clip, false).unwrap();
+        assert_eq!(
+            parsed.declarations.get(b"background-clip"),
+            Some(&Value::String(b"text".to_vec()))
+        );
+        assert_eq!(
+            parsed.declarations.get(b"-webkit-background-clip"),
+            Some(&Value::String(b"text".to_vec()))
+        );
+        assert_eq!(
+            parsed.declarations.get(b"-webkit-text-fill-color"),
+            Some(&Value::String(b"transparent".to_vec()))
+        );
+
+        let box_clip = Value::from_json(serde_json::json!({
+            "background": { "backgroundClip": "border-box" }
+        }));
+        let parsed_box = parse_block_styles(&box_clip, false).unwrap();
+        assert_eq!(
+            parsed_box.declarations.get(b"background-clip"),
+            Some(&Value::String(b"border-box".to_vec()))
+        );
+        assert_eq!(
+            parsed_box.declarations.get(b"-webkit-background-clip"),
+            None
+        );
+        assert_eq!(
+            parsed_box.declarations.get(b"-webkit-text-fill-color"),
+            Some(&Value::String(b"currentColor".to_vec()))
+        );
+
+        let invalid = Value::from_json(serde_json::json!({
+            "background": { "backgroundClip": "invalid-box" }
+        }));
+        assert!(
+            parse_block_styles(&invalid, false)
+                .unwrap()
+                .declarations
+                .0
+                .is_empty()
+        );
+    }
 }

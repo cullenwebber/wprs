@@ -657,6 +657,7 @@ fn page_cache_coherence_bypass_and_304_etag() {
     );
     let key = PageCacheKey {
         host: "127.0.0.1:8081".into(),
+        is_ssl: false,
         path: "/".into(),
         query: String::new(),
         mobile: false,
@@ -751,6 +752,7 @@ fn page_cache_precompress_gzip_and_borrowed_key_lookup() {
     let cache = PageCache::new(PageCacheConfig::default(), None);
     let key = PageCacheKey {
         host: "example.com".into(),
+        is_ssl: false,
         path: "/".into(),
         query: "p=1".into(),
         mobile: false,
@@ -772,10 +774,23 @@ fn page_cache_precompress_gzip_and_borrowed_key_lookup() {
             epoch,
         )
         .expect("stored");
+    assert!(stored.is_compressible());
+    assert!(
+        !stored.is_gzip_cached(),
+        "gzip must not be compressed eagerly during PageCache::store"
+    );
+    assert!(
+        !stored.is_brotli_cached(),
+        "brotli must not be compressed eagerly during PageCache::store"
+    );
     let gz = stored
-        .gzip
-        .as_ref()
-        .expect("compressible HTML pre-compressed");
+        .get_or_init_gzip()
+        .expect("compressible HTML compressed on demand");
+    assert!(stored.is_gzip_cached());
+    assert!(
+        !stored.is_brotli_cached(),
+        "requesting gzip must leave brotli uninitialized"
+    );
     assert!(gz.len() < stored.body.len());
 
     // Decompress and verify 100% byte-for-byte parity.
@@ -787,6 +802,7 @@ fn page_cache_precompress_gzip_and_borrowed_key_lookup() {
     // Borrowed lookup with mixed-case Host matches without allocating.
     let key_ref = PageCacheKeyRef {
         host: "EXAMPLE.COM",
+        is_ssl: false,
         path: "/",
         query: "p=1",
         mobile: false,
@@ -797,7 +813,7 @@ fn page_cache_precompress_gzip_and_borrowed_key_lookup() {
     match cache.lookup_ref(&key_ref, None) {
         PageCacheLookup::Hit(hit) => {
             assert_eq!(hit.body.as_ref(), html.as_bytes());
-            assert_eq!(hit.gzip.as_ref().map(|b| b.len()), Some(gz.len()));
+            assert_eq!(hit.get_or_init_gzip().map(|b| b.len()), Some(gz.len()));
         }
         other => panic!("expected Hit, got {other:?}"),
     }
@@ -805,6 +821,7 @@ fn page_cache_precompress_gzip_and_borrowed_key_lookup() {
     // Already-encoded or binary responses are NOT pre-compressed.
     let bin_key = PageCacheKey {
         host: "example.com".into(),
+        is_ssl: false,
         path: "/img".into(),
         query: String::new(),
         mobile: false,
@@ -821,8 +838,9 @@ fn page_cache_precompress_gzip_and_borrowed_key_lookup() {
             epoch,
         )
         .expect("stored");
-    assert!(bin.gzip.is_none());
-    assert!(bin.brotli.is_none());
+    assert!(!bin.is_compressible());
+    assert!(bin.get_or_init_gzip().is_none());
+    assert!(bin.get_or_init_brotli().is_none());
 }
 
 #[test]
@@ -888,6 +906,7 @@ fn page_cache_precompress_brotli_and_rfc9110_negotiation() {
     let cache = PageCache::with_epochs(PageCacheConfig::default(), None);
     let key = PageCacheKey {
         host: "example.com".into(),
+        is_ssl: false,
         path: "/".into(),
         query: String::new(),
         mobile: false,
@@ -909,8 +928,21 @@ fn page_cache_precompress_brotli_and_rfc9110_negotiation() {
             stamp,
         )
         .expect("stored");
-    let gz = stored.gzip.as_ref().expect("gzip present");
-    let br = stored.brotli.as_ref().expect("brotli present");
+    assert!(stored.is_compressible());
+    assert!(!stored.is_gzip_cached());
+    assert!(!stored.is_brotli_cached());
+    let br = stored
+        .get_or_init_brotli()
+        .expect("brotli compressed on demand");
+    assert!(stored.is_brotli_cached());
+    assert!(
+        !stored.is_gzip_cached(),
+        "requesting brotli must leave gzip uninitialized"
+    );
+    let gz = stored
+        .get_or_init_gzip()
+        .expect("gzip compressed on demand");
+    assert!(stored.is_gzip_cached());
     assert!(br.len() < stored.body.len());
     assert!(br.len() <= gz.len());
 
@@ -974,6 +1006,7 @@ fn granular_page_cache_invalidation_preserves_unrelated_routes_and_never_serves_
 
     let make_key = |path: &str| PageCacheKey {
         host: "127.0.0.1:8081".into(),
+        is_ssl: false,
         path: path.into(),
         query: String::new(),
         mobile: false,
@@ -1165,6 +1198,7 @@ async fn single_flight_64_concurrent_misses_invoke_producer_once() {
     let cache = Arc::new(PageCache::with_epochs(PageCacheConfig::default(), None));
     let key = PageCacheKey {
         host: "127.0.0.1:8081".into(),
+        is_ssl: false,
         path: "/stampede".into(),
         query: String::new(),
         mobile: false,
@@ -1219,8 +1253,9 @@ async fn single_flight_64_concurrent_misses_invoke_producer_once() {
             .expect("task succeeded");
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body.as_ref(), expected_body.as_bytes());
-        assert!(resp.gzip.is_some());
-        assert!(resp.brotli.is_some());
+        assert!(resp.is_compressible());
+        assert!(resp.get_or_init_gzip().is_some());
+        assert!(resp.get_or_init_brotli().is_some());
         if let Some(etag) = &first_etag {
             assert_eq!(&resp.etag, etag);
         } else {
@@ -1252,6 +1287,7 @@ async fn single_flight_panic_and_non_cacheable_fallback_wake_all_waiters() {
     // and removes the in-flight entry so a later request can populate normally.
     let panic_key = PageCacheKey {
         host: "127.0.0.1:8081".into(),
+        is_ssl: false,
         path: "/panic-route".into(),
         query: String::new(),
         mobile: false,
@@ -1300,6 +1336,7 @@ async fn single_flight_panic_and_non_cacheable_fallback_wake_all_waiters() {
     // Case 2: Leader receives non-cacheable response (Set-Cookie) -> wakes all followers with Bypass.
     let uncacheable_key = PageCacheKey {
         host: "127.0.0.1:8081".into(),
+        is_ssl: false,
         path: "/sets-cookie".into(),
         query: String::new(),
         mobile: false,
@@ -1338,6 +1375,7 @@ async fn single_flight_panic_and_non_cacheable_fallback_wake_all_waiters() {
     // Case 3: Concurrent DB write during leader execution invalidates stamp -> wakes followers with Bypass.
     let race_key = PageCacheKey {
         host: "127.0.0.1:8081".into(),
+        is_ssl: false,
         path: "/race-route".into(),
         query: String::new(),
         mobile: false,
@@ -1603,4 +1641,109 @@ fn query_rows_cache_strict_coherence_nondeterminism_and_isolation() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn temporary_word_in_write_literal_still_invalidates_caches() {
+    use wprs_cache::{PageDepMask, SharedGroup};
+
+    let shared: Arc<dyn PersistentCache> = Arc::new(SharedObjectCache::new(SharedCacheConfig {
+        max_entries: 100,
+        ttl_secs: 60,
+    }));
+    let before_posts = shared.epoch(SharedGroup::Posts);
+    // An UPDATE whose string literal contains "temporary" MUST still invalidate.
+    shared.invalidate_sql(
+        "UPDATE wp_posts SET post_status = 'private', post_content = 'temporary draft' WHERE ID = 1",
+    );
+    assert_ne!(shared.epoch(SharedGroup::Posts), before_posts);
+    assert!(
+        PageDepMask::from_write_sql(
+            "UPDATE wp_posts SET post_content = 'temporary notice' WHERE ID = 1"
+        )
+        .is_some()
+    );
+    // Actual CREATE/DROP TEMPORARY TABLE probes remain ignored.
+    assert!(PageDepMask::from_write_sql("CREATE TEMPORARY TABLE wp_tmp (id INT)").is_none());
+    assert!(PageDepMask::from_write_sql("DROP TEMPORARY TABLE IF EXISTS wp_tmp").is_none());
+}
+
+#[test]
+fn page_cache_isolates_scheme_and_rejects_multisite_core_and_no_cache() {
+    use wprs_cache::page_cache::{is_request_cacheable_parts, is_response_cacheable};
+    use wprs_cache::{PageCache, PageCacheConfig, PageCacheKey, PageCacheLookup};
+
+    let shared = Arc::new(SharedObjectCache::new(SharedCacheConfig::default()));
+    let cache = PageCache::new(PageCacheConfig::default(), shared.write_epoch_arc());
+    let http_key = PageCacheKey {
+        host: "example.com".into(),
+        is_ssl: false,
+        path: "/".into(),
+        query: String::new(),
+        mobile: false,
+        ie: Some(false),
+        origin: Vec::new(),
+        accept: Vec::new(),
+    };
+    let mut https_key = http_key.clone();
+    https_key.is_ssl = true;
+
+    let epoch = cache.current_epoch();
+    assert!(
+        cache
+            .store(http_key.clone(), 200, vec![], b"http".to_vec(), epoch)
+            .is_some()
+    );
+    assert!(matches!(
+        cache.lookup(&http_key, None),
+        PageCacheLookup::Hit(_)
+    ));
+    assert!(matches!(
+        cache.lookup(&https_key, None),
+        PageCacheLookup::Miss
+    ));
+
+    // Subdirectory multisite & duplicate-slash core paths must not be cached.
+    assert!(!is_request_cacheable_parts(
+        "GET",
+        "/site2/wp-cron.php",
+        "",
+        false,
+        false,
+        false,
+        false
+    ));
+    assert!(!is_request_cacheable_parts(
+        "GET",
+        "/site2/wp-admin/index.php",
+        "",
+        false,
+        false,
+        false,
+        false
+    ));
+    assert!(!is_request_cacheable_parts(
+        "GET",
+        "//wp-login.php",
+        "",
+        false,
+        false,
+        false,
+        false
+    ));
+
+    // Cache-Control: no-cache or max-age=0 must not be cached.
+    assert!(!is_response_cacheable(
+        200,
+        &[(
+            "Cache-Control".into(),
+            "no-cache, must-revalidate, max-age=0".into()
+        )],
+        10
+    ));
+    assert!(!is_response_cacheable(
+        200,
+        &[("Cache-Control".into(), "public, max-age=0".into())],
+        10
+    ));
 }

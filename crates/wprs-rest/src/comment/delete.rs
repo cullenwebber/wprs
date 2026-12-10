@@ -64,6 +64,20 @@ pub(crate) fn delete_comment<C: RestContext>(
     delete_checks(ctx, &comment)?;
     let prefix = ctx.table_prefix();
     let parent = Value::String(field(&comment, "comment_parent")).to_int();
+    // `@since 7.2.0`: Delete a note's reactions rather than reparenting them.
+    if field(&comment, "comment_type") == b"note" {
+        let reaction_ids: Vec<i64> = ctx
+            .query_column(&format!(
+                "SELECT comment_ID FROM {prefix}comments \
+                 WHERE comment_parent = {id} AND comment_type = 'reaction'"
+            ))?
+            .into_iter()
+            .map(|v| Value::String(v).to_int())
+            .collect();
+        for reaction_id in reaction_ids {
+            delete_comment(ctx, reaction_id, count)?;
+        }
+    }
     // Move children up a level.
     ctx.query_column(&format!(
         "UPDATE {prefix}comments SET comment_parent = {parent} WHERE comment_parent = {id}"
@@ -111,7 +125,7 @@ pub(crate) fn update_comment_count_now<C: RestContext>(
     require_unhooked(ctx, &format!("edit_post_{ty}"))?;
     let prefix = ctx.table_prefix();
     let count = ctx
-        .query_column(&format!("SELECT COUNT(*) FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1' AND comment_type != 'note'"))?
+        .query_column(&format!("SELECT COUNT(*) FROM {prefix}comments WHERE comment_post_ID = {post_id} AND comment_approved = '1' AND comment_type NOT IN ( 'note', 'reaction' )"))?
         .into_iter()
         .next()
         .map(|n| Value::String(n).to_int())
@@ -281,6 +295,23 @@ pub fn trash_comment<C: RestContext>(ctx: &mut C, id: i64) -> Result<bool, RestE
     )?;
     let now = wprs_auth::cookie::AuthContext::now(ctx);
     add_comment_meta(ctx, id, "_wp_trash_meta_time", now.to_string().into_bytes())?;
+    // `@since 7.2.0`: Trash a note's approved reactions with it.
+    if field(&comment, "comment_type") == b"note" {
+        let prefix = ctx.table_prefix();
+        let reaction_ids: Vec<i64> = ctx
+            .query_column(&format!(
+                "SELECT comment_ID FROM {prefix}comments \
+                 WHERE comment_approved = '1' \
+                 AND comment_parent = {id} \
+                 AND comment_type = 'reaction'"
+            ))?
+            .into_iter()
+            .map(|v| Value::String(v).to_int())
+            .collect();
+        for reaction_id in reaction_ids {
+            trash_comment(ctx, reaction_id)?;
+        }
+    }
     // For top-level 'note' type comments, also trash direct child notes
     // (WP_Comment::get_children(['fields' => 'ids', 'status' => 'all', 'type' => 'note'])).
     if is_top_note {

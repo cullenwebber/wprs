@@ -1,4 +1,4 @@
-//! The database half of wp-includes/class-wpdb.php (7.1.4): query(),
+//! The database half of wp-includes/class-wpdb.php (7.2): query(),
 //! insert(), replace(), update(), delete(), get_var(), get_row(), get_col(),
 //! get_results(), the field processing (formats, column charsets and lengths,
 //! strip_invalid_text) and check_safe_collation(), on a connected utf8mb4
@@ -363,7 +363,10 @@ impl Wpdb {
             return Ok(cached.clone());
         }
         let quoted: Vec<u8> = {
-            let parts: Vec<&[u8]> = table.split(|b| *b == b'.').collect();
+            let parts: Vec<Vec<u8>> = table
+                .split(|b| *b == b'.')
+                .map(escape_ident_bytes)
+                .collect();
             [b"`".as_slice(), &parts.join(&b"`.`"[..]), b"`"].concat()
         };
         let sql = [b"SHOW FULL COLUMNS FROM ".as_slice(), &quoted].concat();
@@ -734,7 +737,15 @@ impl Wpdb {
             db_fields.push(index);
         }
         if !db_fields.is_empty() {
+            let valid_charset = |c: &[u8]| {
+                !c.is_empty() && c.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            };
+            let connection_charset = self.charset.clone();
+            if !valid_charset(&connection_charset) {
+                return Ok(Err(()));
+            }
             let mut sql_parts: Vec<Vec<u8>> = Vec::new();
+            let mut alias_indices: Vec<usize> = Vec::new();
             for &index in &db_fields {
                 let field = &data[index];
                 let charset = match (&field.length, &field.charset) {
@@ -742,11 +753,9 @@ impl Wpdb {
                     (_, Charset::Name(c)) => c.clone(),
                     _ => Vec::new(),
                 };
-                let connection_charset = self.charset.clone();
-                let column = match &field.name {
-                    Key::Int(n) => n.to_string().into_bytes(),
-                    Key::String(s) => s.clone(),
-                };
+                if !valid_charset(&charset) {
+                    return Ok(Err(()));
+                }
                 let query = if let ColLength::Length { length, .. } = field.length {
                     let template = [
                         b"CONVERT( LEFT( CONVERT( %s USING ".as_slice(),
@@ -771,26 +780,26 @@ impl Wpdb {
                     None
                 };
                 if let Some(query) = query.filter(|q| !q.is_empty() && q != b"0") {
-                    sql_parts.push([query.as_slice(), b" AS x_", &column].concat());
+                    let alias = format!(" AS x_{index}");
+                    sql_parts.push([query.as_slice(), alias.as_bytes()].concat());
+                    alias_indices.push(index);
                 }
             }
-            self.check_current_query = false;
-            let sql = [b"SELECT ".as_slice(), &sql_parts.join(&b", "[..])].concat();
-            let row = self.get_row(ctx, Some(sql), "ARRAY_A", 0)?;
-            let Value::Array(row) = row else {
-                return Ok(Err(()));
-            };
-            if row.is_empty() {
-                return Ok(Err(()));
-            }
-            for field in data.iter_mut() {
-                let column = match &field.name {
-                    Key::Int(n) => n.to_string().into_bytes(),
-                    Key::String(s) => s.clone(),
+            if !sql_parts.is_empty() {
+                self.check_current_query = false;
+                let sql = [b"SELECT ".as_slice(), &sql_parts.join(&b", "[..])].concat();
+                let row = self.get_row(ctx, Some(sql), "ARRAY_A", 0)?;
+                let Value::Array(row) = row else {
+                    return Ok(Err(()));
                 };
-                let x = [b"x_".as_slice(), &column].concat();
-                if let Some(v) = row.get(&Key::from_bytes(x)).filter(|v| **v != Value::Null) {
-                    field.value = v.clone();
+                if row.is_empty() {
+                    return Ok(Err(()));
+                }
+                for index in alias_indices {
+                    let x = format!("x_{index}").into_bytes();
+                    if let Some(v) = row.get(&Key::from_bytes(x)).filter(|v| **v != Value::Null) {
+                        data[index].value = v.clone();
+                    }
                 }
             }
         }
@@ -1007,25 +1016,26 @@ impl Wpdb {
         };
         let mut formats: Vec<Vec<u8>> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
+        let table_esc = escape_ident_bytes(table);
         for field in &fields {
             if field.value == Value::Null {
                 formats.push(b"NULL".to_vec());
                 continue;
             }
-            formats.push(field.format.to_string_bytes());
+            formats.push(sanitize_wpdb_format(&field.format.to_string_bytes()).to_vec());
             values.push(field.value.clone());
         }
         let names: Vec<Vec<u8>> = fields
             .iter()
             .map(|f| match &f.name {
                 Key::Int(n) => n.to_string().into_bytes(),
-                Key::String(s) => s.clone(),
+                Key::String(s) => escape_ident_bytes(s),
             })
             .collect();
         let sql = [
             kind.as_bytes(),
             b" INTO `",
-            table,
+            &table_esc,
             b"` (`",
             &names.join(&b"`, `"[..]),
             b"`) VALUES (",
@@ -1079,12 +1089,13 @@ impl Wpdb {
         let Some(r#where) = self.process_fields(ctx, table, r#where, where_format)? else {
             return Ok(Value::Bool(false));
         };
+        let table_esc = escape_ident_bytes(table);
         let mut set_parts: Vec<Vec<u8>> = Vec::new();
         let mut conditions: Vec<Vec<u8>> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
         let name = |f: &Field| match &f.name {
             Key::Int(n) => n.to_string().into_bytes(),
-            Key::String(s) => s.clone(),
+            Key::String(s) => escape_ident_bytes(s),
         };
         for field in &data {
             if field.value == Value::Null {
@@ -1096,7 +1107,7 @@ impl Wpdb {
                     b"`".as_slice(),
                     &name(field),
                     b"` = ",
-                    &field.format.to_string_bytes(),
+                    sanitize_wpdb_format(&field.format.to_string_bytes()),
                 ]
                 .concat(),
             );
@@ -1112,7 +1123,7 @@ impl Wpdb {
                     b"`".as_slice(),
                     &name(field),
                     b"` = ",
-                    &field.format.to_string_bytes(),
+                    sanitize_wpdb_format(&field.format.to_string_bytes()),
                 ]
                 .concat(),
             );
@@ -1120,7 +1131,7 @@ impl Wpdb {
         }
         let sql = [
             b"UPDATE `".as_slice(),
-            table,
+            &table_esc,
             b"` SET ",
             &set_parts.join(&b", "[..]),
             b" WHERE ",
@@ -1146,12 +1157,13 @@ impl Wpdb {
         let Some(r#where) = self.process_fields(ctx, table, r#where, where_format)? else {
             return Ok(Value::Bool(false));
         };
+        let table_esc = escape_ident_bytes(table);
         let mut conditions: Vec<Vec<u8>> = Vec::new();
         let mut values: Vec<Value> = Vec::new();
         for field in &r#where {
             let name = match &field.name {
                 Key::Int(n) => n.to_string().into_bytes(),
-                Key::String(s) => s.clone(),
+                Key::String(s) => escape_ident_bytes(s),
             };
             if field.value == Value::Null {
                 conditions.push([b"`".as_slice(), &name, b"` IS NULL"].concat());
@@ -1162,7 +1174,7 @@ impl Wpdb {
                     b"`".as_slice(),
                     &name,
                     b"` = ",
-                    &field.format.to_string_bytes(),
+                    sanitize_wpdb_format(&field.format.to_string_bytes()),
                 ]
                 .concat(),
             );
@@ -1170,7 +1182,7 @@ impl Wpdb {
         }
         let sql = [
             b"DELETE FROM `".as_slice(),
-            table,
+            &table_esc,
             b"` WHERE ",
             &conditions.join(&b" AND "[..]),
         ]
@@ -1178,6 +1190,25 @@ impl Wpdb {
         self.check_current_query = false;
         let prepared = self.prepare(&sql, &[array_value(values)])?;
         self.query(ctx, prepared)
+    }
+}
+
+fn escape_ident_bytes(ident: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ident.len());
+    for &b in ident {
+        if b == b'`' {
+            out.push(b'`');
+        }
+        out.push(b);
+    }
+    out
+}
+
+fn sanitize_wpdb_format(fmt: &[u8]) -> &'static [u8] {
+    match fmt {
+        b"%d" => b"%d",
+        b"%f" => b"%f",
+        _ => b"%s",
     }
 }
 

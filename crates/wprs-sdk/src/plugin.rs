@@ -41,6 +41,11 @@ pub struct PluginMeta {
     pub requires_php: String,
     /// `wprs-sdk` version this plugin was written against (SPEC §9.5).
     pub sdk_version: String,
+    /// The folder name the plugin has upstream, for a port that keeps its own
+    /// slug (`wprs-cf` ports `secure-custom-fields`). The runtime also serves
+    /// the plugin's public files under `/wp-content/plugins/<upstream_slug>/`,
+    /// so URLs the plugin builds match the upstream plugin's.
+    pub upstream_slug: Option<String>,
 }
 
 impl PluginMeta {
@@ -66,6 +71,7 @@ impl PluginMeta {
             requires_wp: "7.1".into(),
             requires_php: String::new(),
             sdk_version: SDK_VERSION.into(),
+            upstream_slug: None,
         }
     }
 
@@ -86,6 +92,11 @@ impl PluginMeta {
 
     pub fn with_file(mut self, file: impl Into<String>) -> Self {
         self.file = file.into();
+        self
+    }
+
+    pub fn with_upstream_slug(mut self, upstream_slug: impl Into<String>) -> Self {
+        self.upstream_slug = Some(upstream_slug.into());
         self
     }
 

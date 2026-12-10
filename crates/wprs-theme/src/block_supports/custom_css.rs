@@ -106,28 +106,211 @@ fn unique_id_from_values(data: &Value, prefix: &str) -> Result<String, ThemeErro
     Ok(format!("{prefix}{}", &hash[..8]))
 }
 
-/// custom-css.php::wp_render_custom_css_support_styles (render_block_data).
-pub fn support_styles<C: ThemeContext>(ctx: &mut C, parsed: Value) -> Result<Value, ThemeError> {
-    let css = match get(&parsed, &["attrs", "style", "css"]) {
-        Some(Value::String(css)) if !php_trim(css).is_empty() => css.clone(),
-        _ => return Ok(parsed),
+/// `custom-css.php::wp_custom_css_has_value` (WordPress 7.2).
+pub fn has_value(style_node: &Value) -> bool {
+    matches!(
+        get(style_node, &["css"]),
+        Some(Value::String(css)) if !php_trim(css).is_empty()
+    )
+}
+
+/// One custom CSS entry across default, pseudo-selector, and viewport states
+/// (WordPress 7.2 `wp_get_custom_css_state_entries`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomCssStateEntry {
+    pub css: Vec<u8>,
+    pub pseudo: Option<String>,
+    pub media_query: Option<String>,
+}
+
+/// `custom-css.php::wp_get_custom_css_state_entries` (WordPress 7.2).
+pub fn state_entries(
+    style: &Value,
+    block_name: &str,
+    responsive_media_queries: &[(&str, String)],
+) -> Vec<CustomCssStateEntry> {
+    let mut entries = Vec::new();
+    let Value::Array(_) = style else {
+        return entries;
     };
-    let block_type = match get(&parsed, &["blockName"]) {
-        Some(Value::String(name)) => registry::get_registered(name),
-        _ => None,
+    let c = crate::theme_json::constants();
+    let supported_pseudo_states: Vec<&str> = c["VALID_BLOCK_PSEUDO_SELECTORS"][block_name]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+
+    if has_value(style)
+        && let Some(Value::String(css)) = get(style, &["css"])
+    {
+        entries.push(CustomCssStateEntry {
+            css: css.clone(),
+            pseudo: None,
+            media_query: None,
+        });
+    }
+
+    for pseudo_state in &supported_pseudo_states {
+        if let Some(pseudo_style) = get(style, &[pseudo_state])
+            && has_value(pseudo_style)
+            && let Some(Value::String(css)) = get(pseudo_style, &["css"])
+        {
+            entries.push(CustomCssStateEntry {
+                css: css.clone(),
+                pseudo: Some((*pseudo_state).to_owned()),
+                media_query: None,
+            });
+        }
+    }
+
+    for (breakpoint, media_query) in responsive_media_queries {
+        let Some(bp_style) = get(style, &[breakpoint]) else {
+            continue;
+        };
+        if !matches!(bp_style, Value::Array(_)) {
+            continue;
+        }
+        if has_value(bp_style)
+            && let Some(Value::String(css)) = get(bp_style, &["css"])
+        {
+            entries.push(CustomCssStateEntry {
+                css: css.clone(),
+                pseudo: None,
+                media_query: Some(media_query.clone()),
+            });
+        }
+        for pseudo_state in &supported_pseudo_states {
+            if let Some(bp_pseudo_style) = get(bp_style, &[pseudo_state])
+                && has_value(bp_pseudo_style)
+                && let Some(Value::String(css)) = get(bp_pseudo_style, &["css"])
+            {
+                entries.push(CustomCssStateEntry {
+                    css: css.clone(),
+                    pseudo: Some((*pseudo_state).to_owned()),
+                    media_query: Some(media_query.clone()),
+                });
+            }
+        }
+    }
+
+    entries
+}
+
+/// `custom-css.php::wp_process_custom_css_state_entries` (WordPress 7.2).
+pub fn process_state_entries(
+    entries: &[CustomCssStateEntry],
+    selector: &str,
+) -> Result<String, ThemeError> {
+    let mut processed_css = String::new();
+    for entry in entries {
+        if has_markup(&entry.css) {
+            continue;
+        }
+        let Ok(css_str) = std::str::from_utf8(&entry.css) else {
+            return Err(ThemeError::Unsupported("non-UTF-8 block custom CSS".into()));
+        };
+        let entry_selector = match &entry.pseudo {
+            Some(pseudo) => format!("{selector}{pseudo}"),
+            None => selector.to_owned(),
+        };
+        let entry_css = crate::stylesheet::blocks_custom_css(css_str, &entry_selector)?;
+        if entry_css.is_empty() || entry_css == "0" {
+            continue;
+        }
+        if let Some(media_query) = &entry.media_query {
+            processed_css.push_str(media_query);
+            processed_css.push('{');
+            processed_css.push_str(&entry_css);
+            processed_css.push('}');
+        } else {
+            processed_css.push_str(&entry_css);
+        }
+    }
+    Ok(processed_css)
+}
+
+/// `custom-css.php::wp_strip_custom_css_from_style_array` (WordPress 7.2).
+pub fn strip_custom_css_from_style_array(style: &Value) -> Value {
+    let Value::Array(arr) = style else {
+        return style.clone();
+    };
+    let mut out = arr.clone();
+    out.remove(&key("css"));
+    let state_keys: Vec<Key> = out
+        .iter()
+        .filter_map(|(k, v)| match (k, v) {
+            (Key::String(bytes), Value::Array(_))
+                if bytes.starts_with(b":") || bytes.starts_with(b"@") =>
+            {
+                Some(k.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for state_key in state_keys {
+        if let Some(nested) = out.get(&state_key).cloned() {
+            let stripped = strip_custom_css_from_style_array(&nested);
+            if matches!(&stripped, Value::Array(a) if a.is_empty()) {
+                out.remove(&state_key);
+            } else {
+                out.insert(state_key, stripped);
+            }
+        }
+    }
+    Value::Array(out)
+}
+
+/// `custom-css.php::wp_generate_custom_css_class_name` (WordPress 7.2).
+pub fn generate_class_name<C: ThemeContext>(
+    ctx: &mut C,
+    parsed: &Value,
+) -> Result<Option<String>, ThemeError> {
+    let Some(style @ Value::Array(style_arr)) = get(parsed, &["attrs", "style"]) else {
+        return Ok(None);
+    };
+    if style_arr.is_empty() {
+        return Ok(None);
+    }
+    let block_name_bytes = match get(parsed, &["blockName"]) {
+        Some(Value::String(name)) => name.as_slice(),
+        _ => b"",
+    };
+    let block_type = if block_name_bytes.is_empty() {
+        None
+    } else {
+        registry::get_registered(block_name_bytes)
     };
     if !registry::block_has_support(block_type, &["customCSS"], true) {
-        return Ok(parsed);
+        return Ok(None);
     }
-    if has_markup(&css) {
-        return Ok(parsed);
+    let block_name = std::str::from_utf8(block_name_bytes).unwrap_or("");
+    let data = crate::global_styles::data(ctx)?;
+    let queries = crate::theme_json::viewport_media_queries(&data["settings"]["viewport"], false);
+    let entries = state_entries(style, block_name, &queries);
+    if entries.is_empty() {
+        return Ok(None);
     }
-    let class_name = unique_id_from_values(&parsed, "wp-custom-css-")?;
+    let class_name = unique_id_from_values(parsed, "wp-custom-css-")?;
+    let processed = process_state_entries(&entries, &format!(".{class_name}"))?;
+    if processed.is_empty() {
+        return Ok(None);
+    }
+    let state = ctx.theme_state().features.get_mut::<CustomCssStyles>();
+    if !state.after.contains(&processed) {
+        state.after.push(processed);
+    }
+    Ok(Some(class_name))
+}
+
+/// custom-css.php::wp_render_custom_css_support_styles (render_block_data).
+pub fn support_styles<C: ThemeContext>(ctx: &mut C, parsed: Value) -> Result<Value, ThemeError> {
+    let Some(class_name) = generate_class_name(ctx, &parsed)? else {
+        return Ok(parsed);
+    };
     let updated = match get(&parsed, &["attrs", "className"]) {
         Some(Value::String(existing)) => {
             [existing.as_slice(), b" ", class_name.as_bytes()].concat()
         }
-        _ => class_name.clone().into_bytes(),
+        _ => class_name.into_bytes(),
     };
     let mut parsed = parsed;
     if let Value::Array(block) = &mut parsed
@@ -138,18 +321,6 @@ pub fn support_styles<C: ThemeContext>(ctx: &mut C, parsed: Value) -> Result<Val
         return Err(ThemeError::Unsupported(
             "custom CSS on non-array attrs".into(),
         ));
-    }
-    let Ok(css) = std::str::from_utf8(&css) else {
-        return Err(ThemeError::Unsupported("non-UTF-8 block custom CSS".into()));
-    };
-    let processed = crate::stylesheet::blocks_custom_css(css, &format!(".{class_name}"))?;
-    // ! empty( $processed_css ), then wp_add_inline_style() unless the same
-    // CSS is already in the handle's `after` data.
-    if !processed.is_empty() && processed != "0" {
-        let state = ctx.theme_state().features.get_mut::<CustomCssStyles>();
-        if !state.after.contains(&processed) {
-            state.after.push(processed);
-        }
     }
     Ok(parsed)
 }
@@ -185,5 +356,32 @@ mod tests {
             unique_id_from_values(&value, "p-").unwrap(),
             format!("p-{}", &expected[..8])
         );
+    }
+
+    #[test]
+    fn collects_and_processes_state_and_viewport_custom_css() {
+        let style = Value::from_json(serde_json::json!({
+            "css": "& { color: red; }",
+            ":hover": { "css": "& { color: blue; }" },
+            "@mobile": {
+                "css": "& { padding: 4px; }",
+                ":hover": { "css": "& { opacity: 0.8; }" }
+            }
+        }));
+        let queries = vec![("@mobile", "@media (width <= 480px)".to_string())];
+        let entries = state_entries(&style, "core/button", &queries);
+        assert_eq!(entries.len(), 4);
+        let css = process_state_entries(&entries, ".wp-custom-css-12345678").unwrap();
+        assert!(css.contains(":root :where(.wp-custom-css-12345678){color: red;}"));
+        assert!(css.contains(":root :where(.wp-custom-css-12345678:hover){color: blue;}"));
+        assert!(css.contains(
+            "@media (width <= 480px){:root :where(.wp-custom-css-12345678){padding: 4px;}}"
+        ));
+        assert!(css.contains(
+            "@media (width <= 480px){:root :where(.wp-custom-css-12345678:hover){opacity: 0.8;}}"
+        ));
+
+        let stripped = strip_custom_css_from_style_array(&style);
+        assert!(matches!(stripped, Value::Array(ref a) if a.is_empty()));
     }
 }

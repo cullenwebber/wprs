@@ -1,5 +1,5 @@
 -- Ported from wp-admin/includes/schema.php::wp_get_db_schema, multisite global tables.
--- Pinned db_version 61833. No engine override: WordPress uses the server default.
+-- Pinned db_version 64486. No engine override: WordPress uses the server default.
 CREATE TABLE `{prefix}blogs` (
  blog_id bigint(20) unsigned NOT NULL auto_increment,
  site_id bigint(20) unsigned NOT NULL default '0',

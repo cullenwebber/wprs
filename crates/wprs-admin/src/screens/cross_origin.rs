@@ -85,7 +85,7 @@ pub(crate) fn apply_cross_origin_isolation_output_buffer(
 
 /// wpview_media_sandbox_styles() (`wp-includes/media.php`).
 pub(crate) fn wpview_media_sandbox_styles(ctx: &mut Ctx) -> Result<Vec<String>, String> {
-    let version = "ver=7.1.4";
+    let version = "ver=7.2";
     let mediaelement = crate::login::includes_url(
         ctx,
         &format!("js/mediaelement/mediaelementplayer-legacy.min.css?{version}"),

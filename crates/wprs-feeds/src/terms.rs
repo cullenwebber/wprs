@@ -182,8 +182,10 @@ pub fn get_the_terms<C: FeedContext>(
     }
     require_unhooked(ctx)?;
     let p = ctx.table_prefix();
+    let escaped_taxonomy =
+        String::from_utf8_lossy(&wprs_db::esc_sql(taxonomy.as_bytes())).into_owned();
     let found = ctx.query_column(&format!(
-        "SELECT DISTINCT t.term_id FROM {p}terms AS t  INNER JOIN {p}term_taxonomy AS tt ON t.term_id = tt.term_id INNER JOIN {p}term_relationships AS tr ON tr.term_taxonomy_id = tt.term_taxonomy_id WHERE tt.taxonomy IN ('{taxonomy}') AND tr.object_id IN ({id}) ORDER BY t.name ASC"
+        "SELECT DISTINCT t.term_id FROM {p}terms AS t  INNER JOIN {p}term_taxonomy AS tt ON t.term_id = tt.term_id INNER JOIN {p}term_relationships AS tr ON tr.term_taxonomy_id = tt.term_taxonomy_id WHERE tt.taxonomy IN ('{escaped_taxonomy}') AND tr.object_id IN ({id}) ORDER BY t.name ASC"
     ))?;
     let ids: Vec<i64> = found.iter().map(|v| int(v)).collect();
     let rows = term_rows(ctx, &ids)?;

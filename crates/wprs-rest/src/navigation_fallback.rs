@@ -44,21 +44,39 @@ pub(crate) fn permission<C: RestContext>(
 
 /// get_most_recently_published_navigation.
 fn most_recent<C: RestContext>(ctx: &mut C) -> Result<Option<i64>, RestError> {
-    for hook in [
-        "pre_get_posts",
-        "posts_pre_query",
-        "posts_where",
-        "posts_clauses",
-        "posts_results",
-        "the_posts",
-    ] {
-        require_unhooked(ctx, hook)?;
-    }
-    let p = ctx.table_prefix();
-    let ids = ctx.query_column(&format!(
-        "SELECT {p}posts.ID FROM {p}posts WHERE 1=1 AND {p}posts.post_type = 'wp_navigation' AND (({p}posts.post_status = 'publish')) ORDER BY {p}posts.post_date DESC LIMIT 0, 1"
-    ))?;
-    Ok(ids.first().map(|id| Value::String(id.clone()).to_int()))
+    let mut args = wprs_php::PhpArray::new();
+    args.insert(
+        Key::from_bytes(b"post_type".to_vec()),
+        Value::String(b"wp_navigation".to_vec()),
+    );
+    args.insert(
+        Key::from_bytes(b"no_found_rows".to_vec()),
+        Value::Bool(true),
+    );
+    args.insert(
+        Key::from_bytes(b"update_post_meta_cache".to_vec()),
+        Value::Bool(false),
+    );
+    args.insert(
+        Key::from_bytes(b"update_post_term_cache".to_vec()),
+        Value::Bool(false),
+    );
+    args.insert(
+        Key::from_bytes(b"order".to_vec()),
+        Value::String(b"DESC".to_vec()),
+    );
+    args.insert(
+        Key::from_bytes(b"orderby".to_vec()),
+        Value::String(b"date".to_vec()),
+    );
+    args.insert(
+        Key::from_bytes(b"post_status".to_vec()),
+        Value::String(b"publish".to_vec()),
+    );
+    args.insert(Key::from_bytes(b"posts_per_page".to_vec()), Value::Int(1));
+    let mut query = wprs_query::wp_query::WpQuery::default();
+    query.query(ctx, args)?;
+    Ok(query.posts.first().map(wprs_query::wp_query::post_id))
 }
 
 /// WP_Navigation_Fallback::get_fallback.

@@ -53,9 +53,9 @@ fn stat_name(path: &[u8], group: bool) -> Option<String> {
     let path = path_of(path)?;
     let path = path.to_string_lossy();
     let name = if cfg!(target_os = "macos") {
-        tool(&["stat", "-f", if group { "%Sg" } else { "%Su" }, &path])
+        tool(&["stat", "-f", if group { "%Sg" } else { "%Su" }, "--", &path])
     } else {
-        tool(&["stat", "-c", if group { "%G" } else { "%U" }, &path])
+        tool(&["stat", "-c", if group { "%G" } else { "%U" }, "--", &path])
     }?;
     if name.is_empty() || name == "UNKNOWN" || name.bytes().all(|c| c.is_ascii_digit()) {
         return None;
@@ -305,11 +305,15 @@ impl FsDirect {
         }
         let run = |path: &[u8]| {
             let who = String::from_utf8_lossy(who).into_owned();
+            if who.starts_with('-') || who.contains('\0') {
+                return false;
+            }
             let spec = if group { format!(":{who}") } else { who };
             let Some(path) = path_of(path) else {
                 return false;
             };
             Command::new("chown")
+                .arg("--")
                 .arg(spec)
                 .arg(path)
                 .output()

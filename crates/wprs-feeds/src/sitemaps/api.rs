@@ -380,78 +380,30 @@ pub struct WpSitemapsRenderer {
     pub simplexml_available: bool,
 }
 
-fn filter_stylesheet_url<C: FeedContext>(
-    ctx: &mut C,
-    default_url: Vec<u8>,
-    hook: &str,
-) -> Result<Vec<u8>, FeedError> {
-    match apply_filters(ctx, hook, Value::String(default_url), &[]) {
-        Value::Bool(false) | Value::Null => Ok(Vec::new()),
-        Value::Bool(true) => Ok(b"1".to_vec()),
-        other => string(other, hook),
-    }
-}
-
 impl WpSitemapsRenderer {
-    /// `WP_Sitemaps_Renderer::__construct()`.
-    pub fn new<C: FeedContext>(ctx: &mut C) -> Result<Self, FeedError> {
-        let stylesheet_url = Self::get_sitemap_stylesheet_url(ctx)?;
-        let stylesheet = if truthy(&stylesheet_url) {
-            let escaped = content::esc_url(ctx, &stylesheet_url)?;
-            [
-                b"<?xml-stylesheet type=\"text/xsl\" href=\"".as_slice(),
-                &escaped,
-                b"\" ?>",
-            ]
-            .concat()
-        } else {
-            Vec::new()
-        };
-
-        let stylesheet_index_url = Self::get_sitemap_index_stylesheet_url(ctx)?;
-        let stylesheet_index = if truthy(&stylesheet_index_url) {
-            let escaped = content::esc_url(ctx, &stylesheet_index_url)?;
-            [
-                b"<?xml-stylesheet type=\"text/xsl\" href=\"".as_slice(),
-                &escaped,
-                b"\" ?>",
-            ]
-            .concat()
-        } else {
-            Vec::new()
-        };
-
+    /// `WP_Sitemaps_Renderer::__construct()` (WordPress 7.2: no longer sets up stylesheets).
+    pub fn new<C: wprs_hooks::HookContext>(_ctx: &mut C) -> Result<Self, FeedError> {
         Ok(Self {
-            stylesheet,
-            stylesheet_index,
+            stylesheet: Vec::new(),
+            stylesheet_index: Vec::new(),
             simplexml_available: true,
         })
     }
 
-    /// `WP_Sitemaps_Renderer::get_sitemap_stylesheet_url()`.
-    pub fn get_sitemap_stylesheet_url<C: FeedContext>(ctx: &mut C) -> Result<Vec<u8>, FeedError> {
-        let pretty = !option_bytes(ctx, "permalink_structure")?.is_empty();
-        let path: &[u8] = if pretty {
-            b"/wp-sitemap.xsl"
-        } else {
-            b"/?sitemap-stylesheet=sitemap"
-        };
-        let url = home_url(ctx, path)?;
-        filter_stylesheet_url(ctx, url, "wp_sitemaps_stylesheet_url")
-    }
-
-    /// `WP_Sitemaps_Renderer::get_sitemap_index_stylesheet_url()`.
-    pub fn get_sitemap_index_stylesheet_url<C: FeedContext>(
+    /// `WP_Sitemaps_Renderer::get_sitemap_stylesheet_url()` (deprecated 7.2.0: returns empty string).
+    pub fn get_sitemap_stylesheet_url<C: wprs_hooks::HookContext>(
         ctx: &mut C,
     ) -> Result<Vec<u8>, FeedError> {
-        let pretty = !option_bytes(ctx, "permalink_structure")?.is_empty();
-        let path: &[u8] = if pretty {
-            b"/wp-sitemap-index.xsl"
-        } else {
-            b"/?sitemap-stylesheet=index"
-        };
-        let url = home_url(ctx, path)?;
-        filter_stylesheet_url(ctx, url, "wp_sitemaps_stylesheet_index_url")
+        let _ = apply_filters(ctx, "wp_sitemaps_stylesheet_url", text(b""), &[]);
+        Ok(Vec::new())
+    }
+
+    /// `WP_Sitemaps_Renderer::get_sitemap_index_stylesheet_url()` (deprecated 7.2.0: returns empty string).
+    pub fn get_sitemap_index_stylesheet_url<C: wprs_hooks::HookContext>(
+        ctx: &mut C,
+    ) -> Result<Vec<u8>, FeedError> {
+        let _ = apply_filters(ctx, "wp_sitemaps_stylesheet_index_url", text(b""), &[]);
+        Ok(Vec::new())
     }
 
     /// `WP_Sitemaps_Renderer::check_for_simple_xml_availability()`.
