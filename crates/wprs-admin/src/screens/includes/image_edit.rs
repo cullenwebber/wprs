@@ -546,7 +546,7 @@ fn is_safe_upload_basename(name: &str) -> bool {
 /// traversal, NUL/backslash escapes, absolute paths outside `basedir`, and
 /// symlinks whose canonical target escapes `basedir`.
 fn resolve_contained_upload_path(basedir: &Path, raw: &str) -> Option<PathBuf> {
-    if raw.is_empty() || raw.contains('\0') || raw.contains('\\') {
+    if raw.is_empty() || raw.contains('\0') || (cfg!(not(windows)) && raw.contains('\\')) {
         return None;
     }
     let raw_path = Path::new(raw);

@@ -656,8 +656,8 @@ mod tests {
 
         let scanned = scan_field_groups(&mut cx);
         assert_eq!(
-            php::at_str(&scanned, "group_lj_rt"),
-            expected_file.to_string_lossy()
+            Path::new(&php::at_str(&scanned, "group_lj_rt")),
+            expected_file.as_path()
         );
 
         assert!(include_fields(&mut cx));

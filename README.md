@@ -1,23 +1,82 @@
 <p align="center"><img src="docs/logo.png" width="440" alt="WPRS Logo"></p>
 
-## About
+<p align="center">
+  <strong>WordPress, reimplemented in Rust as a single standalone binary.</strong><br>
+  No PHP. No PHP-FPM. Drop-in plugins &amp; themes in 12 languages.
+</p>
 
-WPRS (`wprs`) is a standalone, native Rust CMS compiled into a single binary. No PHP or PHP-FPM required.
+## What's Included
 
-- **WordPress 7.2 Publishing & Admin**: full admin dashboard (with 135 inline SVG admin icons), Block Editor, Site Editor, Media Library (with client-side media processing & animated GIF/WebP handling), multisite, `/random/` content redirects, scheduled tasks (cron), RSS/Atom feeds, XML sitemaps, WXR import/export, and bundled themes (**Ipsum**, TT25, TT24, TT23, TT21).
-- **APIs, Interactivity & CLI**: 260+ REST API routes (including Entity Fields & Entity Actions), Application Passwords (with creation security alerts), Interactivity API 7.2, 77 XML-RPC methods, and a built-in CLI (`wprs wp`).
-- **Storage**: MySQL, MariaDB, PostgreSQL/Neon (with per-connection prepared-statement and dialect caching), or embedded SQLite; media uploads to local disk, S3/R2, or Vercel Blob.
-- **Bundled Native Plugins & Extensions**:
-  - **`wprs-commerce`**: full WooCommerce-compatible storefront (SSR + Store API + WC REST v3 + classic & SPA admin, digital downloads, coupons, Stripe/Square/BTCPay/PayPal/BACS/COD gateways, CSV import/export).
-  - **`wprs-cf`**: Secure Custom Fields (SCF 6.9.10 / ACF Pro parity) with field group builder, meta boxes, block bindings, shortcodes, local JSON, and REST fields.
-  - **`wprs-smtp`**: WP Mail SMTP parity with **Cloudflare Email**, Resend, Amazon SES, Postmark, Brevo, Mailgun, SendGrid, SparkPost, SendLayer, Gmail/Microsoft 365 OAuth, SMTP relay, Backup Connection failover, Smart Routing, AES-256-GCM secret encryption, and Email Logs/Reports.
-  - **`wprs-security`**: custom login URL, XML-RPC toggle, author/REST user enumeration blocking, security headers, and canonicalized IPv4/IPv6 brute-force lockouts.
-  - **12-Language Polyglot WASM Plugins & Themes**: write drop-in plugins and themes in **TypeScript, JavaScript, Python, PHP 8.x, Ruby 3.2, Lua 5.4, Go, Rust, C#, C/C++, Zig, or AssemblyScript** (`wprs-wasm`, `wprs-guest`, `sdk/`, `wit/wprs.wit`), with full WordPress hooks/filters/REST/shortcodes/blocks/SCF/Commerce access, ergonomic templating (JSX/TSX, PHP templates, Go `html/template`, declarative HTML builders, MiniJinja), `wprs ext new|build|watch|check|package`, and ZIP upload in WP-Admin.
-  - **Signed Self-Updater (`wprs-update`)**: Ed25519-signed channel feeds (`stable` / `beta`), automatic SQLite/MySQL backups, zero-downtime restart with `/__wprs/health` verification and automatic rollback (`wprs update check|install|rollback` and **Dashboard → Updates**).
+- **WordPress 7.2 Core**: Full WP-Admin, Block Editor, Site Editor, Media Library, multisite, cron, RSS/Atom feeds, XML sitemaps, WXR import/export, and bundled themes (**Ipsum**, Twenty Twenty-Five, Twenty Twenty-Four, Twenty Twenty-Three, Twenty Twenty-One).
+- **APIs & CLI**: 260+ REST API routes, Interactivity API 7.2, Application Passwords, 77 XML-RPC methods, and a built-in WP-CLI (`wprs wp`).
+- **Flexible Storage**: Embedded SQLite (zero setup), MySQL/MariaDB, or PostgreSQL/Neon; media on local disk, S3/R2, or Vercel Blob.
+- **Built-in Signed Self-Updater**: Ed25519-verified updates (`stable` / `beta`) with automatic backups, health-checked restarts, and rollback via **Dashboard → Updates** or `wprs update`.
+
+## Plugins & Themes
+
+### Built-in Native Plugins
+
+Compiled directly into the binary — zero external dependencies, enable from **WP-Admin → Plugins**:
+
+| Plugin | What it provides |
+| --- | --- |
+| **`wprs-commerce`** | WooCommerce-compatible store (SSR, Store API, REST v3, Stripe/Square/BTCPay/PayPal/BACS/COD, digital downloads, coupons, CSV import/export) |
+| **`wprs-cf`** | Secure Custom Fields / ACF Pro parity (field groups, meta boxes, block bindings, shortcodes, local JSON, REST fields) |
+| **`wprs-smtp`** | WP Mail SMTP parity (Cloudflare Email, Resend, SES, Postmark, Brevo, Mailgun, SendGrid, Gmail/M365 OAuth, failover, smart routing, encrypted secrets, email logs) |
+| **`wprs-security`** | Custom login URL, XML-RPC toggle, user enumeration blocking, security headers, and IPv4/IPv6 brute-force lockouts |
+
+### Write Plugins & Themes in 12 Languages
+
+Build sandboxed WASM drop-in plugins and themes in **12 languages** — **TypeScript, JavaScript, Python, PHP 8.x, Ruby, Lua, Go, Rust, C#, C/C++, Zig, or AssemblyScript** — with full access to WordPress hooks, filters, REST routes, shortcodes, blocks, SCF, and Commerce:
+
+```bash
+# Scaffold and build a plugin in any language
+wprs ext new my-plugin --lang ts   # ts, js, py, php, rb, lua, go, rs, cs, c, zig, as
+wprs ext build my-plugin
+
+# Scaffold a theme (supports TSX/JSX, PHP templates, Go html/template, MiniJinja, or block theme.json)
+wprs ext new-theme my-theme --lang ts
+```
+
+Standard WordPress **block themes** (`theme.json` + HTML templates/parts) also work out of the box, and packaged plugins/themes can be uploaded directly as ZIPs in WP-Admin.
+
+- 👉 [**Writing Plugins Guide**](docs/writing-plugins.md)
+- 👉 [**Writing Themes Guide**](docs/writing-themes.md)
+- 👉 [**Extensions & `wp-content/` Reference**](docs/EXTENSIONS.md)
+
+## Quick Start
+
+Requires stable Rust. Uses embedded SQLite by default — no database server needed:
+
+```bash
+git clone https://github.com/cullenwebber/wprs.git
+cd wprs
+cargo build --release --locked -p wprs --bin wprs
+
+cp deploy/wprs.toml.sqlite.example wprs.toml
+./target/release/wprs install --config wprs.toml --url http://127.0.0.1:8080 \
+  --title "My Site" --admin-user admin --admin-email you@example.test
+./target/release/wprs serve --config wprs.toml --listen 127.0.0.1:8080
+```
+
+Open `http://127.0.0.1:8080/` or `http://127.0.0.1:8080/wp-admin/`.
+
+<details>
+<summary>Slimmer single-database builds</summary>
+
+```bash
+# Embedded SQLite + CLI only (no MySQL, Postgres, or XML-RPC)
+cargo build --release --no-default-features --features sqlite,cli --locked -p wprs --bin wprs
+
+# PostgreSQL only (smallest server binary)
+cargo build --release --no-default-features --features postgres --locked -p wprs --bin wprs
+```
+
+</details>
 
 ## Benchmarks
 
-Apple M1 Pro (10 cores, 16 GiB RAM), 10,000 posts, 50,000 comments, MySQL 8.0, Twenty Twenty-Five, 10 workers each (PHP 8.3.20 with OPcache + JIT). At 128 concurrent requests, `wprs` sustains 1,700+ dynamic pages/sec or 120k+ cached pages/sec.
+Apple M1 Pro (10 cores, 16 GiB RAM), 10,000 posts, 50,000 comments, MySQL 8.0, Twenty Twenty-Five, 10 workers each (PHP 8.3.20 with OPcache + JIT). At 128 concurrent requests, `wprs` sustains **1,700+ dynamic pages/sec** or **120k+ cached pages/sec** in **64 MiB RAM** (10.7× less memory than PHP-FPM).
 
 - **Uncached**: fresh MySQL queries and rendering on every request.
 - **In-memory DB cache**: cached query results, fresh rendering on every request.
@@ -53,63 +112,9 @@ Apple M1 Pro (10 cores, 16 GiB RAM), 10,000 posts, 50,000 comments, MySQL 8.0, T
 
 </details>
 
-## Get started
+## Deploy
 
-Requires stable Rust (uses embedded SQLite by default, no database server needed):
-
-```bash
-git clone https://github.com/cullenwebber/wprs.git
-cd wprs
-cargo build --release --locked -p wprs --bin wprs
-
-cp deploy/wprs.toml.sqlite.example wprs.toml
-./target/release/wprs install --config wprs.toml --url http://127.0.0.1:8080 \
-  --title "My Site" --admin-user admin --admin-email you@example.test
-./target/release/wprs serve --config wprs.toml --listen 127.0.0.1:8080
-```
-
-For slimmer single-database builds, disable unused features:
-
-```bash
-# Embedded SQLite + CLI (no MySQL, Postgres, or XML-RPC)
-cargo build --release --no-default-features --features sqlite,cli --locked -p wprs --bin wprs
-
-# PostgreSQL only (smallest server binary)
-cargo build --release --no-default-features --features postgres --locked -p wprs --bin wprs
-```
-
-Visit `http://127.0.0.1:8080/` or `/wp-admin/`.
-
-## Cloudflare
-
-Runs 100% on Cloudflare using Containers, embedded SQLite replicated to R2 via Litestream, and edge caching:
-
-```bash
-cd deploy/cloudflare && npm install
-npx wrangler r2 bucket create wprs-site
-# Set secrets: R2_BUCKET, CLOUDFLARE_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
-npm run deploy
-```
-
-See [Deployment](docs/DEPLOY.md) for GitHub Actions deploys (no local Docker) and region pinning.
-
-## Vercel
-
-Click below to auto-provision Neon Postgres and Vercel Blob with zero manual environment variables.
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fcullenwebber%2Fwprs&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22public%22%7D%2C%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D)
-
-## Laravel Cloud
-
-Deploy natively with **zero custom build commands, zero start commands, and no `Dockerfile` or `wprs.toml`**:
-
-1. Connect the repository as a **Rust** app (keep Laravel Cloud's default `cargo build --release` and `/var/www/bin/wprs` start command).
-2. Attach **Laravel Serverless Postgres** and **Laravel Object Storage** on the canvas.
-3. Click **Deploy** and finish setup at `/wp-admin/install.php`.
-
-Bare `wprs` automatically binds `PORT`, exposes `/up` + `/__wprs/health`, and maps `APP_URL`, `APP_KEY`, `DATABASE_URL` / `DB_*`, and `AWS_*` Object Storage variables. See [Deployment](docs/DEPLOY.md#7-laravel-cloud-native-rust--serverless-postgres--object-storage) for optional Postgres-only builds and zero-click install vars.
-
-## Linux VPS
+### Linux VPS (one-line installer)
 
 Installs `wprs`, `systemd`, and automatic HTTPS via Caddy (swap `--sqlite` for `--install-mariadb` or `--postgres-url`):
 
@@ -118,24 +123,36 @@ curl -fsSL https://raw.githubusercontent.com/cullenwebber/wprs/main/deploy/insta
   | sudo bash -s -- --domain example.com --email you@example.com --sqlite --enable-caddy
 ```
 
-## Trade-offs
+### Vercel
 
-- **No legacy PHP-FPM runtime**: legacy arbitrary PHP plugins/themes that expect direct WordPress PHP globals do not run natively — instead, write drop-in plugins and themes in **any of 12 languages** (including sandboxed PHP 8.x, TypeScript, JS, Python, Ruby, Lua, Go, Rust, C#, C, Zig, AssemblyScript) via `wprs-wasm`, or as compiled Rust crates (`wprs-sdk`).
-- **Block themes work directly**: standard block themes (`theme.json` + HTML templates/parts, including WordPress 7.2's **Ipsum** theme) load without writing Rust.
-- **Standalone server binary**: `wprs` runs as a persistent HTTP server (VPS, Docker, Cloudflare Containers, Vercel Container Runtime), not on PHP-only shared hosting.
+Auto-provisions Neon Postgres and Vercel Blob with zero manual env vars:
 
-## Testing
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fcullenwebber%2Fwprs&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22public%22%7D%2C%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D)
 
-Run the 12-suite live HTTP end-to-end regression harness (covering core, auth, admin, REST, XML-RPC, `wprs-commerce`, `wprs-cf`, `wprs-security`, `wprs-smtp`, WASM drop-ins, self-updater, and dedicated security regressions):
+### Cloudflare Containers
+
+Runs on Cloudflare Containers with embedded SQLite replicated to R2 via Litestream and edge caching:
 
 ```bash
-cargo build -p wprs --bin wprs
-cargo test -p wprs-e2e --test e2e -- --nocapture
+cd deploy/cloudflare && npm install
+npx wrangler r2 bucket create wprs-site
+# Set secrets: R2_BUCKET, CLOUDFLARE_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
+npm run deploy
 ```
+
+### Laravel Cloud
+
+Zero custom build commands, start commands, `Dockerfile`, or `wprs.toml`:
+
+1. Connect the repo as a **Rust** app (keep the default build and `/var/www/bin/wprs` start command).
+2. Attach **Laravel Serverless Postgres** and **Laravel Object Storage**.
+3. Deploy and finish setup at `/wp-admin/install.php`.
+
+See [Deployment](docs/DEPLOY.md) for full details (Docker, Caddy, Nginx, GitHub Actions deploys, multisite, and backups).
 
 ## Configuration
 
-Settings live in [wprs.toml](deploy/wprs.toml.prod.example). For production, enable caching, compression, and admin script bundling:
+Settings live in [`wprs.toml`](deploy/wprs.toml.prod.example). For production, enable caching, compression, and admin script bundling:
 
 ```toml
 [cache]
@@ -147,15 +164,29 @@ compression = true
 bundle_admin_scripts = true
 ```
 
-## Docs
+## Trade-offs
 
-- [Writing Plugins (12 Languages)](docs/writing-plugins.md): quick start, hooks/filters/REST examples, and benchmarks for TypeScript, JS, Python, PHP, Ruby, Lua, Go, Rust, C#, C, Zig, and AssemblyScript.
-- [Writing Themes (Any Language)](docs/writing-themes.md): TSX/JSX, PHP templates, Go `html/template`, declarative HTML builders, MiniJinja, and WordPress template hierarchy.
-- [Built-in Updates](docs/updates.md): signed one-click/automatic updates, rollbacks, and managed container/Vercel/Cloudflare deploys.
-- [Themes & plugins](docs/EXTENSIONS.md): unified `wp-content/` layout for block themes, classic Rust themes, and drop-in extensions.
-- [Deployment](docs/DEPLOY.md): Cloudflare Containers, Vercel, Laravel Cloud, VPS installs, SSH deploys, Caddy, Nginx, multisite, backups, and `systemd`.
-- [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md).
+- **No legacy PHP-FPM runtime**: Legacy PHP plugins/themes that depend on direct WordPress PHP internals do not run natively. Use the built-in plugins, standard block themes, or write drop-in plugins/themes in any of the 12 supported WASM languages.
+- **Standalone server**: `wprs` runs as a persistent HTTP server (VPS, Docker, Cloudflare, Vercel, Laravel Cloud), not on PHP-only shared hosting.
+
+## Testing
+
+Run the 12-suite live HTTP end-to-end test suite:
+
+```bash
+cargo build -p wprs --bin wprs
+cargo test -p wprs-e2e --test e2e -- --nocapture
+```
+
+## Documentation
+
+- [Writing Plugins (12 Languages)](docs/writing-plugins.md)
+- [Writing Themes (12 Languages)](docs/writing-themes.md)
+- [Extensions & `wp-content/` Layout](docs/EXTENSIONS.md)
+- [Built-in Updates](docs/updates.md)
+- [Deployment Guide](docs/DEPLOY.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## License
 
-GPL-2.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for license terms and upstream open-source attributions.
+GPL-2.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
