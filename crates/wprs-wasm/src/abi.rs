@@ -70,6 +70,8 @@ pub struct HookSubscription {
     #[serde(default = "default_priority")]
     pub priority: i32,
     pub handler: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_builtin: Option<String>,
 }
 
 fn default_priority() -> i32 {

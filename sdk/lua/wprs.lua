@@ -349,6 +349,34 @@ function host.query_posts(args)
   return host.call({ op = "query_posts", args = args or M.object({}) })
 end
 
+function host.get_post_meta_batch(post_ids, keys)
+  local ids = {}
+  if type(post_ids) == "table" then
+    for i = 1, #post_ids do
+      local n = tonumber(post_ids[i])
+      if not n then
+        error("post_ids[" .. tostring(i) .. "] must be an integer")
+      end
+      ids[i] = math.floor(n)
+    end
+  end
+  local key_list = {}
+  if type(keys) == "table" then
+    for i = 1, #keys do
+      key_list[i] = tostring(keys[i])
+    end
+  end
+  local data = host.call({
+    op = "get_post_meta_batch",
+    post_ids = M.array(ids),
+    keys = M.array(key_list),
+  })
+  if type(data) ~= "table" then
+    return M.object({})
+  end
+  return data
+end
+
 function host.render_view(template, context)
   return tostring(host.call({
     op = "render_view",
@@ -450,13 +478,13 @@ end
 
 function App:on_activate(fn)
   self._manifest.has_activate = true
-  self._handlers["__activate"] = fn
+  self._handlers["activate"] = fn
   return self
 end
 
 function App:on_deactivate(fn)
   self._manifest.has_deactivate = true
-  self._handlers["__deactivate"] = fn
+  self._handlers["deactivate"] = fn
   return self
 end
 
@@ -528,8 +556,60 @@ local function write_response(obj)
   end
 end
 
+function App:_dispatch_raw(raw)
+  local req = {}
+  if raw ~= "" then
+    local ok, parsed = pcall(json_decode, raw)
+    if ok and type(parsed) == "table" then
+      req = parsed
+    end
+  end
+  local handler = tostring(req.handler or "")
+  local payload = type(req.payload) == "table" and req.payload or {}
+  local fn = self._handlers[handler]
+  if not fn then
+    write_response({ ok = false, error = "unknown handler: " .. handler })
+    return
+  end
+
+  local ok, result = pcall(fn, payload)
+  if ok then
+    if type(result) == "table" and result.__wprs_safe_html then
+      result = result.__html
+    end
+    write_response({ ok = true, data = result == nil and NULL or result })
+  else
+    write_response({ ok = false, error = tostring(result) })
+  end
+end
+
 function App:run()
   local mode = os.getenv("WPRS_MODE") or ""
+  if mode == "worker" then
+    local first_raw = ""
+    local rfh = io.open("/wprs/request", "rb")
+    if rfh then
+      first_raw = rfh:read("*a") or ""
+      rfh:close()
+    end
+    if first_raw ~= "" then
+      self:_dispatch_raw(first_raw)
+    end
+    while true do
+      local nfh = io.open("/wprs/next_request", "rb")
+      if not nfh then
+        break
+      end
+      local next_raw = nfh:read("*a") or ""
+      nfh:close()
+      if next_raw == "" then
+        break
+      end
+      self:_dispatch_raw(next_raw)
+    end
+    return
+  end
+
   local req_raw = ""
   local rfh = io.open("/wprs/request", "rb")
   if rfh then
@@ -549,23 +629,7 @@ function App:run()
     return
   end
 
-  local handler = tostring(req.handler or "")
-  local payload = type(req.payload) == "table" and req.payload or {}
-  local fn = self._handlers[handler]
-  if not fn then
-    write_response({ ok = false, error = "unknown handler: " .. handler })
-    return
-  end
-
-  local ok, result = pcall(fn, payload)
-  if ok then
-    if type(result) == "table" and result.__wprs_safe_html then
-      result = result.__html
-    end
-    write_response({ ok = true, data = result == nil and NULL or result })
-  else
-    write_response({ ok = false, error = tostring(result) })
-  end
+  self:_dispatch_raw(req_raw)
 end
 
 -- =========================================================================

@@ -15,6 +15,8 @@ export interface JsonObject {
 }
 export type JsonArray = JsonValue[];
 
+export type PostMetaBatch = Record<string, Record<string, string>>;
+
 export type ExtensionKind = "plugin" | "theme";
 
 export interface FilterPayload<T = JsonValue> {
@@ -161,6 +163,17 @@ export const host = {
     callHost<Record<string, JsonValue> | null>({ op: "get_post", id }),
   queryPosts: (args: Record<string, JsonValue> = {}): Array<Record<string, JsonValue>> =>
     callHost<Array<Record<string, JsonValue>>>({ op: "query_posts", args }),
+  getPostMetaBatch: (
+    postIds: readonly number[],
+    keys: readonly string[] = [],
+  ): PostMetaBatch => {
+    const data = callHost<PostMetaBatch | null>({
+      op: "get_post_meta_batch",
+      post_ids: Array.from(postIds),
+      keys: Array.from(keys),
+    });
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  },
   renderView: (template: string, context: Record<string, unknown> = {}): string =>
     callHost<string>({ op: "render_view", template, context }),
   sseEmit: (event: string | null, data: string): void => {
@@ -417,13 +430,13 @@ export class App {
 
   onActivate(fn: (payload: Record<string, JsonValue>) => unknown): this {
     this._manifest.has_activate = true;
-    this._handlers.set("__activate", fn);
+    this._handlers.set("activate", fn);
     return this;
   }
 
   onDeactivate(fn: (payload: Record<string, JsonValue>) => unknown): this {
     this._manifest.has_deactivate = true;
-    this._handlers.set("__deactivate", fn);
+    this._handlers.set("deactivate", fn);
     return this;
   }
 

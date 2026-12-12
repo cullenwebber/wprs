@@ -1,4 +1,5 @@
 export type Handler = (payload: Record<string, any>) => any;
+export type PostMetaBatch = Record<string, Record<string, string>>;
 
 export const ABI_VERSION: number;
 export function callHost(payload: Record<string, unknown>): any;
@@ -22,6 +23,10 @@ export const host: {
   dbExecute(sql: string, params?: unknown[]): Record<string, unknown>;
   getPost(id: number): Record<string, unknown> | null;
   queryPosts(args?: Record<string, unknown>): Record<string, unknown>[];
+  getPostMetaBatch(
+    postIds: readonly number[],
+    keys?: readonly string[]
+  ): PostMetaBatch;
   renderView(template: string, context?: Record<string, unknown>): string;
   sseEmit(event: string | null, data: string): void;
   scfGetField(postId: number, name: string): unknown;

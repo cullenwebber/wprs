@@ -22,6 +22,9 @@ use wprs_wasm::{
     WasmRuntime,
 };
 
+mod performance;
+mod php_filter;
+
 static WASM_RUNTIME: OnceLock<Arc<WasmRuntime>> = OnceLock::new();
 
 /// Shared process-wide Wasmtime + MiniJinja runtime (with AOT `.cwasm` cache).
@@ -105,31 +108,23 @@ pub fn invalidate_discovery_cache() {
     }
 }
 
-/// Pre-compile and pre-link all discovered drop-in `.wasm` plugins and themes
-/// into the in-memory `InstancePre` and AOT `.cwasm` caches so the first live
-/// visitor never hits a cold-start compilation spike.
+/// Pre-compile standalone modules only. Script interpreters load on activation or use.
 pub fn prewarm_discovered_modules() {
     let plugins = discovered_plugins_cached();
     let themes = discovered_themes_cached();
-    let mut targets: Vec<(String, PathBuf, PathBuf, Option<String>)> = Vec::new();
+    let mut targets = Vec::new();
     for p in plugins.iter() {
-        if let Some(path) = &p.wasm_path {
-            targets.push((
-                p.slug.clone(),
-                path.clone(),
-                p.root.clone(),
-                p.manifest.entry.clone(),
-            ));
+        if p.manifest.entry.is_none()
+            && let Some(path) = &p.wasm_path
+        {
+            targets.push((p.slug.clone(), path.clone()));
         }
     }
     for t in themes.iter() {
-        if let Some(path) = &t.wasm_path {
-            targets.push((
-                t.slug.clone(),
-                path.clone(),
-                t.root.clone(),
-                t.manifest.entry.clone(),
-            ));
+        if t.manifest.entry.is_none()
+            && let Some(path) = &t.wasm_path
+        {
+            targets.push((t.slug.clone(), path.clone()));
         }
     }
     if targets.is_empty() {
@@ -141,8 +136,8 @@ pub fn prewarm_discovered_modules() {
             let Ok(rt) = wasm_runtime() else {
                 return;
             };
-            for (slug, path, root, entry) in targets {
-                if let Err(err) = rt.load_extension(&slug, &path, &root, entry.as_deref()) {
+            for (slug, path) in targets {
+                if let Err(err) = rt.load_module(&slug, &path) {
                     tracing::warn!(%slug, %err, "Failed to pre-warm WASM module");
                 }
             }
@@ -303,8 +298,6 @@ pub fn boot_active_plugins(ctx: &mut Ctx, active_files: &[String]) -> Result<(),
     if all.is_empty() {
         return Ok(());
     }
-    let rt = wasm_runtime()?;
-
     for file in active_files {
         let Some(plugin) = all.iter().find(|p| p.file == *file || p.slug == *file) else {
             continue;
@@ -323,6 +316,7 @@ pub fn boot_active_plugins(ctx: &mut Ctx, active_files: &[String]) -> Result<(),
         );
 
         if let Some(wasm_path) = plugin.wasm_path.as_deref() {
+            let rt = wasm_runtime()?;
             let module = rt.load_extension(
                 &plugin.slug,
                 wasm_path,
@@ -331,6 +325,7 @@ pub fn boot_active_plugins(ctx: &mut Ctx, active_files: &[String]) -> Result<(),
             )?;
             wire_wasm_module(
                 ctx,
+                wprs_wasm::ExtensionKind::Plugin,
                 Arc::clone(&rt),
                 module,
                 plugin.manifest.permissions.clone(),
@@ -410,6 +405,7 @@ pub fn boot_active_theme(ctx: &mut Ctx) -> Result<bool, String> {
         )?;
         wire_wasm_module(
             ctx,
+            wprs_wasm::ExtensionKind::Theme,
             Arc::clone(&rt),
             Arc::clone(&module),
             theme.manifest.permissions.clone(),
@@ -732,6 +728,7 @@ pub fn try_serve_dropin_theme(
 /// product type, and payment gateway from a `LoadedWasmModule` into `Ctx`.
 fn wire_wasm_module(
     ctx: &mut Ctx,
+    kind: wprs_wasm::ExtensionKind,
     rt: Arc<WasmRuntime>,
     module: Arc<LoadedWasmModule>,
     perms: ExtensionPermissions,
@@ -757,10 +754,23 @@ fn wire_wasm_module(
                     "hook": hook_name,
                     "args": args.iter().map(php_to_json).collect::<Vec<_>>(),
                 });
-                if let Err(err) =
-                    rt.dispatch(&module, &handler, payload, &perms, views_dir.as_deref(), cx)
-                {
-                    tracing::error!(ext = %module.slug, %handler, %err, "WASM action failed");
+                match rt.dispatch(&module, &handler, payload, &perms, views_dir.as_deref(), cx) {
+                    Ok(out) => {
+                        if let Some(html) = out.data.as_str().filter(|s| !s.is_empty()) {
+                            if hook_name == "admin_notices" || hook_name == "all_admin_notices" {
+                                cx.admin_plugin_notices.push_str(html);
+                                cx.admin_plugin_notices.push('\n');
+                            } else if hook_name == "admin_head"
+                                || hook_name.starts_with("admin_head-")
+                            {
+                                cx.admin_plugin_head.push_str(html);
+                                cx.admin_plugin_head.push('\n');
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!(ext = %module.slug, %handler, %err, "WASM action failed");
+                    }
                 }
             },
         );
@@ -768,6 +778,7 @@ fn wire_wasm_module(
 
     // 2. Filters
     for sub in &manifest.filters {
+        let builtin = sub.php_builtin.as_deref().and_then(php_filter::resolve);
         let rt = Arc::clone(&rt);
         let module = Arc::clone(&module);
         let perms = perms.clone();
@@ -780,6 +791,12 @@ fn wire_wasm_module(
             i64::from(sub.priority),
             8,
             move |cx: &mut Ctx, args: &[Value]| {
+                if let Some(transform) = builtin
+                    && let Some(input) = args.first()
+                    && let Some(output) = transform(input)
+                {
+                    return output;
+                }
                 let value = args.first().cloned().unwrap_or(Value::Null);
                 let extra = if args.len() > 1 { &args[1..] } else { &[] };
                 let payload = json!({
@@ -917,6 +934,7 @@ fn wire_wasm_module(
 
     // 5. WP-Admin Pages & Submenus
     if surface.admin {
+        performance::register(ctx, kind, Arc::clone(&module));
         for page in &manifest.admin_pages {
             let rt = Arc::clone(&rt);
             let module = Arc::clone(&module);

@@ -1955,6 +1955,10 @@ fn warm_instance_pool_reuses_reactor_and_evicts_on_trap() {
     assert_eq!(r5.data, json!(1));
     assert_eq!(loaded.warm_pool_stats(), (3, 2));
     assert_eq!(loaded.warm_pool_len(), 1);
+    let stats = loaded.dispatch_stats();
+    assert_eq!((stats.calls, stats.errors), (5, 1));
+    assert!(!stats.slowest.is_zero());
+    assert!(stats.total >= stats.slowest);
 }
 
 fn build_component_model_plugin_wasm() -> Vec<u8> {
@@ -3557,6 +3561,164 @@ fn php_extension_loader_rejects_traversal_missing_entry_and_symlinks() {
             .load_php_extension("bad", &wasm_path, dir.path(), "evil.php")
             .expect_err("symlink entry must be rejected");
         assert!(err.contains("symlink"), "got: {err}");
+    }
+}
+
+#[test]
+fn wordpress_classic_theme_renders_real_php_parts() {
+    let Some(runtime) = std::env::var_os("WPRS_PHP_WASM") else {
+        return;
+    };
+    let rt = WasmRuntime::new(None).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/php");
+    let original = dir.path().join("original");
+    std::fs::create_dir_all(original.join("parts")).unwrap();
+    for file in [
+        "wp-compat.php",
+        "wp-compat-rest.php",
+        "wp-compat-posts.php",
+        "wprs.php",
+    ] {
+        std::fs::copy(sdk.join(file), dir.path().join(file)).unwrap();
+    }
+    for file in [
+        "functions.php",
+        "index.php",
+        "single.php",
+        "header.php",
+        "footer.php",
+        "parts/content-post.php",
+    ] {
+        std::fs::copy(
+            sdk.join("tests/fixtures/hello-theme").join(file),
+            original.join(file),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.path().join("theme.php"),
+        r#"<?php
+        define('WPRS_HOOKS_SLUG', 'hello-theme');
+        define('WPRS_THEME_TEMPLATES', ['index','single']);
+        require __DIR__ . '/wp-compat.php';
+        WprsCompat::begin('theme', __DIR__ . '/original/functions.php');
+        require __DIR__ . '/original/functions.php';
+        WprsCompat::run();"#,
+    )
+    .unwrap();
+    let loaded = rt
+        .load_php_extension(
+            "hello-theme",
+            std::path::Path::new(&runtime),
+            dir.path(),
+            "theme.php",
+        )
+        .unwrap();
+    let handler = &loaded
+        .manifest
+        .template_renderers
+        .iter()
+        .find(|renderer| renderer.template == "single")
+        .unwrap()
+        .handler;
+    let permissions = ExtensionPermissions {
+        max_memory_mb: Some(64),
+        max_fuel: Some(150_000_000),
+        ..Default::default()
+    };
+    let payload = json!({"template":"single", "context":{"site":{"name":"Sample", "url":"https://example.test", "description":"A site"},"post":{"id":7,"post_type":"post","title":"First","content":"Body","date":"2026-03-04 05:06:07"}}});
+    let output = rt
+        .dispatch(
+            &loaded,
+            handler,
+            payload,
+            &permissions,
+            None,
+            &mut MockBridge::new(),
+        )
+        .unwrap();
+    let html = output.data.as_str().unwrap();
+    assert!(html.contains("<h1>First</h1>"), "{html}");
+    assert!(html.contains("data-global=\"7\">Body"), "{html}");
+}
+
+#[test]
+fn wordpress_hooks_run_in_php_wasm_without_leaking_request_state() {
+    let Some(runtime) = std::env::var_os("WPRS_PHP_WASM") else {
+        return;
+    };
+    let rt = WasmRuntime::new(None).unwrap();
+    for kind in ["plugin", "theme"] {
+        let dir = tempfile::tempdir().unwrap();
+        for file in [
+            "wp-compat.php",
+            "wp-compat-rest.php",
+            "wp-compat-posts.php",
+            "wprs.php",
+        ] {
+            std::fs::copy(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../sdk/php")
+                    .join(file),
+                dir.path().join(file),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.path().join("hooks.php"),
+            r#"<?php
+            defined('ABSPATH') || exit;
+            add_filter('the_title', function ($title, $id) {
+                static $count = 0;
+                return strtoupper($title) . ':' . $id . ':' . ++$count;
+            }, 15, 2);"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("entry.php"),
+            format!(
+                r#"<?php
+            define('WPRS_HOOKS_SLUG', 'sample');
+            define('WPRS_THEME_TEMPLATES', []);
+            require __DIR__ . '/wp-compat.php';
+            WprsCompat::begin('{kind}', __DIR__ . '/hooks.php');
+            require __DIR__ . '/hooks.php';
+            WprsCompat::run();"#
+            ),
+        )
+        .unwrap();
+        let loaded = rt
+            .load_php_extension(
+                "sample",
+                std::path::Path::new(&runtime),
+                dir.path(),
+                "entry.php",
+            )
+            .unwrap();
+        assert_eq!(loaded.manifest.slug, "sample");
+        assert_eq!(json!(loaded.manifest.kind), kind);
+        assert_eq!(loaded.manifest.filters.len(), 1);
+        let filter = &loaded.manifest.filters[0];
+        assert_eq!(filter.priority, 15);
+        let permissions = ExtensionPermissions {
+            max_memory_mb: Some(64),
+            max_fuel: Some(150_000_000),
+            ..Default::default()
+        };
+        for id in [1, 2] {
+            let output = rt
+                .dispatch(
+                    &loaded,
+                    &filter.handler,
+                    json!({"value":"Hello", "args":[id]}),
+                    &permissions,
+                    None,
+                    &mut MockBridge::new(),
+                )
+                .unwrap();
+            assert_eq!(output.data, format!("HELLO:{id}:1"));
+        }
     }
 }
 

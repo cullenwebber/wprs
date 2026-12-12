@@ -7,7 +7,7 @@ Build with `componentize-py` against `wit/wprs.wit`:
 from __future__ import annotations
 
 import json
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 ABI_VERSION = 1
 
@@ -82,6 +82,25 @@ def db_execute(sql: str, params: list[Any] | None = None) -> dict[str, Any]:
 
 def get_post(post_id: int) -> dict[str, Any] | None:
     return call_host({"op": "get_post", "id": post_id})
+
+
+def get_post_meta_batch(
+    post_ids: Iterable[int],
+    keys: Iterable[str] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Fetch post metadata for multiple post IDs in a single host call.
+
+    Pass ``keys=None`` or ``keys=[]`` to retrieve all meta keys for the given posts.
+    Returns ``{str(post_id): {meta_key: meta_value}}``.
+    """
+    data = call_host(
+        {
+            "op": "get_post_meta_batch",
+            "post_ids": [int(pid) for pid in post_ids],
+            "keys": [str(k) for k in keys] if keys is not None else [],
+        }
+    )
+    return data if isinstance(data, dict) else {}
 
 
 def render_view(template: str, context: dict[str, Any] | None = None) -> str:

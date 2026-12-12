@@ -307,6 +307,17 @@ module Wprs
       call({ 'op' => 'query_posts', 'args' => args })
     end
 
+    def get_post_meta_batch(post_ids, keys = [])
+      ids = post_ids ? post_ids.map(&:to_i) : []
+      key_list = keys ? keys.map(&:to_s) : []
+      data = call({
+        'op' => 'get_post_meta_batch',
+        'post_ids' => ids,
+        'keys' => key_list
+      })
+      data.is_a?(Hash) ? data : {}
+    end
+
     def render_view(template, context = {})
       call({ 'op' => 'render_view', 'template' => template.to_s, 'context' => context }).to_s
     end
@@ -382,13 +393,13 @@ module Wprs
 
     def on_activate(&block)
       @manifest['has_activate'] = true
-      @handlers['__activate'] = block
+      @handlers['activate'] = block
       self
     end
 
     def on_deactivate(&block)
       @manifest['has_deactivate'] = true
-      @handlers['__deactivate'] = block
+      @handlers['deactivate'] = block
       self
     end
 
@@ -447,6 +458,22 @@ module Wprs
 
     def run
       mode = ENV['WPRS_MODE'] || ''
+      if mode == 'worker'
+        first_raw = File.exist?('/wprs/request') ? File.binread('/wprs/request') : ''
+        dispatch_raw(first_raw) unless first_raw.empty?
+        loop do
+          next_raw = begin
+            File.open('/wprs/next_request', 'rb', &:read)
+          rescue StandardError
+            nil
+          end
+          break if next_raw.nil? || next_raw.empty?
+
+          dispatch_raw(next_raw)
+        end
+        return
+      end
+
       req_raw = File.exist?('/wprs/request') ? File.binread('/wprs/request') : ''
       req = req_raw.empty? ? {} : JsonCodec.parse(req_raw)
       req = {} unless req.is_a?(Hash)
@@ -456,6 +483,20 @@ module Wprs
         return
       end
 
+      dispatch_req(req)
+    end
+
+    private
+
+    def dispatch_raw(raw)
+      req = JsonCodec.parse(raw)
+      req = {} unless req.is_a?(Hash)
+      dispatch_req(req)
+    rescue StandardError => e
+      write_response({ 'ok' => false, 'error' => e.message })
+    end
+
+    def dispatch_req(req)
       handler = req['handler'].to_s
       payload = req['payload'].is_a?(Hash) ? req['payload'] : {}
       fn = @handlers[handler]
@@ -471,8 +512,6 @@ module Wprs
         write_response({ 'ok' => false, 'error' => e.message })
       end
     end
-
-    private
 
     def reg(prefix, block)
       @next_id += 1

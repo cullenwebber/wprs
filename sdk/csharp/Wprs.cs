@@ -91,6 +91,59 @@ public static class WprsHost
     public static JsonObject? GetPost(long id) =>
         Call(new JsonObject { ["op"] = "get_post", ["id"] = id })?.AsObject();
 
+    /// <summary>
+    /// Fetch post metadata for multiple post IDs in a single host call.
+    /// Pass null or an empty sequence for <paramref name="keys"/> to fetch all meta keys.
+    /// </summary>
+    public static Dictionary<string, Dictionary<string, string>> GetPostMetaBatch(
+        IEnumerable<long> postIds,
+        IEnumerable<string>? keys = null)
+    {
+        var idsArr = new JsonArray();
+        if (postIds is not null)
+        {
+            foreach (var id in postIds) idsArr.Add(id);
+        }
+
+        var keysArr = new JsonArray();
+        if (keys is not null)
+        {
+            foreach (var key in keys) keysArr.Add(key);
+        }
+
+        var data = Call(new JsonObject
+        {
+            ["op"] = "get_post_meta_batch",
+            ["post_ids"] = idsArr,
+            ["keys"] = keysArr,
+        }) as JsonObject;
+
+        var result = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        if (data is null) return result;
+
+        foreach (var (postId, metaNode) in data)
+        {
+            var metaMap = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (metaNode is JsonObject metaObj)
+            {
+                foreach (var (k, v) in metaObj)
+                {
+                    if (v is JsonValue jv && jv.TryGetValue<string>(out var s))
+                    {
+                        metaMap[k] = s;
+                    }
+                    else if (v is not null)
+                    {
+                        metaMap[k] = v.ToJsonString();
+                    }
+                }
+            }
+            result[postId] = metaMap;
+        }
+
+        return result;
+    }
+
     public static string RenderView(string template, JsonObject? context = null) =>
         Call(new JsonObject
         {
@@ -187,14 +240,14 @@ public sealed class WprsApp
     public WprsApp OnActivate(Func<JsonObject, JsonNode?> fn)
     {
         _manifest["has_activate"] = true;
-        _handlers["__activate"] = fn;
+        _handlers["activate"] = fn;
         return this;
     }
 
     public WprsApp OnDeactivate(Func<JsonObject, JsonNode?> fn)
     {
         _manifest["has_deactivate"] = true;
-        _handlers["__deactivate"] = fn;
+        _handlers["deactivate"] = fn;
         return this;
     }
 

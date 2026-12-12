@@ -1,0 +1,71 @@
+{
+  "cases": [
+    {
+      "name": "multi_post_filtered_keys",
+      "post_ids": [10, 20, 30],
+      "keys": ["_price", "_sku"],
+      "host_data": {
+        "10": { "_price": "19.99", "_sku": "W-10" },
+        "20": { "_price": "29.99" }
+      }
+    },
+    {
+      "name": "all_keys_empty_list",
+      "post_ids": [10, 20],
+      "keys": [],
+      "host_data": {
+        "10": { "_price": "19.99", "_stock": "5" },
+        "20": { "_featured": "yes" }
+      }
+    },
+    {
+      "name": "empty_post_ids_with_keys",
+      "post_ids": [],
+      "keys": ["_price"],
+      "host_data": {}
+    },
+    {
+      "name": "empty_post_ids_and_keys",
+      "post_ids": [],
+      "keys": [],
+      "host_data": {}
+    },
+    {
+      "name": "special_char_keys",
+      "post_ids": [42],
+      "keys": [
+        "quote\"key",
+        "back\\slash",
+        "line\nbreak\ttab\rcr",
+        "ctrl\u0001\u001fchar",
+        "unicode_café_🚀"
+      ],
+      "host_data": {
+        "42": {
+          "quote\"key": "val\"1",
+          "back\\slash": "a\\b",
+          "line\nbreak\ttab\rcr": "ok",
+          "ctrl\u0001\u001fchar": "escaped",
+          "unicode_café_🚀": "utf8"
+        }
+      }
+    },
+    {
+      "name": "large_post_ids",
+      "post_ids": [0, 1, 2147483647, 9007199254740991],
+      "keys": ["_id"],
+      "host_data": {
+        "9007199254740991": { "_id": "max-safe-js" }
+      }
+    }
+  ],
+  "error_case": {
+    "post_ids": [1, 2],
+    "keys": ["_price"],
+    "error": "database busy"
+  },
+  "null_data_case": {
+    "post_ids": [99],
+    "keys": ["_missing"]
+  }
+}

@@ -1185,6 +1185,13 @@ pub trait PluginHost:
     fn host_get_post_meta(&mut self, _post_id: i64, _key: &str) -> Option<String> {
         None
     }
+    fn host_get_post_meta_batch(
+        &mut self,
+        _post_ids: &[i64],
+        _keys: &[String],
+    ) -> Result<serde_json::Value, String> {
+        Err("batched post metadata unavailable".into())
+    }
     fn host_update_post_meta(
         &mut self,
         _post_id: i64,

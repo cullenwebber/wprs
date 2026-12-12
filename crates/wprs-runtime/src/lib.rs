@@ -266,6 +266,25 @@ enum Command {
         #[command(subcommand)]
         command: ext_cli::ExtCommand,
     },
+    /// Create a drop-in plugin or theme (shortcut for `ext new`).
+    Create {
+        #[command(subcommand)]
+        kind: ext_cli::ExtNewKind,
+    },
+    /// Watch and rebuild a trusted local plugin or theme on save.
+    Dev {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 500)]
+        interval_ms: u64,
+    },
+    /// Validate a plugin or theme and prepare its upload ZIP.
+    Package {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
     /// Scaffold a new Rust plugin or theme under `wp-content/` (SPEC §9.5).
     New {
         #[command(subcommand)]
@@ -1688,7 +1707,11 @@ async fn entry_point(boot: &Arc<Boot>, request: Request) -> impl IntoResponse {
         .get(axum::http::header::CONTENT_TYPE)
         .map(|value| value.as_bytes().to_vec());
 
-    let max_body = boot.server_limits.max_body_bytes;
+    let max_body = if raw_path == "/wp-admin/update.php" {
+        boot.server_limits.max_body_bytes.max(64 * 1024 * 1024)
+    } else {
+        boot.server_limits.max_body_bytes
+    };
     let body = if head
         || (raw_method == "GET"
             && !headers.contains_key(axum::http::header::CONTENT_LENGTH)
@@ -3123,6 +3146,14 @@ impl wprs_sdk::PluginHost for Ctx {
             .into_iter()
             .next()
             .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn host_get_post_meta_batch(
+        &mut self,
+        post_ids: &[i64],
+        keys: &[String],
+    ) -> Result<serde_json::Value, String> {
+        wprs_wasm::WasmHostBridge::get_post_meta_batch(self, post_ids, keys)
     }
 
     fn host_update_post_meta(
@@ -4578,7 +4609,7 @@ async fn serve(
     }
     app = app
         .fallback(front_entry)
-        .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
     if emit_write_epoch {
         app = app.layer(axum::middleware::map_response_with_state(
             Arc::clone(&front),
@@ -4633,6 +4664,15 @@ pub async fn run_cli(extensions: RuntimeExtensions) -> Result<(), Box<dyn std::e
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let command = match args.command {
+        Some(Command::Create { kind }) => Command::Ext {
+            command: ext_cli::ExtCommand::New { kind },
+        },
+        Some(Command::Dev { dir, interval_ms }) => Command::Ext {
+            command: ext_cli::ExtCommand::Watch { dir, interval_ms },
+        },
+        Some(Command::Package { dir, out }) => Command::Ext {
+            command: ext_cli::ExtCommand::Package { dir, out },
+        },
         Some(command) => command,
         None => {
             let default_config = config::env_var("WPRS_CONFIG")
@@ -4685,7 +4725,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
     match command {
-        Command::Wp { .. } | Command::Ext { .. } => unreachable!("handled before logging starts"),
+        Command::Wp { .. }
+        | Command::Ext { .. }
+        | Command::Create { .. }
+        | Command::Dev { .. }
+        | Command::Package { .. } => unreachable!("handled before logging starts"),
         Command::Serve {
             config,
             listen,

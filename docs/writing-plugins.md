@@ -2,6 +2,8 @@
 
 *(Looking to build a **theme** instead? See [Writing WPRS Themes](writing-themes.md).)*
 
+[Shared components, development and profiling](drop-in-extensions.md#one-workflow-for-both-kinds) · [Import a PHP plugin](php-compat.md) · [Batch metadata](batch-api.md)
+
 You can write WPRS plugins in **12 languages**:
 
 > **TypeScript**, **JavaScript**, **Python**, **PHP**, **Ruby**, **Lua**, **Go**, **Rust**, **C#**, **C**, **Zig**, and **AssemblyScript**
@@ -16,18 +18,18 @@ Pick your language (`ts`, `js`, `python`, `php`, `ruby`, `lua`, `go`, `rust`, `c
 
 ```bash
 # 1. Create a starter plugin (includes the SDK + working example)
-wprs ext new plugin my-plugin --lang ts --root /path/to/site
+wprs create plugin my-plugin --lang ts
 
 # 2. Edit the 1 code file it created (index.ts, plugin.php, app.py, main.go, ...)
 
 # 3. Build it — or use `watch` to auto-rebuild every time you save
 wprs ext build wp-content/plugins/my-plugin
-wprs ext watch wp-content/plugins/my-plugin
+wprs dev wp-content/plugins/my-plugin
 ```
 
 ### Upload to Any WPRS Site (`.zip`)
 ```bash
-wprs ext package wp-content/plugins/my-plugin
+wprs package wp-content/plugins/my-plugin
 # -> produces my-plugin.zip ready for WP-Admin -> Plugins -> Add New -> Upload
 ```
 
@@ -256,7 +258,7 @@ public class PluginWorldImpl : IPluginWorld
 ```
 
 #### C, Zig, AssemblyScript
-Run `wprs ext new plugin my-plugin --lang c` (or `--lang zig` / `--lang assemblyscript`) to generate a complete working starter with `sdk/c/wprs_guest.h`, `sdk/zig/wprs.zig`, or `sdk/assemblyscript/wprs.ts`.
+Run `wprs create plugin my-plugin --lang c` (or `--lang zig` / `--lang assemblyscript`) to generate a complete working starter with `sdk/c/wprs_guest.h`, `sdk/zig/wprs.zig`, or `sdk/assemblyscript/wprs.ts`.
 
 </details>
 
@@ -295,7 +297,7 @@ Run `wprs ext new plugin my-plugin --lang c` (or `--lang zig` / `--lang assembly
 
 ## Folder Layout & `plugin.toml`
 
-`wprs ext new plugin` creates this for you — you only need to touch your code file and `plugin.toml`:
+`wprs create plugin` creates this for you — you only need to touch your code file and `plugin.toml`:
 
 ```text
 wp-content/plugins/my-plugin/
@@ -346,7 +348,7 @@ All 11 WASM binaries below were built (or run via stock WASI interpreters) and c
 | **Ruby 3.2** | `ruby` | WASI 0.1 script | 8.0 MB | 14.60 ms | **13.91 ms** |
 | **C# / .NET** | `csharp` | Component (WASI 0.2) | NativeAOT | *(SDK verified; NativeAOT-LLVM WASI targets .NET 10 Linux/Win x64)* |
 
-### Exact Build Commands (Auto-Configured in `[build]` by `wprs ext new`)
+### Exact Build Commands (Auto-Configured in `[build]` by `wprs create`)
 
 | Language | SDK | Build Command |
 |---|---|---|

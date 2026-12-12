@@ -6,11 +6,38 @@ WPRS lets you drop custom themes into `wp-content/themes/<slug>/` and custom plu
 > - **[Writing WPRS Plugins in Any Language](writing-plugins.md)**
 > - **[Writing WPRS Themes in Any Language](writing-themes.md)**
 
+## One workflow for both kinds
+
+From the site root, run `wprs create plugin my-plugin --lang ts` or
+`wprs create theme my-theme --lang ts`. Omit `--lang` for a Rust WASM plugin
+or a template-only theme. An explicit `--lang rust` produces WASM for either.
+`wprs new` remains the native Rust workflow. `wprs build` builds the site.
+
+From either generated directory:
+
+1. `wprs dev` builds and watches a **trusted local project**. Keep `wprs serve`
+   running separately; refresh the page after edits. This is not browser live reload.
+2. `wprs ext build` rebuilds once; `wprs ext check` validates without building.
+3. `wprs package` checks the current artifact and writes the upload ZIP. Rebuild
+   after changing compiled sources. Build commands can run local shell commands.
+
+Both starters include `views/components/heading.html`. Reuse it with
+`{% with title = "Welcome" %}{% include "components/heading.html" %}{% endwith %}`.
+Components are local to each extension. Add another HTML file under that folder
+without registering it or recompiling a guest.
+
+Use [batched post metadata](batch-api.md) for lists. Administrators with
+`manage_options` can open **Tools → WASM Performance** when a WASM extension
+is active. Calls, errors and elapsed time include host work and failed calls;
+they are local to this server process and reset on module reload or restart.
+This is not per-request SQL or memory profiling. For existing PHP sources,
+see [WordPress compatibility](php-compat.md).
+
 ## Prerequisites (for `.wasm` logic only)
 
 Pure template themes (MiniJinja + `theme.toml` + CSS/JS) need **zero** build tools.
 
-Drop-in `.wasm` plugins and themes can be written in **12 languages** (`rust`, `go`, `js`, `ts`, `python`, `php`, `ruby`, `lua`, `csharp`, `c`, `zig`, `assemblyscript`) via `wprs ext new plugin|theme <slug> --lang <lang>`.
+Drop-in `.wasm` plugins and themes can be written in **12 languages** (`rust`, `go`, `js`, `ts`, `python`, `php`, `ruby`, `lua`, `csharp`, `c`, `zig`, `assemblyscript`) via `wprs create plugin|theme <slug> --lang <lang>`.
 
 If your theme or plugin uses Rust, install the WASM target once on your dev machine:
 
@@ -27,13 +54,13 @@ rustup target add wasm32-unknown-unknown
 For a fast template-only theme (no WASM needed):
 
 ```bash
-wprs ext new theme my-theme --root /path/to/site
+wprs create theme my-theme --root /path/to/site
 ```
 
 For a heavy theme with custom business logic (e.g. custom WooCommerce product types, payment gateways, controllers, or REST APIs):
 
 ```bash
-wprs ext new theme my-store --wasm --root /path/to/site
+wprs create theme my-store --lang rust --root /path/to/site
 ```
 
 ### 2. Folder layout
@@ -153,8 +180,8 @@ fn register(app: &mut App) {
 ```bash
 wprs ext build wp-content/themes/my-store   # only needed if you have src/lib.rs
 wprs ext check wp-content/themes/my-store   # validates TOML, views, and WASM
-wprs ext watch wp-content/themes/my-store   # auto-rebuilds on file changes
-wprs ext package wp-content/themes/my-store # creates distributable my-store.zip
+wprs dev wp-content/themes/my-store          # auto-rebuilds on file changes
+wprs package wp-content/themes/my-store     # creates distributable my-store-wprs.zip
 ```
 
 Install a packaged `.zip` via **WP-Admin -> Appearance -> Themes -> Add New -> Upload Theme**, or activate directly in **WP-Admin -> Appearance -> Themes** or via CLI:
@@ -170,7 +197,7 @@ wprs wp theme activate my-store
 ### 1. Scaffold a plugin
 
 ```bash
-wprs ext new plugin my-plugin --root /path/to/site
+wprs create plugin my-plugin --root /path/to/site
 ```
 
 ### 2. Folder layout
@@ -355,8 +382,8 @@ fn register(app: &mut App) {
 ```bash
 wprs ext build wp-content/plugins/my-plugin
 wprs ext check wp-content/plugins/my-plugin
-wprs ext watch wp-content/plugins/my-plugin
-wprs ext package wp-content/plugins/my-plugin   # outputs my-plugin.zip
+wprs dev wp-content/plugins/my-plugin
+wprs package wp-content/plugins/my-plugin   # outputs my-plugin-wprs.zip
 ```
 
 Deploy either by:
