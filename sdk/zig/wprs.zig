@@ -55,3 +55,136 @@ pub fn hostCall(json_req: []const u8) ![]u8 {
     defer wprs_free(resp_ptr, resp_len);
     return allocator.dupe(u8, readSlice(resp_ptr, resp_len));
 }
+
+fn jsonEscapedLen(s: []const u8) usize {
+    var total: usize = 2; // opening and closing quotes
+    for (s) |b| {
+        total += switch (b) {
+            '"', '\\', 0x08, 0x0c, '\n', '\r', '\t' => 2,
+            0x00...0x07, 0x0b, 0x0e...0x1f => 6,
+            else => 1,
+        };
+    }
+    return total;
+}
+
+fn writeJsonEscaped(dst: []u8, pos: *usize, s: []const u8) void {
+    const hex = "0123456789abcdef";
+    dst[pos.*] = '"';
+    pos.* += 1;
+    for (s) |b| {
+        switch (b) {
+            '"' => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = '"';
+                pos.* += 2;
+            },
+            '\\' => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = '\\';
+                pos.* += 2;
+            },
+            0x08 => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = 'b';
+                pos.* += 2;
+            },
+            0x0c => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = 'f';
+                pos.* += 2;
+            },
+            '\n' => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = 'n';
+                pos.* += 2;
+            },
+            '\r' => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = 'r';
+                pos.* += 2;
+            },
+            '\t' => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = 't';
+                pos.* += 2;
+            },
+            0x00...0x07, 0x0b, 0x0e...0x1f => {
+                dst[pos.*] = '\\';
+                dst[pos.* + 1] = 'u';
+                dst[pos.* + 2] = '0';
+                dst[pos.* + 3] = '0';
+                dst[pos.* + 4] = hex[(b >> 4) & 0x0f];
+                dst[pos.* + 5] = hex[b & 0x0f];
+                pos.* += 6;
+            },
+            else => {
+                dst[pos.*] = b;
+                pos.* += 1;
+            },
+        }
+    }
+    dst[pos.*] = '"';
+    pos.* += 1;
+}
+
+fn writeBytes(dst: []u8, pos: *usize, src: []const u8) void {
+    @memcpy(dst[pos.* .. pos.* + src.len], src);
+    pos.* += src.len;
+}
+
+/// Build the UTF-8 JSON request payload for `get_post_meta_batch`.
+/// Pass an empty `keys` slice (`&.{}`) to fetch all metadata keys.
+/// Caller owns the returned slice and must free it with `alloc`.
+pub fn buildGetPostMetaBatchRequest(
+    alloc: std.mem.Allocator,
+    post_ids: []const i64,
+    keys: []const []const u8,
+) ![]u8 {
+    const prefix = "{\"op\":\"get_post_meta_batch\",\"post_ids\":[";
+    const middle = "],\"keys\":[";
+    const suffix = "]}";
+
+    var total: usize = prefix.len + middle.len + suffix.len;
+    var num_buf: [32]u8 = undefined;
+    for (post_ids, 0..) |id, idx| {
+        if (idx > 0) total += 1;
+        const formatted = std.fmt.bufPrint(&num_buf, "{d}", .{id}) catch unreachable;
+        total += formatted.len;
+    }
+    for (keys, 0..) |key, idx| {
+        if (idx > 0) total += 1;
+        total += jsonEscapedLen(key);
+    }
+
+    const out = try alloc.alloc(u8, total);
+    var pos: usize = 0;
+    writeBytes(out, &pos, prefix);
+    for (post_ids, 0..) |id, idx| {
+        if (idx > 0) {
+            out[pos] = ',';
+            pos += 1;
+        }
+        const formatted = std.fmt.bufPrint(&num_buf, "{d}", .{id}) catch unreachable;
+        writeBytes(out, &pos, formatted);
+    }
+    writeBytes(out, &pos, middle);
+    for (keys, 0..) |key, idx| {
+        if (idx > 0) {
+            out[pos] = ',';
+            pos += 1;
+        }
+        writeJsonEscaped(out, &pos, key);
+    }
+    writeBytes(out, &pos, suffix);
+    return out;
+}
+
+/// Fetch post metadata for multiple post IDs in a single `wprs_v1::host_call`.
+/// Pass an empty `keys` slice (`&.{}`) to fetch all metadata keys for the requested posts.
+/// Caller owns the returned JSON response slice (`{"ok":true,"data":{...}}`).
+pub fn getPostMetaBatch(post_ids: []const i64, keys: []const []const u8) ![]u8 {
+    const req = try buildGetPostMetaBatchRequest(allocator, post_ids, keys);
+    defer allocator.free(req);
+    return hostCall(req);
+}

@@ -167,6 +167,36 @@ func GetPost(id int64) (map[string]any, error) {
 	return post, json.Unmarshal(raw, &post)
 }
 
+// GetPostMetaBatch fetches post metadata for multiple post IDs in a single host call.
+// Pass zero keys to fetch all metadata keys for the requested posts.
+func GetPostMetaBatch(postIDs []int64, keys ...string) (map[string]map[string]string, error) {
+	if postIDs == nil {
+		postIDs = []int64{}
+	}
+	if keys == nil {
+		keys = []string{}
+	}
+	raw, err := Call(map[string]any{
+		"op":       "get_post_meta_batch",
+		"post_ids": postIDs,
+		"keys":     keys,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return map[string]map[string]string{}, nil
+	}
+	var out map[string]map[string]string
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]map[string]string{}
+	}
+	return out, nil
+}
+
 // RenderView renders a MiniJinja template from this extension's `views/` folder.
 func RenderView(template string, context map[string]any) (string, error) {
 	if context == nil {

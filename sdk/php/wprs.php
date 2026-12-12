@@ -12,6 +12,15 @@ declare(strict_types=1);
 final class WprsHost
 {
     /**
+     * Optional replacement transport (`fn(array $payload): array` returning the
+     * raw `{ok, data, error}` envelope). Only for tests and CLI tooling run
+     * outside WASI; production guests leave it null and use `/wprs/host_call`.
+     *
+     * @var (callable(array<string, mixed>): array<string, mixed>)|null
+     */
+    public static $transport = null;
+
+    /**
      * Invoke any `wprs_v1::host_call` operation (`do_action`, `apply_filters`,
      * `get_option`, `update_option`, `db_query`, `get_post`, `render_view`, etc.).
      *
@@ -20,6 +29,13 @@ final class WprsHost
      */
     public static function call(array $payload): mixed
     {
+        if (self::$transport !== null) {
+            $resp = (self::$transport)($payload);
+            if (!is_array($resp) || empty($resp['ok'])) {
+                throw new RuntimeException((string)($resp['error'] ?? 'wprs host_call failed'));
+            }
+            return $resp['data'] ?? null;
+        }
         $fh = @fopen('/wprs/host_call', 'r+');
         if ($fh === false) {
             throw new RuntimeException('Failed to open /wprs/host_call');
@@ -102,6 +118,15 @@ final class WprsHost
         return is_array($res) ? $res : [];
     }
 
+    public static function getPostMetaBatch(array $postIds, array $keys = []): array
+    {
+        return self::call([
+            'op' => 'get_post_meta_batch',
+            'post_ids' => array_values($postIds),
+            'keys' => array_values($keys),
+        ]);
+    }
+
     public static function getPost(int $id): ?array
     {
         $post = self::call(['op' => 'get_post', 'id' => $id]);
@@ -162,6 +187,9 @@ final class WprsApp
     /** @var array<string, mixed> */
     private array $manifest;
 
+    /** @var (callable(): void)|null */
+    private $dispatchReset = null;
+
     private function __construct(string $kind, string $slug, string $name, string $version)
     {
         $this->manifest = [
@@ -201,14 +229,14 @@ final class WprsApp
     public function onActivate(callable $fn): self
     {
         $this->manifest['has_activate'] = true;
-        $this->handlers['__activate'] = $fn;
+        $this->handlers['activate'] = $fn;
         return $this;
     }
 
     public function onDeactivate(callable $fn): self
     {
         $this->manifest['has_deactivate'] = true;
-        $this->handlers['__deactivate'] = $fn;
+        $this->handlers['deactivate'] = $fn;
         return $this;
     }
 
@@ -223,14 +251,21 @@ final class WprsApp
         return $this;
     }
 
-    public function addFilter(string $hook, int $priority, callable $fn): self
+    public function addFilter(string $hook, int $priority, callable $fn, ?string $phpBuiltin = null): self
     {
         $handler = $this->reg('filter', $fn);
-        $this->manifest['filters'][] = [
+        $filter = [
             'hook' => $hook,
             'priority' => $priority,
             'handler' => $handler,
         ];
+        if (in_array($phpBuiltin, [
+            'strtoupper', 'strtolower', 'trim', '__return_true', '__return_false',
+            '__return_zero', '__return_null', '__return_empty_string', '__return_empty_array',
+        ], true)) {
+            $filter['php_builtin'] = $phpBuiltin;
+        }
+        $this->manifest['filters'][] = $filter;
         return $this;
     }
 
@@ -286,36 +321,99 @@ final class WprsApp
         return $this;
     }
 
+    public function onDispatchReset(callable $fn): self
+    {
+        $this->dispatchReset = $fn;
+        return $this;
+    }
+
     /**
      * Execute the manifest or dispatch request from `/wprs/request` and write the
-     * JSON result to `/wprs/response`.
+     * JSON result to `/wprs/response`. In `WPRS_MODE=worker`, keeps the warmed
+     * interpreter alive and serves subsequent requests from `/wprs/next_request`.
      */
     public function run(): void
     {
         $mode = getenv('WPRS_MODE') ?: '';
+        if ($mode === 'worker') {
+            $firstRaw = @file_get_contents('/wprs/request');
+            if (is_string($firstRaw) && $firstRaw !== '') {
+                $this->dispatchRaw($firstRaw);
+            }
+            while (true) {
+                $fh = @fopen('/wprs/next_request', 'r');
+                if ($fh === false) {
+                    break;
+                }
+                $nextRaw = stream_get_contents($fh);
+                fclose($fh);
+                if (!is_string($nextRaw) || $nextRaw === '') {
+                    break;
+                }
+                $this->dispatchRaw($nextRaw);
+            }
+            return;
+        }
+
         $reqRaw = @file_get_contents('/wprs/request');
         $req = is_string($reqRaw) && $reqRaw !== '' ? json_decode($reqRaw, true) : [];
         if (!is_array($req)) {
             $req = [];
         }
 
-        if ($mode === 'manifest' || ($req['mode'] ?? null) === 'manifest') {
-            self::writeResponse($this->manifest);
-            return;
+        if ($mode === 'manifest') {
+            $req['mode'] = 'manifest';
+        }
+        self::writeResponse($this->handle($req));
+    }
+
+    private function dispatchRaw(string $raw): void
+    {
+        $req = json_decode($raw, true);
+        if (!is_array($req)) {
+            $req = [];
+        }
+        $obLevel = ob_get_level();
+        if ($this->dispatchReset !== null) {
+            ($this->dispatchReset)();
+        }
+        try {
+            $resp = $this->handle($req);
+        } finally {
+            while (ob_get_level() > $obLevel) {
+                ob_end_clean();
+            }
+            if ($this->dispatchReset !== null) {
+                ($this->dispatchReset)();
+            }
+        }
+        self::writeResponse($resp);
+    }
+
+    /**
+     * Answer one manifest or dispatch request in-process and return the JSON
+     * object that `run()` would write to `/wprs/response`.
+     *
+     * @param array<string, mixed> $req
+     * @return array<string, mixed>
+     */
+    public function handle(array $req): array
+    {
+        if (($req['mode'] ?? null) === 'manifest') {
+            return $this->manifest;
         }
 
         $handler = (string)($req['handler'] ?? '');
         $payload = is_array($req['payload'] ?? null) ? $req['payload'] : [];
         if (!isset($this->handlers[$handler])) {
-            self::writeResponse(['ok' => false, 'error' => "unknown handler: {$handler}"]);
-            return;
+            return ['ok' => false, 'error' => "unknown handler: {$handler}"];
         }
 
         try {
             $data = ($this->handlers[$handler])($payload);
-            self::writeResponse(['ok' => true, 'data' => $data]);
+            return ['ok' => true, 'data' => $data];
         } catch (Throwable $e) {
-            self::writeResponse(['ok' => false, 'error' => $e->getMessage()]);
+            return ['ok' => false, 'error' => $e->getMessage()];
         }
     }
 

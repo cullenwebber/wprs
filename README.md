@@ -30,15 +30,17 @@ Compiled directly into the binary — zero external dependencies, enable from **
 Build sandboxed WASM drop-in plugins and themes in **12 languages** — **TypeScript, JavaScript, Python, PHP 8.x, Ruby, Lua, Go, Rust, C#, C/C++, Zig, or AssemblyScript** — with full access to WordPress hooks, filters, REST routes, shortcodes, blocks, SCF, and Commerce:
 
 ```bash
-# Scaffold and build a plugin in any language
-wprs ext new my-plugin --lang ts   # ts, js, py, php, rb, lua, go, rs, cs, c, zig, as
-wprs ext build my-plugin
+# Create, live-reload, and package a plugin or theme in any of 12 languages
+wprs create plugin my-plugin --lang ts
+wprs create theme  my-theme  --lang ts   # omit --lang for a zero-code HTML/CSS theme
 
-# Scaffold a theme (supports TSX/JSX, PHP templates, Go html/template, MiniJinja, or block theme.json)
-wprs ext new-theme my-theme --lang ts
+wprs dev     wp-content/plugins/my-plugin
+wprs package wp-content/plugins/my-plugin
 ```
 
 Standard WordPress **block themes** (`theme.json` + HTML templates/parts) also work out of the box, and packaged plugins/themes can be uploaded directly as ZIPs in WP-Admin.
+
+Use `wprs dev <directory>` to rebuild on save and `wprs package <directory>` to make the upload ZIP. For existing PHP code, see [WordPress compatibility and limits](docs/php-compat.md). No PHP interpreter is required on the server.
 
 - 👉 [**Writing Plugins Guide**](docs/writing-plugins.md)
 - 👉 [**Writing Themes Guide**](docs/writing-themes.md)

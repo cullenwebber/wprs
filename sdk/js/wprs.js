@@ -32,6 +32,14 @@ export const host = {
   dbExecute: (sql, params = []) => callHost({ op: "db_execute", sql, params }),
   getPost: (id) => callHost({ op: "get_post", id }),
   queryPosts: (args = {}) => callHost({ op: "query_posts", args }),
+  getPostMetaBatch: (postIds, keys = []) => {
+    const data = callHost({
+      op: "get_post_meta_batch",
+      post_ids: Array.isArray(postIds) ? postIds : Array.from(postIds ?? []),
+      keys: Array.isArray(keys) ? keys : Array.from(keys ?? []),
+    });
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  },
   renderView: (template, context = {}) =>
     callHost({ op: "render_view", template, context }),
   sseEmit: (event, data) =>
@@ -201,13 +209,13 @@ export class App {
 
   onActivate(fn) {
     this._manifest.has_activate = true;
-    this._handlers.set("__activate", fn);
+    this._handlers.set("activate", fn);
     return this;
   }
 
   onDeactivate(fn) {
     this._manifest.has_deactivate = true;
-    this._handlers.set("__deactivate", fn);
+    this._handlers.set("deactivate", fn);
     return this;
   }
 

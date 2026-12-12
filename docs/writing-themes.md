@@ -2,6 +2,8 @@
 
 *(Looking to build a **plugin** instead? See [Writing WPRS Plugins](writing-plugins.md).)*
 
+[Shared components, development and profiling](drop-in-extensions.md#one-workflow-for-both-kinds) · [Import a classic theme](php-compat.md) · [Batch metadata](batch-api.md)
+
 You can write WPRS themes in **12 languages** — **without ever concatenating raw HTML strings**.
 
 Every language SDK gives you clean, auto-escaping ways to render pages:
@@ -28,17 +30,17 @@ Every language SDK gives you clean, auto-escaping ways to render pages:
 
 ```bash
 # Create a starter theme in ANY language (ts, js, python, php, ruby, lua, go, rust, csharp, c, zig, assemblyscript)
-wprs ext new theme my-theme --lang ts --root /path/to/site
+wprs create theme my-theme --lang ts
 
 # Or a plain HTML-only theme (no build tools needed):
-wprs ext new theme my-theme --root /path/to/site
+wprs create theme plain-theme
 
 # Build & auto-rebuild on save:
 wprs ext build wp-content/themes/my-theme
-wprs ext watch wp-content/themes/my-theme
+wprs dev wp-content/themes/my-theme
 
 # Package as a WP-Admin uploadable .zip:
-wprs ext package wp-content/themes/my-theme
+wprs package wp-content/themes/my-theme
 ```
 
 ---

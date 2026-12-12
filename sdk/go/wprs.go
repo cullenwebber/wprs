@@ -207,14 +207,14 @@ func (a *App) registerHandler(prefix string, fn Handler) string {
 // OnActivate registers the plugin activation callback.
 func (a *App) OnActivate(fn Handler) *App {
 	a.manifest.HasActivate = true
-	a.handlers["__activate"] = fn
+	a.handlers["activate"] = fn
 	return a
 }
 
 // OnDeactivate registers the plugin deactivation callback.
 func (a *App) OnDeactivate(fn Handler) *App {
 	a.manifest.HasDeactivate = true
-	a.handlers["__deactivate"] = fn
+	a.handlers["deactivate"] = fn
 	return a
 }
 

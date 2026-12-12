@@ -40,7 +40,7 @@ export function returnJson(json: string): u64 {
 
 /**
  * Invoke any `wprs_v1::host_call` operation (e.g. `do_action`, `apply_filters`,
- * `get_option`, `update_option`, `db_query`, `get_post`, `render_view`).
+ * `get_option`, `update_option`, `db_query`, `get_post`, `get_post_meta_batch`, `render_view`).
  */
 export function hostCall(jsonPayload: string): string {
   const bytes = String.UTF8.encode(jsonPayload);
@@ -51,4 +51,68 @@ export function hostCall(jsonPayload: string): string {
   const out = readUtf8(respPtr, respLen);
   wprs_free(respPtr, respLen);
   return out;
+}
+
+const HEX_DIGITS: string = "0123456789abcdef";
+
+function escapeJsonString(value: string): string {
+  let out = '"';
+  for (let i: i32 = 0; i < value.length; i++) {
+    const code: i32 = value.charCodeAt(i);
+    if (code == 0x22) {
+      out += '\\"';
+    } else if (code == 0x5c) {
+      out += "\\\\";
+    } else if (code == 0x08) {
+      out += "\\b";
+    } else if (code == 0x0c) {
+      out += "\\f";
+    } else if (code == 0x0a) {
+      out += "\\n";
+    } else if (code == 0x0d) {
+      out += "\\r";
+    } else if (code == 0x09) {
+      out += "\\t";
+    } else if (code < 0x20) {
+      out += "\\u00" + HEX_DIGITS.charAt((code >> 4) & 0xf) + HEX_DIGITS.charAt(code & 0xf);
+    } else {
+      out += value.charAt(i);
+    }
+  }
+  out += '"';
+  return out;
+}
+
+/**
+ * Build the UTF-8 JSON request payload for `get_post_meta_batch`.
+ * Pass an empty `keys` array to fetch all metadata keys for the requested posts.
+ */
+export function buildGetPostMetaBatchRequest(
+  postIds: Array<i64>,
+  keys: Array<string> = [],
+): string {
+  let out = '{"op":"get_post_meta_batch","post_ids":[';
+  for (let i: i32 = 0; i < postIds.length; i++) {
+    if (i > 0) out += ",";
+    out += postIds[i].toString();
+  }
+  out += '],"keys":[';
+  for (let i: i32 = 0; i < keys.length; i++) {
+    if (i > 0) out += ",";
+    out += escapeJsonString(keys[i]);
+  }
+  out += "]}";
+  return out;
+}
+
+/**
+ * Fetch post metadata for multiple post IDs in a single `wprs_v1::host_call`.
+ * Pass an empty `keys` array to fetch all metadata keys for the requested posts.
+ * Returns the raw JSON response envelope (`{"ok":true,"data":{...}}`).
+ */
+export function getPostMetaBatch(
+  postIds: Array<i64>,
+  keys: Array<string> = [],
+): string {
+  return hostCall(buildGetPostMetaBatchRequest(postIds, keys));
 }

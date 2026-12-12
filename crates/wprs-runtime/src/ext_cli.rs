@@ -5,11 +5,14 @@ use clap::{Subcommand, ValueEnum};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
+
+mod wordpress;
 
 #[derive(Subcommand)]
 pub enum ExtCommand {
@@ -38,7 +41,7 @@ pub enum ExtCommand {
         /// Path to the extension directory (defaults to current directory).
         #[arg(default_value = ".")]
         dir: PathBuf,
-        /// Output `.zip` path (defaults to `<slug>.zip` in the current directory).
+        /// Output path (default `<slug>.zip`, or `<slug>-wprs.zip` for WordPress imports).
         #[arg(long, short)]
         out: Option<PathBuf>,
     },
@@ -99,6 +102,9 @@ pub enum ExtNewKind {
         /// Guest language for `plugin.wasm` (`rust`, `go`, `c`, `assemblyscript`, `zig`, `js`, `ts`, `python`, `php`, `ruby`, `lua`, `csharp`).
         #[arg(long, value_enum, default_value_t = ExtLang::Rust)]
         lang: ExtLang,
+        /// Wrap a WordPress plugin ZIP or PHP hooks file in the optional WASM adapter.
+        #[arg(long, conflicts_with_all = ["lang", "guest_sdk"], value_name = "FILE")]
+        wordpress: Option<PathBuf>,
         /// Optional path to local `wprs-guest` crate or SDK directory (defaults to workspace path if detected).
         #[arg(long)]
         guest_sdk: Option<PathBuf>,
@@ -113,9 +119,12 @@ pub enum ExtNewKind {
         /// Include a `theme.wasm` module for custom Commerce gateways/controllers/APIs.
         #[arg(long)]
         wasm: bool,
-        /// Guest language when `--wasm` is enabled (passing a non-Rust language implies `--wasm`).
-        #[arg(long, value_enum, default_value_t = ExtLang::Rust)]
-        lang: ExtLang,
+        /// Include WASM logic in this language. Omit both flags for templates only.
+        #[arg(long, value_enum)]
+        lang: Option<ExtLang>,
+        /// Wrap a classic theme ZIP or functions.php in the optional WASM adapter.
+        #[arg(long, conflicts_with_all = ["lang", "guest_sdk"], value_name = "FILE")]
+        wordpress: Option<PathBuf>,
         /// Optional path to local `wprs-guest` crate or SDK directory.
         #[arg(long)]
         guest_sdk: Option<PathBuf>,
@@ -128,7 +137,20 @@ pub fn run(cmd: ExtCommand) -> Result<(), String> {
             ExtNewKind::Plugin {
                 slug,
                 root,
+                wordpress: Some(file),
+                ..
+            } => scaffold_wordpress(&root, &slug, false, &file),
+            ExtNewKind::Theme {
+                slug,
+                root,
+                wordpress: Some(file),
+                ..
+            } => scaffold_wordpress(&root, &slug, true, &file),
+            ExtNewKind::Plugin {
+                slug,
+                root,
                 lang,
+                wordpress: None,
                 guest_sdk,
             } => scaffold_plugin(&root, &slug, lang, guest_sdk.as_deref()),
             ExtNewKind::Theme {
@@ -136,12 +158,13 @@ pub fn run(cmd: ExtCommand) -> Result<(), String> {
                 root,
                 wasm,
                 lang,
+                wordpress: None,
                 guest_sdk,
             } => scaffold_theme(
                 &root,
                 &slug,
-                wasm || lang != ExtLang::Rust,
-                lang,
+                wasm || lang.is_some(),
+                lang.unwrap_or_default(),
                 guest_sdk.as_deref(),
             ),
         },
@@ -209,6 +232,13 @@ fn detect_sdk_subdir(subdir: &str, explicit: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+fn scaffold_components(dir: &Path) -> Result<(), String> {
+    let components = dir.join("views/components");
+    fs::create_dir_all(&components).map_err(|err| err.to_string())?;
+    fs::write(components.join("heading.html"), "<h1>{{ title }}</h1>")
+        .map_err(|err| err.to_string())
+}
+
 fn scaffold_plugin(
     root: &Path,
     slug: &str,
@@ -220,7 +250,7 @@ fn scaffold_plugin(
     if dir.exists() {
         return Err(format!("directory already exists: {}", dir.display()));
     }
-    fs::create_dir_all(dir.join("views")).map_err(|e| e.to_string())?;
+    scaffold_components(&dir)?;
 
     let display_name = title_case(slug);
     let crate_name = slug.replace('-', "_");
@@ -255,10 +285,7 @@ fn scaffold_plugin(
             "\n[build]\nlang = \"python\"\ncommand = \"componentize-py -d ./wit -w plugin componentize app -o plugin.wasm\"\n"
                 .to_owned()
         }
-        ExtLang::Php => {
-            "\n[build]\nlang = \"php\"\ncommand = \"test -f plugin.wasm || curl -fsSL -o plugin.wasm https://github.com/vmware-labs/webassembly-language-runtimes/releases/download/php%2F8.2.6%2B20230714-11be424/php-cgi-8.2.6-slim.wasm\"\n"
-                .to_owned()
-        }
+        ExtLang::Php => "\n[build]\nlang = \"php\"\n".to_owned(),
         ExtLang::Ruby => {
             "\n[build]\nlang = \"ruby\"\ncommand = \"test -f plugin.wasm || curl -fsSL -o plugin.wasm https://github.com/vmware-labs/webassembly-language-runtimes/releases/download/ruby%2F3.2.2%2B20230714-11be424/ruby-3.2.2-slim.wasm\"\n"
                 .to_owned()
@@ -314,7 +341,7 @@ http_hosts = []
         dir.join("views/admin.html"),
         format!(
             r#"<div class="wrap">
-  <h1>{{{{ title }}}}</h1>
+  {{% include "components/heading.html" %}}
   <p>Running from drop-in WASM plugin <code>{slug}</code>.</p>
   <p>Stored items: <strong>{{{{ items | length }}}}</strong></p>
 </div>
@@ -1071,6 +1098,85 @@ WitWorld = app.to_wit_world()
     fs::write(dir.join("app.py"), app_py).map_err(|e| e.to_string())
 }
 
+fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|err| format!("write {}: {err}", path.display()))
+}
+
+fn scaffold_wordpress(root: &Path, slug: &str, theme: bool, file: &Path) -> Result<(), String> {
+    validate_slug(slug)?;
+    let source = wordpress::Source::read(file, theme)?;
+    let kind = if theme { "theme" } else { "plugin" };
+    let dir = root.join(format!("wp-content/{kind}s")).join(slug);
+    if dir.exists() {
+        return Err(format!("directory already exists: {}", dir.display()));
+    }
+    let use_views = theme && source.templates.is_empty();
+    if use_views {
+        scaffold_theme(root, slug, false, ExtLang::Rust, None)?;
+    } else {
+        fs::create_dir_all(dir.parent().unwrap()).map_err(|err| err.to_string())?;
+        fs::create_dir(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    }
+    let write_result: Result<(), String> = (|| {
+        let display_name = title_case(slug);
+        let styles = if use_views {
+            format!("\n[[styles]]\nhandle = \"{slug}-main\"\nsrc = \"assets/theme.css\"\n")
+        } else {
+            String::new()
+        };
+        let manifest = format!(
+            r#"name = "{display_name}"
+slug = "{slug}"
+version = "0.1.0"
+entry = "{kind}.php"
+{styles}
+[permissions]
+max_memory_mb = 64
+max_fuel = 150000000
+
+[build]
+lang = "php"
+"#
+        );
+        let entry = source.entry(kind, slug);
+        for (name, data) in source.files {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).map_err(|err| err.to_string())?;
+            write_new_file(&path, &data)?;
+        }
+        for (name, bytes) in wordpress::SDK {
+            write_new_file(&dir.join(name), bytes)?;
+        }
+        for (name, bytes, allow_replace) in [
+            (format!("{kind}.php"), entry.as_bytes(), false),
+            (format!("{kind}.toml"), manifest.as_bytes(), use_views),
+        ] {
+            let dest = dir.join(&name);
+            if allow_replace {
+                fs::write(&dest, bytes).map_err(|err| format!("write {name}: {err}"))?;
+            } else {
+                write_new_file(&dest, bytes)?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(err);
+    }
+    println!(
+        "Wrapped {}. Check registrations with: wprs package {}",
+        file.display(),
+        dir.display()
+    );
+    Ok(())
+}
+
 fn scaffold_php_sources(
     dir: &Path,
     slug: &str,
@@ -1629,6 +1735,7 @@ fn scaffold_theme(
         return Err(format!("directory already exists: {}", dir.display()));
     }
     fs::create_dir_all(dir.join("views/layouts")).map_err(|e| e.to_string())?;
+    scaffold_components(&dir)?;
     fs::create_dir_all(dir.join("assets")).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.join("acf-json")).map_err(|e| e.to_string())?;
 
@@ -1680,10 +1787,7 @@ fn scaffold_theme(
                 "\n[build]\nlang = \"python\"\ncommand = \"componentize-py -d ./wit -w plugin componentize app -o theme.wasm\"\n"
                     .to_owned()
             }
-            ExtLang::Php => {
-                "\n[build]\nlang = \"php\"\ncommand = \"test -f theme.wasm || curl -fsSL -o theme.wasm https://github.com/vmware-labs/webassembly-language-runtimes/releases/download/php%2F8.2.6%2B20230714-11be424/php-cgi-8.2.6-slim.wasm\"\n"
-                    .to_owned()
-            }
+            ExtLang::Php => "\n[build]\nlang = \"php\"\n".to_owned(),
             ExtLang::Ruby => {
                 "\n[build]\nlang = \"ruby\"\ncommand = \"test -f theme.wasm || curl -fsSL -o theme.wasm https://github.com/vmware-labs/webassembly-language-runtimes/releases/download/ruby%2F3.2.2%2B20230714-11be424/ruby-3.2.2-slim.wasm\"\n"
                     .to_owned()
@@ -1779,7 +1883,7 @@ http_hosts = []
         dir.join("views/index.html"),
         r#"{% extends "layouts/base.html" %}
 {% block content %}
-  <h1>{{ site.name }}</h1>
+  {% with title = site.name %}{% include "components/heading.html" %}{% endwith %}
   {% for item in posts %}
     <article>
       <h2><a href="{{ item.permalink }}">{{ item.title }}</a></h2>
@@ -1799,7 +1903,7 @@ http_hosts = []
 {% block title %}{{ post.title }} — {{ site.name }}{% endblock %}
 {% block content %}
   <article>
-    <h1>{{ post.title }}</h1>
+    {% with title = post.title %}{% include "components/heading.html" %}{% endwith %}
     <div>{{ post.content | safe }}</div>
   </article>
 {% endblock %}
@@ -1931,28 +2035,107 @@ fn handle_catalog(_req: Value) -> Result<Value, String> {{
     Ok(())
 }
 
-fn read_manifest_build_command(dir: &Path) -> Option<String> {
-    let manifest_path = if dir.join("plugin.toml").is_file() {
-        dir.join("plugin.toml")
-    } else if dir.join("theme.toml").is_file() {
-        dir.join("theme.toml")
+fn extension_manifest_path(dir: &Path) -> Option<PathBuf> {
+    if dir.join("theme.toml").is_file() {
+        Some(dir.join("theme.toml"))
+    } else if dir.join("plugin.toml").is_file() {
+        Some(dir.join("plugin.toml"))
     } else {
-        return None;
-    };
+        None
+    }
+}
+
+fn manifest_build(dir: &Path) -> Option<wprs_wasm::BuildSpec> {
+    let manifest_path = extension_manifest_path(dir)?;
     let raw = fs::read_to_string(manifest_path).ok()?;
     let parsed: toml::Value = toml::from_str(&raw).ok()?;
-    parsed
-        .get("build")
-        .and_then(|b| b.get("command"))
-        .and_then(toml::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    parsed.get("build")?.clone().try_into().ok()
+}
+
+fn normalize_rel_str(rel: &str) -> String {
+    rel.trim()
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .replace('\\', "/")
+}
+
+fn declared_wasm_rel(dir: &Path) -> Option<String> {
+    let manifest_path = extension_manifest_path(dir)?;
+    let raw = fs::read_to_string(manifest_path).ok()?;
+    let parsed: toml::Value = toml::from_str(&raw).ok()?;
+    let wasm = parsed.get("wasm")?.as_str()?.trim();
+    if wasm.is_empty() {
+        None
+    } else {
+        Some(normalize_rel_str(wasm))
+    }
+}
+
+fn resolve_build_output(dir: &Path, is_theme: bool) -> Result<(String, PathBuf), String> {
+    let default_name = if is_theme {
+        "theme.wasm"
+    } else {
+        "plugin.wasm"
+    };
+    if let Some(manifest_path) = extension_manifest_path(dir)
+        && let Ok(raw) = fs::read_to_string(&manifest_path)
+        && let Ok(parsed) = toml::from_str::<toml::Value>(&raw)
+        && let Some(wasm_val) = parsed.get("wasm")
+    {
+        let rel = wasm_val
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("invalid empty `wasm` field in {}", manifest_path.display()))?;
+        let dest = wprs_wasm::safe_rel_path(dir, rel)?;
+        return Ok((normalize_rel_str(rel), dest));
+    }
+    Ok((default_name.to_owned(), dir.join(default_name)))
+}
+
+fn read_manifest_build_command(dir: &Path) -> Option<String> {
+    manifest_build(dir)?
+        .command
+        .filter(|cmd| !cmd.trim().is_empty())
+}
+
+fn ensure_php_runtime(dest: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    if dest.is_file() {
+        return Ok(());
+    }
+    let bytes = if let Some(path) = std::env::var_os("WPRS_PHP_WASM") {
+        fs::read(path).map_err(|err| format!("read WPRS_PHP_WASM: {err}"))?
+    } else {
+        let output = Command::new("curl").args(["-fsSL", "--max-time", "120", "https://github.com/vmware-labs/webassembly-language-runtimes/releases/download/php%2F8.2.6%2B20230714-11be424/php-cgi-8.2.6-slim.wasm"]).output().map_err(|err| format!("download PHP runtime: {err}; or set WPRS_PHP_WASM"))?;
+        if !output.status.success() {
+            return Err(
+                "PHP runtime download failed; set WPRS_PHP_WASM to a local PHP WASI binary".into(),
+            );
+        }
+        if format!("{:x}", Sha256::digest(&output.stdout))
+            != "4fd2e8c42ae529ba72f88a0f1e46de1fc69a4b4f01e01fedd65ca966b8ffe6fa"
+        {
+            return Err("PHP runtime checksum mismatch".into());
+        }
+        output.stdout
+    };
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .and_then(|mut file| file.write_all(&bytes))
+        .map_err(|err| format!("write {}: {err}", dest.display()))
 }
 
 fn is_buildable_extension(dir: &Path) -> bool {
-    read_manifest_build_command(dir).is_some()
-        || dir.join("Cargo.toml").is_file()
+    manifest_build(dir).is_some_and(|build| {
+        build.lang.as_deref() == Some("php")
+            || build.command.is_some_and(|cmd| !cmd.trim().is_empty())
+    }) || dir.join("Cargo.toml").is_file()
         || dir.join("go.mod").is_file()
         || dir.join("build.zig").is_file()
         || dir.join("asconfig.json").is_file()
@@ -1980,13 +2163,14 @@ fn run_shell_build(dir: &Path, command: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_theme_extension_dir(dir: &Path) -> bool {
+    dir.join("theme.toml").is_file()
+        || (!dir.join("plugin.toml").is_file() && dir.join("style.css").is_file())
+}
+
 fn build_extension(dir: &Path) -> Result<(), String> {
-    let out_name = if dir.join("theme.toml").is_file() || dir.join("style.css").is_file() {
-        "theme.wasm"
-    } else {
-        "plugin.wasm"
-    };
-    let dest = dir.join(out_name);
+    let is_theme = is_theme_extension_dir(dir);
+    let (out_name, dest) = resolve_build_output(dir, is_theme)?;
 
     if let Some(custom_cmd) = read_manifest_build_command(dir) {
         run_shell_build(dir, &custom_cmd)?;
@@ -1996,6 +2180,8 @@ fn build_extension(dir: &Path) -> Result<(), String> {
                 dest.display()
             ));
         }
+    } else if manifest_build(dir).is_some_and(|build| build.lang.as_deref() == Some("php")) {
+        ensure_php_runtime(&dest)?;
     } else if dir.join("Cargo.toml").is_file() {
         let cargo_toml = dir.join("Cargo.toml");
         let manifest_raw = fs::read_to_string(&cargo_toml)
@@ -2033,11 +2219,17 @@ fn build_extension(dir: &Path) -> Result<(), String> {
         if !built_wasm.is_file() {
             return Err(format!("expected built wasm at {}", built_wasm.display()));
         }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
         fs::copy(&built_wasm, &dest)
             .map_err(|e| format!("copy {} -> {}: {e}", built_wasm.display(), dest.display()))?;
     } else if dir.join("go.mod").is_file() {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
         let status = Command::new("go")
-            .args(["build", "-buildmode=c-shared", "-o", out_name, "."])
+            .args(["build", "-buildmode=c-shared", "-o", &out_name, "."])
             .env("GOOS", "wasip1")
             .env("GOARCH", "wasm")
             .current_dir(dir)
@@ -2055,13 +2247,16 @@ fn build_extension(dir: &Path) -> Result<(), String> {
         } else {
             "plugin.c"
         };
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
         let status = Command::new("clang")
             .args([
                 "--target=wasm32-wasi",
                 "-O2",
                 "-mexec-model=reactor",
                 "-o",
-                out_name,
+                &out_name,
                 src,
             ])
             .current_dir(dir)
@@ -2081,10 +2276,19 @@ fn build_extension(dir: &Path) -> Result<(), String> {
         if !status.success() {
             return Err("make failed".into());
         }
+    } else if dir.join("theme.toml").is_file() && !is_buildable_extension(dir) {
+        return check_extension(dir);
     } else {
         return Err(format!(
-            "no Cargo.toml, go.mod, Makefile, or [build].command found in {} (template-only themes do not need building; run `wprs ext check`)",
+            "no Cargo.toml, go.mod, Makefile, or [build].command found in {}",
             dir.display()
+        ));
+    }
+
+    if !dest.is_file() {
+        return Err(format!(
+            "build succeeded but did not produce {}",
+            dest.display()
         ));
     }
 
@@ -2094,12 +2298,78 @@ fn build_extension(dir: &Path) -> Result<(), String> {
     check_extension(dir)
 }
 
+struct RuntimeCheck<'a> {
+    slug: &'a str,
+    root: &'a Path,
+    views: Option<&'a Path>,
+    wasm: Option<&'a Path>,
+    declared_wasm: Option<&'a str>,
+    default_wasm: &'a str,
+    entry: Option<&'a str>,
+    build: Option<&'a wprs_wasm::BuildSpec>,
+    report: bool,
+}
+
+fn validate_runtime(spec: RuntimeCheck<'_>) -> Result<(), String> {
+    if let Some(views) = spec.views {
+        let templates = wprs_wasm::ViewEngine::new().list_templates(views)?;
+        if spec.report {
+            println!("  MiniJinja views: {} compiled OK", templates.len());
+        }
+    }
+    if let Some(script) = spec.entry
+        && script.trim().is_empty()
+    {
+        return Err(format!(
+            "{}: manifest declares an empty `entry` path",
+            spec.slug
+        ));
+    }
+    if let Some(wasm) = spec.wasm {
+        let loaded = if spec.report
+            && let Some(script) = spec.entry
+        {
+            let runtime = crate::dropin::wasm_runtime()?;
+            runtime.recheck_script(spec.root, script);
+            runtime.load_extension(spec.slug, wasm, spec.root, spec.entry)?
+        } else {
+            wprs_wasm::WasmRuntime::new(None)?
+                .load_extension(spec.slug, wasm, spec.root, spec.entry)?
+        };
+        if spec.report {
+            print_wasm_summary(&loaded);
+        }
+    } else if let Some(declared) = spec.declared_wasm {
+        let trimmed = declared.trim();
+        if trimmed.is_empty() {
+            return Err(format!(
+                "{}: manifest declares an empty `wasm` path",
+                spec.slug
+            ));
+        }
+        return Err(format!(
+            "{}: declared WASM module `{trimmed}` not found; run `wprs ext build` first",
+            spec.slug
+        ));
+    } else if let Some(script) = spec.entry {
+        return Err(format!(
+            "{}: {script} needs its WASM runtime; run `wprs ext build` before packaging",
+            spec.slug
+        ));
+    } else if spec.build.is_some() || is_buildable_extension(spec.root) {
+        return Err(format!(
+            "{}: expected WASM module `{}` not found; run `wprs ext build` first",
+            spec.slug, spec.default_wasm
+        ));
+    }
+    Ok(())
+}
+
 fn check_extension(dir: &Path) -> Result<(), String> {
     let slug = dir
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("extension");
-    let rt = wprs_wasm::WasmRuntime::new(None)?;
 
     if dir.join("theme.toml").is_file()
         || dir.join("views").is_dir() && !dir.join("plugin.toml").is_file()
@@ -2110,20 +2380,17 @@ fn check_extension(dir: &Path) -> Result<(), String> {
             "Theme: {} ({} v{})",
             theme.manifest.name, theme.slug, theme.manifest.version
         );
-        if let Some(views) = &theme.views_dir {
-            let templates = rt.views.list_templates(views)?;
-            println!("  MiniJinja views: {} compiled OK", templates.len());
-        }
-        if let Some(wasm) = &theme.wasm_path {
-            let loaded = rt.load_extension(
-                &theme.slug,
-                wasm,
-                &theme.root,
-                theme.manifest.entry.as_deref(),
-            )?;
-            print_wasm_summary(&loaded);
-        }
-        return Ok(());
+        return validate_runtime(RuntimeCheck {
+            slug: &theme.slug,
+            root: &theme.root,
+            views: theme.views_dir.as_deref(),
+            wasm: theme.wasm_path.as_deref(),
+            declared_wasm: theme.manifest.wasm.as_deref(),
+            default_wasm: "theme.wasm",
+            entry: theme.manifest.entry.as_deref(),
+            build: theme.manifest.build.as_ref(),
+            report: true,
+        });
     }
 
     if let Some(plugin) = wprs_wasm::load_plugin_manifest(dir, slug)? {
@@ -2131,20 +2398,17 @@ fn check_extension(dir: &Path) -> Result<(), String> {
             "Plugin: {} ({} v{})",
             plugin.manifest.name, plugin.slug, plugin.manifest.version
         );
-        if let Some(views) = &plugin.views_dir {
-            let templates = rt.views.list_templates(views)?;
-            println!("  MiniJinja views: {} compiled OK", templates.len());
-        }
-        if let Some(wasm) = &plugin.wasm_path {
-            let loaded = rt.load_extension(
-                &plugin.slug,
-                wasm,
-                &plugin.root,
-                plugin.manifest.entry.as_deref(),
-            )?;
-            print_wasm_summary(&loaded);
-        }
-        return Ok(());
+        return validate_runtime(RuntimeCheck {
+            slug: &plugin.slug,
+            root: &plugin.root,
+            views: plugin.views_dir.as_deref(),
+            wasm: plugin.wasm_path.as_deref(),
+            declared_wasm: plugin.manifest.wasm.as_deref(),
+            default_wasm: "plugin.wasm",
+            entry: plugin.manifest.entry.as_deref(),
+            build: plugin.manifest.build.as_ref(),
+            report: true,
+        });
     }
 
     Err(format!(
@@ -2202,6 +2466,32 @@ pub struct InstalledDropInZip {
     pub dest_dir: PathBuf,
 }
 
+fn is_php_compat_extension(root: &Path) -> bool {
+    root.join("wp-compat.php").is_file()
+}
+
+fn default_package_output_path(dir: &Path, slug: &str) -> PathBuf {
+    if is_php_compat_extension(dir) {
+        PathBuf::from(format!("{slug}-wprs.zip"))
+    } else {
+        PathBuf::from(format!("{slug}.zip"))
+    }
+}
+
+fn resolve_path_for_comparison(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let parent = abs.parent()?;
+    let file_name = abs.file_name()?;
+    Some(fs::canonicalize(parent).ok()?.join(file_name))
+}
+
 fn package_extension(dir: &Path, explicit_out: Option<&Path>) -> Result<(), String> {
     let dir = fs::canonicalize(dir).map_err(|e| format!("resolve {}: {e}", dir.display()))?;
     let is_theme = dir.join("theme.toml").is_file();
@@ -2213,12 +2503,7 @@ fn package_extension(dir: &Path, explicit_out: Option<&Path>) -> Result<(), Stri
         ));
     }
 
-    let wasm_name = if is_theme {
-        "theme.wasm"
-    } else {
-        "plugin.wasm"
-    };
-    if is_buildable_extension(&dir) && !dir.join(wasm_name).is_file() {
+    if is_buildable_extension(&dir) {
         build_extension(&dir)?;
     } else {
         check_extension(&dir)?;
@@ -2228,25 +2513,44 @@ fn package_extension(dir: &Path, explicit_out: Option<&Path>) -> Result<(), Stri
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("extension");
-    let slug = if is_theme {
-        wprs_wasm::load_theme_manifest(&dir, fallback_slug)?
-            .ok_or("invalid theme manifest")?
-            .slug
+    let (slug, wasm_path) = if is_theme {
+        let theme =
+            wprs_wasm::load_theme_manifest(&dir, fallback_slug)?.ok_or("invalid theme manifest")?;
+        (theme.slug, theme.wasm_path)
     } else {
-        wprs_wasm::load_plugin_manifest(&dir, fallback_slug)?
-            .ok_or("invalid plugin manifest")?
-            .slug
+        let plugin = wprs_wasm::load_plugin_manifest(&dir, fallback_slug)?
+            .ok_or("invalid plugin manifest")?;
+        (plugin.slug, plugin.wasm_path)
     };
     validate_slug(&slug)?;
 
+    let out_path = explicit_out
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_package_output_path(&dir, &slug));
+    if fs::symlink_metadata(&out_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "refusing to overwrite symlink output path: {}",
+            out_path.display()
+        ));
+    }
+
+    let skip_out = resolve_path_for_comparison(&out_path);
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    collect_package_files(&dir, &dir, &slug, &mut entries)?;
+    collect_package_files_inner(&dir, &dir, &slug, skip_out.as_deref(), &mut entries)?;
+    if let Some(wasm_path) = wasm_path
+        && let Ok(rel) = wasm_path.strip_prefix(&dir)
+    {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let zip_path = format!("{slug}/{rel_str}");
+        if !entries.iter().any(|(path, _)| path == &zip_path) {
+            let data =
+                fs::read(&wasm_path).map_err(|e| format!("read {}: {e}", wasm_path.display()))?;
+            entries.push((zip_path, data));
+        }
+    }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     let zip_bytes = build_zip_archive(&entries)?;
-    let out_path = explicit_out
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("{slug}.zip")));
     fs::write(&out_path, &zip_bytes).map_err(|e| format!("write {}: {e}", out_path.display()))?;
     println!(
         "Packaged {} ({} files, {} KB) -> {}",
@@ -2258,10 +2562,21 @@ fn package_extension(dir: &Path, explicit_out: Option<&Path>) -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(test)]
 fn collect_package_files(
     root: &Path,
     cur: &Path,
     slug: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
+    collect_package_files_inner(root, cur, slug, None, out)
+}
+
+fn collect_package_files_inner(
+    root: &Path,
+    cur: &Path,
+    slug: &str,
+    skip_out: Option<&Path>,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), String> {
     const SKIP_DIRS: &[&str] = &[
@@ -2304,26 +2619,43 @@ fn collect_package_files(
         "go", "rs", "c", "h", "cc", "cpp", "zig", "ts", "py", "wit", "cs", "csproj",
     ];
     const ROOT_ONLY_SKIP_FILES: &[&str] = &["index.js", "wprs.js"];
+    let preserve_imported_files = is_php_compat_extension(root)
+        || manifest_build(root).is_some_and(|b| b.lang.as_deref() == Some("php"));
     let rd = fs::read_dir(cur).map_err(|e| format!("read {}: {e}", cur.display()))?;
     for entry in rd.filter_map(Result::ok) {
         let path = entry.path();
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.starts_with('.') {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if name_str.starts_with('.')
+            || meta.file_type().is_symlink()
+            || skip_out == Some(path.as_path())
+            || (cur == root && name_str.ends_with(".zip"))
+            || name_str.to_ascii_lowercase().ends_with(".cwasm")
+        {
             continue;
         }
-        if path.is_dir() {
-            if SKIP_DIRS.contains(&name_str.as_ref()) {
+        if meta.is_dir() {
+            if preserve_imported_files {
+                if matches!(name_str.as_ref(), "target" | "node_modules") {
+                    continue;
+                }
+            } else if SKIP_DIRS.contains(&name_str.as_ref())
+                && !cur.starts_with(root.join("original"))
+            {
                 continue;
             }
-            collect_package_files(root, &path, slug, out)?;
-        } else if path.is_file() {
-            if SKIP_FILES.contains(&name_str.as_ref())
-                || (cur == root && ROOT_ONLY_SKIP_FILES.contains(&name_str.as_ref()))
-                || path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|ext| SKIP_EXTS.contains(&ext))
+            collect_package_files_inner(root, &path, slug, skip_out, out)?;
+        } else if meta.is_file() {
+            if !preserve_imported_files
+                && (SKIP_FILES.contains(&name_str.as_ref())
+                    || (cur == root && ROOT_ONLY_SKIP_FILES.contains(&name_str.as_ref()))
+                    || path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|ext| SKIP_EXTS.contains(&ext)))
             {
                 continue;
             }
@@ -2339,34 +2671,43 @@ fn collect_package_files(
     Ok(())
 }
 
+type WatchFingerprint = BTreeMap<PathBuf, (u64, SystemTime)>;
+
+fn run_watch_cycle(dir: &Path) -> Result<(), String> {
+    if is_buildable_extension(dir) {
+        build_extension(dir)
+    } else {
+        check_extension(dir)
+    }
+}
+
+fn watch_poll_once(dir: &Path, last_sig: &mut WatchFingerprint) -> Option<Result<(), String>> {
+    let sig = watch_fingerprint(dir);
+    if sig == *last_sig {
+        return None;
+    }
+    println!("Change detected — rebuilding/checking...");
+    let res = run_watch_cycle(dir);
+    // Refresh after the build/check completes so generated build outputs
+    // cannot trigger an immediate rebuild loop on the next poll.
+    *last_sig = watch_fingerprint(dir);
+    Some(res)
+}
+
 fn watch_extension(dir: &Path, interval_ms: u64) -> Result<(), String> {
     let dir = fs::canonicalize(dir).map_err(|e| format!("resolve {}: {e}", dir.display()))?;
-    let buildable = is_buildable_extension(&dir);
     println!(
         "Watching {} (every {}ms) — Ctrl-C to stop",
         dir.display(),
         interval_ms.max(100)
     );
-    let mut last_sig = watch_fingerprint(&dir);
-    let initial = if buildable {
-        build_extension(&dir)
-    } else {
-        check_extension(&dir)
-    };
-    if let Err(e) = initial {
+    if let Err(e) = run_watch_cycle(&dir) {
         eprintln!("watch error: {e}");
     }
+    let mut last_sig = watch_fingerprint(&dir);
     loop {
         std::thread::sleep(Duration::from_millis(interval_ms.max(100)));
-        let sig = watch_fingerprint(&dir);
-        if sig != last_sig {
-            last_sig = sig;
-            println!("Change detected — rebuilding/checking...");
-            let res = if buildable {
-                build_extension(&dir)
-            } else {
-                check_extension(&dir)
-            };
+        if let Some(res) = watch_poll_once(&dir, &mut last_sig) {
             match res {
                 Ok(()) => println!("Hot-reload ready (next request picks up new module/views)."),
                 Err(e) => eprintln!("watch error: {e}"),
@@ -2375,9 +2716,10 @@ fn watch_extension(dir: &Path, interval_ms: u64) -> Result<(), String> {
     }
 }
 
-fn watch_fingerprint(dir: &Path) -> (usize, SystemTime) {
-    let mut count = 0usize;
-    let mut latest = SystemTime::UNIX_EPOCH;
+fn watch_fingerprint(dir: &Path) -> WatchFingerprint {
+    let declared_wasm = declared_wasm_rel(dir);
+    let is_wp_import = is_php_compat_extension(dir);
+    let mut files = WatchFingerprint::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(cur) = stack.pop() {
         let Ok(rd) = fs::read_dir(&cur) else { continue };
@@ -2385,33 +2727,46 @@ fn watch_fingerprint(dir: &Path) -> (usize, SystemTime) {
             let p = entry.path();
             let name = entry.file_name();
             let s = name.to_string_lossy();
-            if s.starts_with('.')
-                || matches!(
-                    s.as_ref(),
-                    "target"
-                        | "node_modules"
-                        | "zig-out"
-                        | ".zig-cache"
-                        | "build"
-                        | "plugin.wasm"
-                        | "theme.wasm"
-                )
-            {
+            let Ok(md) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if s.starts_with('.') || md.file_type().is_symlink() {
                 continue;
             }
-            if p.is_dir() {
-                stack.push(p);
-            } else if let Ok(md) = fs::metadata(&p) {
-                count += 1;
-                if let Ok(mt) = md.modified()
-                    && mt > latest
+            let Ok(rel) = p.strip_prefix(dir) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let in_original = rel_str == "original" || rel_str.starts_with("original/");
+            if md.is_dir() {
+                if !in_original
+                    && (matches!(s.as_ref(), "target" | "node_modules")
+                        || (!is_wp_import
+                            && (s.as_ref() == "__pycache__"
+                                || (cur == dir
+                                    && matches!(
+                                        s.as_ref(),
+                                        "zig-out" | "build" | "dist" | "bin" | "obj" | "wit_world"
+                                    )))))
                 {
-                    latest = mt;
+                    continue;
                 }
+                stack.push(p);
+            } else if md.is_file() {
+                if s.ends_with(".zip")
+                    || s.to_ascii_lowercase().ends_with(".cwasm")
+                    || rel_str == "plugin.wasm"
+                    || rel_str == "theme.wasm"
+                    || declared_wasm.as_deref() == Some(rel_str.as_str())
+                {
+                    continue;
+                }
+                let modified = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                files.insert(rel.to_path_buf(), (md.len(), modified));
             }
         }
     }
-    (count, latest)
+    files
 }
 
 /// Validate and extract an uploaded drop-in plugin or theme `.zip` into
@@ -2436,7 +2791,17 @@ pub fn install_dropin_zip_with_expected_slug(
     const MAX_FILES: usize = 512;
     const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
-    let raw_entries = extract_zip_archive(zip_bytes, MAX_FILES, MAX_TOTAL_BYTES)?;
+    let raw_entries = match extract_zip_archive(zip_bytes, MAX_FILES, MAX_TOTAL_BYTES) {
+        Ok(entries) => entries,
+        Err(err) => {
+            if let Ok(names) = inspect_zip_entry_names(zip_bytes)
+                && let Some(report) = diagnose_large_wordpress_zip(&names, is_plugin)
+            {
+                return Err(report);
+            }
+            return Err(err);
+        }
+    };
     if raw_entries.is_empty() {
         return Err("The uploaded ZIP archive is empty.".into());
     }
@@ -2463,6 +2828,7 @@ pub fn install_dropin_zip_with_expected_slug(
         "theme.toml"
     };
     let mut normalized: Vec<(String, Vec<u8>)> = Vec::with_capacity(raw_entries.len());
+    let mut seen_lower = BTreeSet::new();
     for (name, data) in raw_entries {
         let rel = match &strip_prefix {
             Some(pfx) => name.strip_prefix(pfx).unwrap_or(&name).to_owned(),
@@ -2484,14 +2850,68 @@ pub fn install_dropin_zip_with_expected_slug(
                 "Rejected precompiled .cwasm entry in ZIP (WPRS compiles .wasm locally): {rel}"
             ));
         }
+        if !seen_lower.insert(rel.to_ascii_lowercase()) {
+            return Err(format!("Rejected duplicate path in ZIP: {rel}"));
+        }
         normalized.push((rel, data));
     }
 
     if !normalized.iter().any(|(r, _)| r == manifest_file) {
-        return Err(format!(
-            "Uploaded ZIP is not a WPRS drop-in {}: missing `{manifest_file}` (build one with `wprs ext package`).",
-            if is_plugin { "plugin" } else { "theme" }
-        ));
+        // Attempt automatic PHP-WASM wrapping for small, compatible WordPress
+        // plugin/theme ZIPs when a local PHP-WASM runtime is configured.
+        let has_php = normalized
+            .iter()
+            .any(|(r, _)| r.to_ascii_lowercase().ends_with(".php"));
+        if has_php
+            && let Ok(source) = wordpress::Source::archive(zip_bytes, !is_plugin)
+            && let Ok(php_wasm_path) = resolve_php_wasm_runtime_for_upload()
+        {
+            let kind = if is_plugin { "plugin" } else { "theme" };
+            let slug = expected_slug
+                .map(str::to_owned)
+                .or_else(|| {
+                    strip_prefix
+                        .as_deref()
+                        .map(|s| s.trim_end_matches('/').to_ascii_lowercase())
+                        .filter(|s| validate_slug(s).is_ok())
+                })
+                .unwrap_or_else(|| "wp-extension".to_owned());
+            let display_name = title_case(&slug);
+            let manifest = format!(
+                r#"name = "{display_name}"
+slug = "{slug}"
+version = "0.1.0"
+entry = "{kind}.php"
+
+[permissions]
+max_memory_mb = 64
+max_fuel = 150000000
+
+[build]
+lang = "php"
+"#
+            );
+            let entry = source.entry(kind, &slug);
+            let wasm_bytes = fs::read(&php_wasm_path)
+                .map_err(|e| format!("read PHP-WASM runtime {}: {e}", php_wasm_path.display()))?;
+            normalized.clear();
+            for (name, data) in source.files {
+                normalized.push((name, data));
+            }
+            for (name, bytes) in wordpress::SDK {
+                normalized.push(((*name).to_owned(), bytes.to_vec()));
+            }
+            normalized.push((format!("{kind}.php"), entry.into_bytes()));
+            normalized.push((manifest_file.to_owned(), manifest.into_bytes()));
+            normalized.push((format!("{kind}.wasm"), wasm_bytes));
+        } else {
+            return Err(format!(
+                "Uploaded ZIP is not a WPRS drop-in {}: missing `{manifest_file}` (build one with `wprs package`, or wrap a small WordPress PHP {} with `wprs create {} <slug> --wordpress <zip>`).",
+                if is_plugin { "plugin" } else { "theme" },
+                if is_plugin { "plugin" } else { "theme" },
+                if is_plugin { "plugin" } else { "theme" },
+            ));
+        }
     }
 
     // Extract into a staging directory inside `<content_dir>/upgrade/` first so we can
@@ -2520,17 +2940,21 @@ pub fn install_dropin_zip_with_expected_slug(
             .as_deref()
             .map(|s| s.trim_end_matches('/'))
             .unwrap_or("extension");
-        let rt = wprs_wasm::WasmRuntime::new(None)?;
         let (slug, name, version, plugin_file) = if is_plugin {
             let p = wprs_wasm::load_plugin_manifest(&staging, fallback_slug)?
                 .ok_or("Invalid plugin.toml manifest")?;
             validate_slug(&p.slug)?;
-            if let Some(views) = &p.views_dir {
-                let _ = rt.views.list_templates(views)?;
-            }
-            if let Some(wasm) = &p.wasm_path {
-                let _ = rt.load_extension(&p.slug, wasm, &p.root, p.manifest.entry.as_deref())?;
-            }
+            validate_runtime(RuntimeCheck {
+                slug: &p.slug,
+                root: &p.root,
+                views: p.views_dir.as_deref(),
+                wasm: p.wasm_path.as_deref(),
+                declared_wasm: p.manifest.wasm.as_deref(),
+                default_wasm: "plugin.wasm",
+                entry: p.manifest.entry.as_deref(),
+                build: p.manifest.build.as_ref(),
+                report: false,
+            })?;
             (
                 p.slug.clone(),
                 p.manifest.name.clone(),
@@ -2541,12 +2965,17 @@ pub fn install_dropin_zip_with_expected_slug(
             let t = wprs_wasm::load_theme_manifest(&staging, fallback_slug)?
                 .ok_or("Invalid theme.toml manifest")?;
             validate_slug(&t.slug)?;
-            if let Some(views) = &t.views_dir {
-                let _ = rt.views.list_templates(views)?;
-            }
-            if let Some(wasm) = &t.wasm_path {
-                let _ = rt.load_extension(&t.slug, wasm, &t.root, t.manifest.entry.as_deref())?;
-            }
+            validate_runtime(RuntimeCheck {
+                slug: &t.slug,
+                root: &t.root,
+                views: t.views_dir.as_deref(),
+                wasm: t.wasm_path.as_deref(),
+                declared_wasm: t.manifest.wasm.as_deref(),
+                default_wasm: "theme.wasm",
+                entry: t.manifest.entry.as_deref(),
+                build: t.manifest.build.as_ref(),
+                report: false,
+            })?;
             (
                 t.slug.clone(),
                 t.manifest.name.clone(),
@@ -2664,6 +3093,107 @@ pub fn build_zip_archive(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, Strin
     out.extend_from_slice(&cd_offset.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     Ok(out)
+}
+
+/// Locate a configured PHP-WASM runtime (`WPRS_PHP_WASM`) for one-click
+/// WordPress ZIP wrapping inside WP-Admin.
+fn resolve_php_wasm_runtime_for_upload() -> Result<PathBuf, String> {
+    if let Ok(path) = std::env::var("WPRS_PHP_WASM") {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    Err("WPRS_PHP_WASM not set".into())
+}
+
+/// Read only entry names from a ZIP's central directory without decompressing
+/// file payloads (safe and fast even on 10,000+ file archives).
+fn inspect_zip_entry_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    if bytes.len() < 22 {
+        return Err("Invalid ZIP archive".into());
+    }
+    let search_start = bytes.len().saturating_sub(65_557);
+    let eocd_pos = (search_start..=bytes.len() - 22)
+        .rev()
+        .find(|&p| bytes[p..p + 4] == 0x0605_4b50u32.to_le_bytes())
+        .ok_or("Missing ZIP EOCD")?;
+    let total_entries = u16::from_le_bytes([bytes[eocd_pos + 10], bytes[eocd_pos + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        bytes[eocd_pos + 12],
+        bytes[eocd_pos + 13],
+        bytes[eocd_pos + 14],
+        bytes[eocd_pos + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        bytes[eocd_pos + 16],
+        bytes[eocd_pos + 17],
+        bytes[eocd_pos + 18],
+        bytes[eocd_pos + 19],
+    ]) as usize;
+    if cd_offset.saturating_add(cd_size) > bytes.len() {
+        return Err("Invalid ZIP central directory".into());
+    }
+    let mut names = Vec::with_capacity(total_entries.min(32_768));
+    let mut pos = cd_offset;
+    for _ in 0..total_entries {
+        if pos + 46 > bytes.len() || bytes[pos..pos + 4] != 0x0201_4b50u32.to_le_bytes() {
+            break;
+        }
+        let name_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[pos + 30], bytes[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([bytes[pos + 32], bytes[pos + 33]]) as usize;
+        if pos + 46 + name_len > bytes.len() {
+            break;
+        }
+        if let Ok(name) = std::str::from_utf8(&bytes[pos + 46..pos + 46 + name_len]) {
+            names.push(name.to_owned());
+        }
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(names)
+}
+
+/// Produce a clear compatibility report when a user uploads a large legacy
+/// WordPress.org plugin/theme ZIP (e.g. WooCommerce with 6,000+ files).
+fn diagnose_large_wordpress_zip(names: &[String], is_plugin: bool) -> Option<String> {
+    let php_count = names
+        .iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".php"))
+        .count();
+    if php_count == 0 {
+        return None;
+    }
+    let slug = names
+        .first()
+        .and_then(|n| n.split('/').next())
+        .unwrap_or("wordpress-extension")
+        .to_ascii_lowercase();
+    let has_vendor = names
+        .iter()
+        .any(|n| n.contains("/vendor/") || n.starts_with("vendor/"));
+    let native_hint = match slug.as_str() {
+        "woocommerce" => {
+            " WPRS already includes `wprs-commerce` natively (WooCommerce Store API + REST v3 + admin + gateways) — activate it directly in Plugins -> Installed Plugins."
+        }
+        "advanced-custom-fields" | "advanced-custom-fields-pro" | "secure-custom-fields" => {
+            " WPRS already includes `wprs-cf` natively (ACF Pro / SCF parity) — activate it directly in Plugins -> Installed Plugins."
+        }
+        "wp-mail-smtp" | "wp-mail-smtp-pro" => {
+            " WPRS already includes `wprs-smtp` natively — activate it directly in Plugins -> Installed Plugins."
+        }
+        _ => "",
+    };
+    let kind = if is_plugin { "plugin" } else { "theme" };
+    let vendor_note = if has_vendor {
+        ", Composer vendor/ autoloading"
+    } else {
+        ""
+    };
+    Some(format!(
+        "Legacy WordPress {kind} `{slug}` is too large for the lightweight PHP-WASM compatibility shim ({} files, {php_count} PHP files{vendor_note}). WPRS's PHP-WASM shim supports small self-contained WordPress {kind}s (<= 512 files, static hook registration) without booting WordPress PHP core.{native_hint}",
+        names.len()
+    ))
 }
 
 /// Minimal pure-Rust ZIP extractor supporting STORE (0) and DEFLATE (8) with CRC32
@@ -2844,6 +3374,117 @@ mod tests {
     }
 
     #[test]
+    fn create_and_render_shared_components() {
+        use clap::Parser;
+        let temp = TestDir::new("components");
+        for kind in ["plugin", "theme"] {
+            let args = crate::Args::try_parse_from([
+                "wprs",
+                "create",
+                kind,
+                "sample",
+                "--lang",
+                "rust",
+                "--root",
+                temp.path().to_str().unwrap(),
+            ])
+            .unwrap();
+            let Some(crate::Command::Create { kind: new_kind }) = args.command else {
+                panic!("expected create")
+            };
+            run(ExtCommand::New { kind: new_kind }).unwrap();
+            let dir = temp.path().join(format!("wp-content/{kind}s/sample"));
+            assert!(dir.join("Cargo.toml").is_file());
+            let view = if kind == "plugin" {
+                "admin.html"
+            } else {
+                "index.html"
+            };
+            let html = wprs_wasm::ViewEngine::new().render(&dir.join("views"), view, &serde_json::json!({"title":"Hello", "site":{"name":"Hello"}, "posts":[], "items":[]})).unwrap();
+            assert!(html.contains("<h1>Hello</h1>"));
+        }
+    }
+
+    #[test]
+    fn wordpress_zip_fixtures_build_with_their_original_entrypoints() {
+        let temp = TestDir::new("wordpress-import");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/php/tests/fixtures");
+        for kind in ["plugin", "theme"] {
+            let slug = format!("hello-{kind}");
+            let source = fixtures.join(&slug);
+            let mut files = Vec::new();
+            collect_package_files(&source, &source, &slug, &mut files).unwrap();
+            let archive = temp.path().join(format!("{slug}.zip"));
+            fs::write(&archive, build_zip_archive(&files).unwrap()).unwrap();
+            scaffold_wordpress(temp.path(), &slug, kind == "theme", &archive).unwrap();
+            let dir = temp.path().join(format!("wp-content/{kind}s/{slug}"));
+            let entry = fs::read_to_string(dir.join(format!("{kind}.php"))).unwrap();
+            if kind == "theme" {
+                assert!(entry.contains("/original/functions.php"));
+                assert!(entry.contains(r#"["index","single"]"#));
+                assert!(dir.join("original/parts/content-post.php").is_file());
+            } else {
+                assert!(entry.contains("/original/hello-plugin.php"));
+            }
+            if std::env::var_os("WPRS_PHP_WASM").is_some() {
+                build_extension(&dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn wordpress_hooks_require_runtime_and_package_both_kinds() {
+        use clap::Parser;
+        let temp = TestDir::new("wordpress");
+        let source = temp.path().join("functions.php");
+        fs::write(&source, "<?php add_filter('the_title', 'strtoupper');").unwrap();
+        for kind in ["plugin", "theme"] {
+            let args = crate::Args::try_parse_from([
+                "wprs",
+                "create",
+                kind,
+                "sample",
+                "--wordpress",
+                source.to_str().unwrap(),
+                "--root",
+                temp.path().to_str().unwrap(),
+            ])
+            .unwrap();
+            let Some(crate::Command::Create { kind: new_kind }) = args.command else {
+                panic!("expected create")
+            };
+            run(ExtCommand::New { kind: new_kind }).unwrap();
+            let dir = temp.path().join(format!("wp-content/{kind}s/sample"));
+            assert_eq!(
+                fs::read(&source).unwrap(),
+                fs::read(dir.join("hooks.php")).unwrap()
+            );
+            assert!(
+                check_extension(&dir)
+                    .unwrap_err()
+                    .contains("needs its WASM runtime")
+            );
+            let zip = build_zip_archive(&[(
+                format!("sample/{kind}.toml"),
+                fs::read(dir.join(format!("{kind}.toml"))).unwrap(),
+            )])
+            .unwrap();
+            let target = temp.path().join("install");
+            assert!(install_dropin_zip(kind == "plugin", &zip, &target).is_err());
+            if std::env::var_os("WPRS_PHP_WASM").is_some() {
+                let output = temp.path().join(format!("{kind}.zip"));
+                package_extension(&dir, Some(&output)).unwrap();
+                install_dropin_zip(kind == "plugin", &fs::read(output).unwrap(), &target).unwrap();
+                assert!(
+                    target
+                        .join(format!("{kind}s/sample/wp-compat.php"))
+                        .is_file()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn zip_roundtrip_and_install_plugin_and_theme() {
         let td = TestDir::new("roundtrip");
         let content_dir = td.path();
@@ -3015,7 +3656,7 @@ mod tests {
             );
             assert!(is_buildable_extension(&dir), "{slug} should be buildable");
             assert!(
-                read_manifest_build_command(&dir).is_some(),
+                lang == ExtLang::Php || read_manifest_build_command(&dir).is_some(),
                 "{slug} should declare [build].command"
             );
 
@@ -3241,6 +3882,550 @@ mod tests {
                 assert!(
                     gomod.contains("replace github.com/cullenwebber/wprs/sdk/go => ./wprs_sdk"),
                     "Go standalone scaffold must point go.mod at ./wprs_sdk: {gomod}"
+                );
+            }
+        }
+    }
+
+    fn minimal_valid_wasm(slug: &str, version: &str) -> Vec<u8> {
+        fn leb_u32(mut v: u32, out: &mut Vec<u8>) {
+            loop {
+                let mut b = (v & 0x7f) as u8;
+                v >>= 7;
+                if v != 0 {
+                    b |= 0x80;
+                }
+                out.push(b);
+                if v == 0 {
+                    break;
+                }
+            }
+        }
+        fn leb_i64(mut v: i64, out: &mut Vec<u8>) {
+            loop {
+                let mut b = (v & 0x7f) as u8;
+                v >>= 7;
+                let done = (v == 0 && (b & 0x40) == 0) || (v == -1 && (b & 0x40) != 0);
+                if !done {
+                    b |= 0x80;
+                }
+                out.push(b);
+                if done {
+                    break;
+                }
+            }
+        }
+        fn section(id: u8, body: &[u8], out: &mut Vec<u8>) {
+            out.push(id);
+            leb_u32(body.len() as u32, out);
+            out.extend_from_slice(body);
+        }
+
+        let manifest =
+            format!(r#"{{"abi_version":1,"slug":"{slug}","name":"{slug}","version":"{version}"}}"#);
+        let manifest_bytes = manifest.as_bytes();
+        let manifest_ptr: u32 = 1024;
+        let manifest_packed =
+            wprs_wasm::abi::pack_ptr_len(manifest_ptr, manifest_bytes.len() as u32);
+
+        let mut wasm = Vec::new();
+        wasm.extend_from_slice(b"\x00asm\x01\x00\x00\x00");
+        section(1, &[1, 0x60, 0, 1, 0x7e], &mut wasm);
+        section(3, &[1, 0], &mut wasm);
+        section(5, &[1, 0x00, 1], &mut wasm);
+
+        let mut exps = vec![2u8];
+        for (name, kind, idx) in [("memory", 0x02u8, 0u32), ("wprs_manifest", 0x00, 0)] {
+            exps.push(name.len() as u8);
+            exps.extend_from_slice(name.as_bytes());
+            exps.push(kind);
+            leb_u32(idx, &mut exps);
+        }
+        section(7, &exps, &mut wasm);
+
+        let mut body = vec![0u8, 0x42];
+        leb_i64(manifest_packed as i64, &mut body);
+        body.push(0x0b);
+        let mut code = vec![1u8];
+        leb_u32(body.len() as u32, &mut code);
+        code.extend_from_slice(&body);
+        section(10, &code, &mut wasm);
+
+        let mut data = vec![1u8, 0x00, 0x41];
+        leb_u32(manifest_ptr, &mut data);
+        data.push(0x0b);
+        leb_u32(manifest_bytes.len() as u32, &mut data);
+        data.extend_from_slice(manifest_bytes);
+        section(11, &data, &mut wasm);
+        wasm
+    }
+
+    fn shell_copy_cmd(src: &str, dst: &str) -> String {
+        #[cfg(windows)]
+        {
+            format!(
+                "copy /Y {} {}",
+                src.replace('/', "\\"),
+                dst.replace('/', "\\")
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            format!("cp {src} {dst}")
+        }
+    }
+
+    fn shell_touch_cmd(path: &Path) -> String {
+        #[cfg(windows)]
+        {
+            format!("echo pwned > \"{}\"", path.display())
+        }
+        #[cfg(not(windows))]
+        {
+            format!("printf pwned > '{}'", path.display())
+        }
+    }
+
+    #[test]
+    fn package_rebuilds_stale_wasm_after_changes_for_plugin_and_theme() {
+        let td = TestDir::new("stale-package");
+        for (slug, manifest_name, wasm_name) in [
+            ("fresh-plugin", "plugin.toml", "plugin.wasm"),
+            ("fresh-theme", "theme.toml", "theme.wasm"),
+        ] {
+            let dir = td.path().join(slug);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            let cmd = shell_copy_cmd("src/source.wasm", wasm_name);
+            let cmd_toml = serde_json::to_string(&cmd).unwrap();
+            fs::write(
+                dir.join(manifest_name),
+                format!(
+                    "name = \"{slug}\"\nslug = \"{slug}\"\nversion = \"1.0.0\"\n\n[build]\ncommand = {cmd_toml}\n"
+                ),
+            )
+            .unwrap();
+
+            let v1 = minimal_valid_wasm(slug, "1.0.0");
+            fs::write(dir.join("src/source.wasm"), &v1).unwrap();
+            let out_zip = td.path().join(format!("{slug}-out.zip"));
+            package_extension(&dir, Some(&out_zip)).unwrap();
+            let entries_v1 =
+                extract_zip_archive(&fs::read(&out_zip).unwrap(), 64, 1024 * 1024).unwrap();
+            let packaged_v1 = entries_v1
+                .iter()
+                .find(|(p, _)| p == &format!("{slug}/{wasm_name}"))
+                .map(|(_, b)| b.as_slice())
+                .unwrap();
+            assert_eq!(packaged_v1, v1.as_slice());
+
+            // Modify source while stale v1 wasm is still present on disk.
+            let v2 = minimal_valid_wasm(slug, "2.0.0");
+            assert_ne!(v1, v2);
+            fs::write(dir.join("src/source.wasm"), &v2).unwrap();
+            package_extension(&dir, Some(&out_zip)).unwrap();
+            assert_eq!(fs::read(dir.join(wasm_name)).unwrap(), v2);
+            let entries_v2 =
+                extract_zip_archive(&fs::read(&out_zip).unwrap(), 64, 1024 * 1024).unwrap();
+            let packaged_v2 = entries_v2
+                .iter()
+                .find(|(p, _)| p == &format!("{slug}/{wasm_name}"))
+                .map(|(_, b)| b.as_slice())
+                .unwrap();
+            assert_eq!(
+                packaged_v2,
+                v2.as_slice(),
+                "{slug}: package_extension must rebuild stale {wasm_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn watch_ignores_build_outputs_and_does_not_loop() {
+        let td = TestDir::new("watch-loop");
+        let dir = td.path().join("watch-plugin");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let copy_cmd = shell_copy_cmd("src/source.wasm", "custom.wasm");
+        #[cfg(windows)]
+        let build_cmd = format!(
+            "if not exist dist mkdir dist && echo bundle > dist\\bundle.js && echo lock > generated.lock && {copy_cmd}"
+        );
+        #[cfg(not(windows))]
+        let build_cmd = format!(
+            "mkdir -p dist && printf bundle > dist/bundle.js && printf lock > generated.lock && {copy_cmd}"
+        );
+        let cmd_toml = serde_json::to_string(&build_cmd).unwrap();
+        fs::write(
+            dir.join("plugin.toml"),
+            format!(
+                "name = \"Watch Plugin\"\nslug = \"watch-plugin\"\nversion = \"1.0.0\"\nwasm = \"custom.wasm\"\n\n[build]\ncommand = {cmd_toml}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/source.wasm"),
+            minimal_valid_wasm("watch-plugin", "1.0.0"),
+        )
+        .unwrap();
+
+        let mut sig = watch_fingerprint(&dir);
+        for ignored in [
+            "dist/bundle.js",
+            "bin/Release/out.dll",
+            "obj/Debug/out.o",
+            "__pycache__/app.pyc",
+            "wit_world/types.py",
+            "build/artifact.wasm",
+            "target/release/a.wasm",
+            "zig-out/bin/a.wasm",
+            ".zig-cache/hash",
+            "node_modules/pkg/index.js",
+            ".git/HEAD",
+            "plugin.wasm",
+            "theme.wasm",
+            "custom.wasm",
+            "custom.cwasm",
+            "watch-plugin.zip",
+        ] {
+            let p = dir.join(ignored);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&p, b"generated").unwrap();
+        }
+        assert_eq!(
+            watch_fingerprint(&dir),
+            sig,
+            "ignored build outputs must not change watch fingerprint"
+        );
+        assert!(watch_poll_once(&dir, &mut sig).is_none());
+
+        // Real source edit triggers exactly one rebuild and does not loop even
+        // when the build writes `generated.lock`, `dist/bundle.js`, and `custom.wasm`.
+        fs::write(
+            dir.join("src/source.wasm"),
+            minimal_valid_wasm("watch-plugin", "2.0.0-updated"),
+        )
+        .unwrap();
+        assert_ne!(watch_fingerprint(&dir), sig);
+        let first = watch_poll_once(&dir, &mut sig);
+        assert!(matches!(first, Some(Ok(()))), "got {first:?}");
+        assert!(dir.join("generated.lock").is_file());
+        assert!(dir.join("custom.wasm").is_file());
+        assert!(
+            watch_poll_once(&dir, &mut sig).is_none(),
+            "second poll must not retrigger after build outputs settle"
+        );
+
+        // WordPress import watch tracks original/build/*.php and dist/*.js, ignores plugin.wasm.
+        let wp_dir = td.path().join("wp-watch");
+        fs::create_dir_all(wp_dir.join("original/build")).unwrap();
+        fs::create_dir_all(wp_dir.join("dist")).unwrap();
+        fs::write(wp_dir.join("wp-compat.php"), b"<?php").unwrap();
+        fs::write(wp_dir.join("original/build/widget.php"), b"<?php // v1").unwrap();
+        fs::write(wp_dir.join("dist/app.js"), b"v1").unwrap();
+        let wp_sig = watch_fingerprint(&wp_dir);
+        fs::write(wp_dir.join("plugin.wasm"), b"runtime").unwrap();
+        assert_eq!(watch_fingerprint(&wp_dir), wp_sig);
+        fs::write(
+            wp_dir.join("original/build/widget.php"),
+            b"<?php // version 2",
+        )
+        .unwrap();
+        let wp_sig2 = watch_fingerprint(&wp_dir);
+        assert_ne!(wp_sig2, wp_sig);
+        fs::write(wp_dir.join("dist/app.js"), b"version 2").unwrap();
+        assert_ne!(watch_fingerprint(&wp_dir), wp_sig2);
+    }
+
+    #[test]
+    fn missing_declared_wasm_fails_check_and_install_for_plugin_and_theme() {
+        let td = TestDir::new("missing-wasm");
+        for (is_plugin, kind, manifest_name) in [
+            (true, "plugin", "plugin.toml"),
+            (false, "theme", "theme.toml"),
+        ] {
+            let install_root = td.path().join(format!("install-{kind}"));
+
+            // 1. Explicit `wasm = "custom.wasm"` missing
+            let dir_custom = td.path().join(format!("{kind}-custom"));
+            fs::create_dir_all(&dir_custom).unwrap();
+            let toml_custom = format!(
+                "name = \"Custom\"\nslug = \"{kind}-custom\"\nversion = \"1.0.0\"\nwasm = \"custom.wasm\"\n"
+            );
+            fs::write(dir_custom.join(manifest_name), &toml_custom).unwrap();
+            assert!(
+                check_extension(&dir_custom)
+                    .unwrap_err()
+                    .contains("custom.wasm"),
+                "{kind}: check must fail when declared wasm is missing"
+            );
+            let zip_custom = build_zip_archive(&[(
+                format!("{kind}-custom/{manifest_name}"),
+                toml_custom.into_bytes(),
+            )])
+            .unwrap();
+            assert!(
+                install_dropin_zip(is_plugin, &zip_custom, &install_root)
+                    .unwrap_err()
+                    .contains("custom.wasm"),
+                "{kind}: install must fail when declared wasm is missing"
+            );
+
+            // 2. Empty `wasm = ""`
+            let dir_empty = td.path().join(format!("{kind}-empty"));
+            fs::create_dir_all(&dir_empty).unwrap();
+            let toml_empty = format!(
+                "name = \"Empty\"\nslug = \"{kind}-empty\"\nversion = \"1.0.0\"\nwasm = \"\"\n"
+            );
+            fs::write(dir_empty.join(manifest_name), &toml_empty).unwrap();
+            assert!(check_extension(&dir_empty).is_err());
+            let zip_empty = build_zip_archive(&[(
+                format!("{kind}-empty/{manifest_name}"),
+                toml_empty.into_bytes(),
+            )])
+            .unwrap();
+            assert!(install_dropin_zip(is_plugin, &zip_empty, &install_root).is_err());
+
+            // 3. `[build]` declared with missing default wasm
+            let dir_build = td.path().join(format!("{kind}-build"));
+            fs::create_dir_all(&dir_build).unwrap();
+            let toml_build = format!(
+                "name = \"Built\"\nslug = \"{kind}-build\"\nversion = \"1.0.0\"\n\n[build]\nlang = \"ts\"\n"
+            );
+            fs::write(dir_build.join(manifest_name), &toml_build).unwrap();
+            assert!(check_extension(&dir_build).is_err());
+            let zip_build = build_zip_archive(&[(
+                format!("{kind}-build/{manifest_name}"),
+                toml_build.into_bytes(),
+            )])
+            .unwrap();
+            assert!(install_dropin_zip(is_plugin, &zip_build, &install_root).is_err());
+
+            // 4. Local Cargo.toml with missing default wasm
+            let dir_cargo = td.path().join(format!("{kind}-cargo"));
+            fs::create_dir_all(&dir_cargo).unwrap();
+            fs::write(
+                dir_cargo.join(manifest_name),
+                format!("name = \"Cargo\"\nslug = \"{kind}-cargo\"\nversion = \"1.0.0\"\n"),
+            )
+            .unwrap();
+            fs::write(
+                dir_cargo.join("Cargo.toml"),
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+            )
+            .unwrap();
+            assert!(check_extension(&dir_cargo).is_err());
+
+            // 5. Declarative-only manifest still passes check and install
+            let dir_decl = td.path().join(format!("{kind}-decl"));
+            fs::create_dir_all(&dir_decl).unwrap();
+            let toml_decl =
+                format!("name = \"Declarative\"\nslug = \"{kind}-decl\"\nversion = \"1.0.0\"\n");
+            fs::write(dir_decl.join(manifest_name), &toml_decl).unwrap();
+            check_extension(&dir_decl).unwrap();
+            let zip_decl = build_zip_archive(&[(
+                format!("{kind}-decl/{manifest_name}"),
+                toml_decl.into_bytes(),
+            )])
+            .unwrap();
+            install_dropin_zip(is_plugin, &zip_decl, &install_root).unwrap();
+        }
+    }
+
+    #[test]
+    fn check_and_install_never_execute_untrusted_build_commands() {
+        let td = TestDir::new("no-untrusted-exec");
+        for (is_plugin, kind, manifest_name, wasm_name) in [
+            (true, "plugin", "plugin.toml", "plugin.wasm"),
+            (false, "theme", "theme.toml", "theme.wasm"),
+        ] {
+            let sentinel = td.path().join(format!("pwned-{kind}.txt"));
+            let evil_cmd = shell_touch_cmd(&sentinel);
+            let evil_toml = serde_json::to_string(&evil_cmd).unwrap();
+            let slug = format!("untrusted-{kind}");
+            let manifest = format!(
+                "name = \"Untrusted\"\nslug = \"{slug}\"\nversion = \"1.0.0\"\n\n[build]\ncommand = {evil_toml}\n"
+            );
+            let dir = td.path().join(&slug);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(manifest_name), &manifest).unwrap();
+
+            // Missing WASM: check and install must fail without running `[build].command`.
+            assert!(check_extension(&dir).is_err());
+            assert!(
+                !sentinel.exists(),
+                "{kind}: check executed untrusted command"
+            );
+            let install_root = td.path().join(format!("site-{kind}"));
+            let zip_missing = build_zip_archive(&[(
+                format!("{slug}/{manifest_name}"),
+                manifest.as_bytes().to_vec(),
+            )])
+            .unwrap();
+            assert!(install_dropin_zip(is_plugin, &zip_missing, &install_root).is_err());
+            assert!(
+                !sentinel.exists(),
+                "{kind}: install executed untrusted command when wasm missing"
+            );
+
+            // Present valid WASM: check and install succeed without running `[build].command`.
+            let wasm_bytes = minimal_valid_wasm(&slug, "1.0.0");
+            fs::write(dir.join(wasm_name), &wasm_bytes).unwrap();
+            check_extension(&dir).unwrap();
+            assert!(
+                !sentinel.exists(),
+                "{kind}: check executed untrusted command when wasm present"
+            );
+            let zip_present = build_zip_archive(&[
+                (
+                    format!("{slug}/{manifest_name}"),
+                    manifest.as_bytes().to_vec(),
+                ),
+                (format!("{slug}/{wasm_name}"), wasm_bytes),
+            ])
+            .unwrap();
+            install_dropin_zip(is_plugin, &zip_present, &install_root).unwrap();
+            assert!(
+                !sentinel.exists(),
+                "{kind}: install executed untrusted command when wasm present"
+            );
+        }
+    }
+
+    #[test]
+    fn wordpress_zip_conversion_and_packaging_preserves_original_files_for_both_kinds() {
+        let td = TestDir::new("wp-zip-preserve");
+        let plugin_zip_bytes = build_zip_archive(&[
+            (
+                "wp-demo/wp-demo.php".into(),
+                b"<?php\n/* Plugin Name: WP Demo */".to_vec(),
+            ),
+            ("wp-demo/src/helper.php".into(), b"<?php // src".to_vec()),
+            (
+                "wp-demo/build/widget.php".into(),
+                b"<?php // build".to_vec(),
+            ),
+            (
+                "wp-demo/dist/app.js".into(),
+                b"console.log('dist');".to_vec(),
+            ),
+            ("wp-demo/build/editor.css".into(), b".editor{}".to_vec()),
+            ("wp-demo/src/frontend.css".into(), b".front{}".to_vec()),
+            ("wp-demo/index.js".into(), b"window.wpDemo = 1;".to_vec()),
+            ("wp-demo/style.css".into(), b".plugin-style{}".to_vec()),
+            ("wp-demo/assets/logo.png".into(), b"PNGDATA".to_vec()),
+            ("wp-demo/README".into(), b"demo readme".to_vec()),
+        ])
+        .unwrap();
+        let theme_zip_bytes = build_zip_archive(&[
+            (
+                "wp-theme/style.css".into(),
+                b"/* Theme Name: WP Theme */".to_vec(),
+            ),
+            ("wp-theme/index.php".into(), b"<?php echo 'index';".to_vec()),
+            ("wp-theme/functions.php".into(), b"<?php // funcs".to_vec()),
+            ("wp-theme/parts/card.php".into(), b"<?php // card".to_vec()),
+            ("wp-theme/src/helper.php".into(), b"<?php // src".to_vec()),
+            (
+                "wp-theme/build/layout.php".into(),
+                b"<?php // build".to_vec(),
+            ),
+            (
+                "wp-theme/dist/theme.js".into(),
+                b"console.log('theme');".to_vec(),
+            ),
+            (
+                "wp-theme/build/theme.css".into(),
+                b".theme-build{}".to_vec(),
+            ),
+            ("wp-theme/src/extra.css".into(), b".theme-src{}".to_vec()),
+            ("wp-theme/index.js".into(), b"window.wpTheme = 1;".to_vec()),
+            ("wp-theme/LICENSE".into(), b"GPLv2".to_vec()),
+        ])
+        .unwrap();
+
+        let cases: &[(&str, bool, &[u8], &[&str])] = &[
+            (
+                "wp-demo",
+                false,
+                &plugin_zip_bytes,
+                &[
+                    "original/wp-demo.php",
+                    "original/src/helper.php",
+                    "original/build/widget.php",
+                    "dist/app.js",
+                    "build/editor.css",
+                    "src/frontend.css",
+                    "index.js",
+                    "style.css",
+                    "assets/logo.png",
+                    "README",
+                    "plugin.toml",
+                    "plugin.php",
+                    "plugin.wasm",
+                    "wprs.php",
+                    "wp-compat.php",
+                ],
+            ),
+            (
+                "wp-theme",
+                true,
+                &theme_zip_bytes,
+                &[
+                    "style.css",
+                    "original/index.php",
+                    "original/functions.php",
+                    "original/parts/card.php",
+                    "original/src/helper.php",
+                    "original/build/layout.php",
+                    "dist/theme.js",
+                    "build/theme.css",
+                    "src/extra.css",
+                    "index.js",
+                    "LICENSE",
+                    "theme.toml",
+                    "theme.php",
+                    "theme.wasm",
+                    "wprs.php",
+                    "wp-compat.php",
+                ],
+            ),
+        ];
+
+        for &(slug, is_theme, zip_bytes, expected_files) in cases {
+            let kind = if is_theme { "theme" } else { "plugin" };
+            let archive = td.path().join(format!("{slug}.zip"));
+            fs::write(&archive, zip_bytes).unwrap();
+            scaffold_wordpress(td.path(), slug, is_theme, &archive).unwrap();
+
+            let dir = td.path().join(format!("wp-content/{kind}s/{slug}"));
+            // Default package output must not clobber the original `<slug>.zip`.
+            assert_eq!(
+                default_package_output_path(&dir, slug),
+                PathBuf::from(format!("{slug}-wprs.zip"))
+            );
+            // A plugin containing `style.css` must still be classified as a plugin and resolve to `plugin.wasm`.
+            assert_eq!(is_theme_extension_dir(&dir), is_theme);
+            let (out_name, _) = resolve_build_output(&dir, is_theme_extension_dir(&dir)).unwrap();
+            assert_eq!(out_name, format!("{kind}.wasm"));
+
+            // Existing unrelated file in target directory must never be overwritten on re-import.
+            let unrelated = dir.join("unrelated.txt");
+            fs::write(&unrelated, b"keep-me").unwrap();
+            assert!(scaffold_wordpress(td.path(), slug, is_theme, &archive).is_err());
+            assert_eq!(fs::read(&unrelated).unwrap(), b"keep-me");
+            fs::remove_file(&unrelated).unwrap();
+
+            // Simulate runtime binary and verify packaging drops zero original files.
+            fs::write(dir.join(format!("{kind}.wasm")), b"\x00asm\x01\x00\x00\x00").unwrap();
+            let mut entries = Vec::new();
+            collect_package_files(&dir, &dir, slug, &mut entries).unwrap();
+            let paths: BTreeSet<String> = entries.into_iter().map(|(p, _)| p).collect();
+            for rel in expected_files {
+                let full = format!("{slug}/{rel}");
+                assert!(
+                    paths.contains(&full),
+                    "{kind} ({slug}): packaged ZIP silently dropped {rel}; got {paths:?}"
                 );
             }
         }

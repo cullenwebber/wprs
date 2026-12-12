@@ -23,7 +23,7 @@ use crate::abi::{
 use crate::host::{CallScope, WasmHostBridge, dispatch_host_call};
 use crate::manifest::ExtensionPermissions;
 use crate::views::ViewEngine;
-use crate::wasi::WasiState;
+use crate::wasi::{ScriptWorkerLink, WasiState, WorkerCmd, WorkerMsg};
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -79,7 +79,78 @@ struct WasiScriptArtifact {
     instance_pre: InstancePre<StoreState>,
     args: Vec<String>,
     env: Vec<String>,
-    script_files: Arc<BTreeMap<String, Vec<u8>>>,
+    script_files: Arc<BTreeMap<String, Arc<[u8]>>>,
+    allow_warm_worker: bool,
+}
+
+/// Conservatively check whether a WASI script extension is safe to keep warm
+/// across dispatches in a pooled worker thread.
+///
+/// Native WPRS SDK extensions (without `wp-compat.php`) follow the same warm
+/// instance pool model as Rust, Go, JS, and Python extensions. Legacy WordPress
+/// `wp-compat.php` extensions are only pooled when their user PHP files do not
+/// declare `static $` variables, static class properties (`::$`), `$GLOBALS`,
+/// or non-`$post` `global $...` bindings that could leak state across requests.
+fn script_allows_warm_worker(files: &BTreeMap<String, Arc<[u8]>>) -> bool {
+    if !files.contains_key("wp-compat.php") {
+        return true;
+    }
+    for (rel, bytes) in files {
+        if !rel.ends_with(".php") {
+            continue;
+        }
+        if matches!(
+            rel.as_str(),
+            "wprs.php" | "wp-compat.php" | "wp-compat-posts.php" | "wp-compat-rest.php"
+        ) {
+            continue;
+        }
+        let Ok(src) = std::str::from_utf8(bytes) else {
+            return false;
+        };
+        if php_source_has_persistent_state(src) {
+            return false;
+        }
+    }
+    true
+}
+
+fn php_source_has_persistent_state(src: &str) -> bool {
+    if src.contains("$GLOBALS") || src.contains("::$") {
+        return true;
+    }
+    // Check for `static $` (function-local static or class static property)
+    // and `global $...` for anything other than `global $post;`.
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_ident_start = bytes[i].is_ascii_alphabetic()
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'));
+        if is_ident_start {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let kw = &src[start..i];
+            if kw.eq_ignore_ascii_case("static") {
+                let rest = src[i..].trim_start();
+                if rest.starts_with('$') {
+                    return true;
+                }
+            } else if kw.eq_ignore_ascii_case("global") {
+                let rest = src[i..].trim_start();
+                if rest.starts_with('$') {
+                    let stmt = rest.split(';').next().unwrap_or(rest).trim();
+                    if stmt != "$post" {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
 }
 
 enum CompiledArtifact {
@@ -103,9 +174,37 @@ struct WarmComponentInstance {
     max_memory_bytes: usize,
 }
 
+struct WarmScriptWorker {
+    cmd_tx: Option<std::sync::mpsc::Sender<WorkerCmd>>,
+    msg_rx: std::sync::mpsc::Receiver<WorkerMsg>,
+    join: Option<std::thread::JoinHandle<()>>,
+    max_memory_bytes: usize,
+}
+
+impl Drop for WarmScriptWorker {
+    fn drop(&mut self) {
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(WorkerCmd::Shutdown);
+            drop(tx);
+        }
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 enum WarmInstance {
     Core(Box<WarmCoreInstance>),
     Component(Box<WarmComponentInstance>),
+    Script(Box<WarmScriptWorker>),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DispatchStats {
+    pub calls: u64,
+    pub errors: u64,
+    pub total: Duration,
+    pub slowest: Duration,
 }
 
 /// A compiled and verified drop-in WASM module or component ready for fast dispatch.
@@ -126,9 +225,14 @@ pub struct LoadedWasmModule {
     pool: Mutex<Vec<WarmInstance>>,
     pool_hits: AtomicU64,
     pool_misses: AtomicU64,
+    stats: Mutex<DispatchStats>,
 }
 
 impl LoadedWasmModule {
+    pub fn dispatch_stats(&self) -> DispatchStats {
+        *self.stats.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
     /// Return `(warm_pool_hits, warm_pool_misses)` for diagnostics and testing.
     pub fn warm_pool_stats(&self) -> (u64, u64) {
         (
@@ -246,8 +350,8 @@ unsafe impl Send for ActiveCall {}
 pub(crate) struct StoreState {
     limits: StoreLimits,
     active: Option<ActiveCall>,
-    in_host_call: bool,
-    host_call_count: u32,
+    pub(crate) in_host_call: bool,
+    pub(crate) host_call_count: u32,
     pub(crate) wasi: WasiState,
 }
 
@@ -479,6 +583,7 @@ impl WasmRuntime {
                 pool: Mutex::new(Vec::new()),
                 pool_hits: AtomicU64::new(0),
                 pool_misses: AtomicU64::new(0),
+                stats: Mutex::default(),
             })
         } else {
             let module = self.compile_or_load_aot(&bytes, &sha256)?;
@@ -510,6 +615,7 @@ impl WasmRuntime {
                 pool: Mutex::new(Vec::new()),
                 pool_hits: AtomicU64::new(0),
                 pool_misses: AtomicU64::new(0),
+                stats: Mutex::default(),
             })
         };
 
@@ -576,12 +682,19 @@ impl WasmRuntime {
             pre
         };
 
-        let script_files = Arc::new(script_files);
+        let script_files: Arc<BTreeMap<String, Arc<[u8]>>> = Arc::new(
+            script_files
+                .into_iter()
+                .map(|(path, bytes)| (path, bytes.into()))
+                .collect(),
+        );
+        let allow_warm_worker = script_allows_warm_worker(&script_files);
         let artifact = WasiScriptArtifact {
             instance_pre,
             args,
             env,
             script_files,
+            allow_warm_worker,
         };
         let manifest = self.read_script_manifest(&artifact, slug)?;
         if manifest.abi_version != ABI_VERSION {
@@ -604,7 +717,14 @@ impl WasmRuntime {
             pool: Mutex::new(Vec::new()),
             pool_hits: AtomicU64::new(0),
             pool_misses: AtomicU64::new(0),
+            stats: Mutex::default(),
         }))
+    }
+
+    pub fn recheck_script(&self, root: &Path, entry: &str) {
+        if let Ok(mut modules) = self.script_modules.write() {
+            modules.remove(&(root.to_owned(), entry.trim().to_owned()));
+        }
     }
 
     /// Load a sandboxed WASI Command script extension (PHP `.php`, Ruby `.rb`,
@@ -774,6 +894,26 @@ impl WasmRuntime {
         views_dir: Option<&Path>,
         bridge: &mut dyn WasmHostBridge,
     ) -> Result<DispatchOutput, String> {
+        let started = Instant::now();
+        let result = self.dispatch_inner(loaded, handler, payload, permissions, views_dir, bridge);
+        let elapsed = started.elapsed();
+        let mut stats = loaded.stats.lock().unwrap_or_else(|err| err.into_inner());
+        stats.calls = stats.calls.saturating_add(1);
+        stats.errors = stats.errors.saturating_add(u64::from(result.is_err()));
+        stats.total = stats.total.saturating_add(elapsed);
+        stats.slowest = stats.slowest.max(elapsed);
+        result
+    }
+
+    fn dispatch_inner(
+        &self,
+        loaded: &LoadedWasmModule,
+        handler: &str,
+        payload: Value,
+        permissions: &ExtensionPermissions,
+        views_dir: Option<&Path>,
+        bridge: &mut dyn WasmHostBridge,
+    ) -> Result<DispatchOutput, String> {
         let _depth_guard = DispatchDepthGuard::enter(&loaded.slug, handler)?;
         let fuel = permissions.max_fuel.unwrap_or(DEFAULT_FUEL).min(MAX_FUEL);
         let mem_bytes = (permissions
@@ -823,25 +963,168 @@ impl WasmRuntime {
         }
     }
 
+    fn spawn_script_worker(
+        &self,
+        slug: &str,
+        script: &WasiScriptArtifact,
+        first_req_bytes: Vec<u8>,
+        fuel: u64,
+        mem_bytes: usize,
+    ) -> Result<Box<WarmScriptWorker>, String> {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<WorkerCmd>();
+        let (msg_tx, msg_rx) = std::sync::mpsc::channel::<WorkerMsg>();
+
+        let engine = self.engine.clone();
+        let instance_pre = script.instance_pre.clone();
+        let args = script.args.clone();
+        let mut env = script.env.clone();
+        env.push("WPRS_MODE=worker".to_owned());
+        let script_files = Arc::clone(&script.script_files);
+        let slug_owned = slug.to_owned();
+
+        let join = std::thread::Builder::new()
+            .name(format!("wprs-wasm-{}", slug))
+            .spawn(move || {
+                let limits = StoreLimitsBuilder::new()
+                    .memory_size(mem_bytes)
+                    .memories(1)
+                    .instances(4)
+                    .tables(8)
+                    .table_elements(MAX_TABLE_ELEMENTS)
+                    .build();
+                let worker_link = ScriptWorkerLink {
+                    cmd_rx,
+                    msg_tx: msg_tx.clone(),
+                    sent_response: false,
+                    max_memory_bytes: mem_bytes,
+                };
+                let state = StoreState {
+                    limits,
+                    active: None,
+                    in_host_call: false,
+                    host_call_count: 0,
+                    wasi: WasiState::for_command_worker(
+                        args,
+                        env,
+                        script_files,
+                        first_req_bytes,
+                        worker_link,
+                    ),
+                };
+                let mut store = Store::new(&engine, state);
+                store.limiter(|s| &mut s.limits);
+                if let Err(e) = store.set_fuel(fuel) {
+                    let _ = msg_tx.send(WorkerMsg::Exited {
+                        exit_code: None,
+                        response_buf: Vec::new(),
+                        stdout_log: String::new(),
+                        stderr_log: String::new(),
+                        trap_err: Some(format!("set fuel: {e}")),
+                    });
+                    return;
+                }
+                let instance = match instance_pre.instantiate(&mut store) {
+                    Ok(inst) => inst,
+                    Err(e) => {
+                        let _ = msg_tx.send(WorkerMsg::Exited {
+                            exit_code: None,
+                            response_buf: Vec::new(),
+                            stdout_log: String::new(),
+                            stderr_log: String::new(),
+                            trap_err: Some(format!("instantiate script '{slug_owned}': {e}")),
+                        });
+                        return;
+                    }
+                };
+                let start = match instance.get_typed_func::<(), ()>(&mut store, "_start") {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = msg_tx.send(WorkerMsg::Exited {
+                            exit_code: None,
+                            response_buf: Vec::new(),
+                            stdout_log: String::new(),
+                            stderr_log: String::new(),
+                            trap_err: Some(format!("script '{slug_owned}' missing '_start': {e}")),
+                        });
+                        return;
+                    }
+                };
+
+                let call_res = start.call(&mut store, ());
+                let sent_response = store
+                    .data()
+                    .wasi
+                    .vfs
+                    .as_ref()
+                    .and_then(|v| v.worker.as_ref())
+                    .is_some_and(|w| w.sent_response);
+                if !sent_response {
+                    let exit_code = store.data().wasi.exit_code();
+                    let stdout_log = store.data().wasi.stdout_text();
+                    let stderr_log = store.data().wasi.stderr_text();
+                    let response_buf = store
+                        .data()
+                        .wasi
+                        .vfs
+                        .as_ref()
+                        .map(|v| v.response_buf.clone())
+                        .unwrap_or_default();
+                    let trap_err = call_res.err().map(|e| format!("{e:#}"));
+                    let _ = msg_tx.send(WorkerMsg::Exited {
+                        exit_code,
+                        response_buf,
+                        stdout_log,
+                        stderr_log,
+                        trap_err,
+                    });
+                }
+            })
+            .map_err(|e| format!("spawn script worker for '{slug}': {e}"))?;
+
+        Ok(Box::new(WarmScriptWorker {
+            cmd_tx: Some(cmd_tx),
+            msg_rx,
+            join: Some(join),
+            max_memory_bytes: mem_bytes,
+        }))
+    }
+
+    fn take_warm_script_worker(
+        loaded: &LoadedWasmModule,
+        mem_bytes: usize,
+    ) -> Option<Box<WarmScriptWorker>> {
+        let mut guard = loaded.pool.lock().ok()?;
+        let pos = guard.iter().position(
+            |item| matches!(item, WarmInstance::Script(w) if w.max_memory_bytes == mem_bytes),
+        )?;
+        match guard.swap_remove(pos) {
+            WarmInstance::Script(w) => Some(w),
+            other => {
+                guard.push(other);
+                None
+            }
+        }
+    }
+
+    fn return_warm_script_worker(loaded: &LoadedWasmModule, worker: Box<WarmScriptWorker>) {
+        if let Ok(mut guard) = loaded.pool.lock()
+            && guard.len() < MAX_WARM_INSTANCES_PER_MODULE
+        {
+            guard.push(WarmInstance::Script(worker));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn dispatch_wasi_script(
+    fn dispatch_wasi_script_oneshot(
         &self,
         loaded: &LoadedWasmModule,
         script: &WasiScriptArtifact,
         handler: &str,
-        payload: Value,
+        req_bytes: Vec<u8>,
         fuel: u64,
         mem_bytes: usize,
         active: ActiveCall,
     ) -> Result<DispatchOutput, String> {
-        let req_bytes = serde_json::to_vec(&DispatchRequest {
-            handler: handler.to_owned(),
-            payload,
-        })
-        .map_err(|e| format!("encode dispatch request: {e}"))?;
-
-        let mut files = (*script.script_files).clone();
-        files.insert("request".to_owned(), req_bytes);
         let mut env = script.env.clone();
         env.push("WPRS_MODE=dispatch".to_owned());
 
@@ -857,7 +1140,12 @@ impl WasmRuntime {
             active: Some(active),
             in_host_call: false,
             host_call_count: 0,
-            wasi: WasiState::for_command(script.args.clone(), env, files),
+            wasi: WasiState::for_command(
+                script.args.clone(),
+                env,
+                Arc::clone(&script.script_files),
+                req_bytes,
+            ),
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|s| &mut s.limits);
@@ -885,7 +1173,6 @@ impl WasmRuntime {
             tracing::warn!(ext = %loaded.slug, %handler, stderr = %stderr_log, "WASM script stderr");
         }
 
-        // `proc_exit(0)` is normal successful completion for a WASI Command.
         if let Err(e) = call_res
             && exit_code != Some(0)
         {
@@ -941,13 +1228,188 @@ impl WasmRuntime {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_wasi_script(
+        &self,
+        loaded: &LoadedWasmModule,
+        script: &WasiScriptArtifact,
+        handler: &str,
+        payload: Value,
+        fuel: u64,
+        mem_bytes: usize,
+        mut active: ActiveCall,
+    ) -> Result<DispatchOutput, String> {
+        let req_bytes = serde_json::to_vec(&DispatchRequest {
+            handler: handler.to_owned(),
+            payload,
+        })
+        .map_err(|e| format!("encode dispatch request: {e}"))?;
+
+        if !script.allow_warm_worker {
+            return self.dispatch_wasi_script_oneshot(
+                loaded, script, handler, req_bytes, fuel, mem_bytes, active,
+            );
+        }
+
+        let mut retried_dead_pool = false;
+        loop {
+            let (worker, from_pool) =
+                if let Some(w) = Self::take_warm_script_worker(loaded, mem_bytes) {
+                    if let Some(tx) = w.cmd_tx.as_ref()
+                        && tx
+                            .send(WorkerCmd::Dispatch {
+                                req_bytes: req_bytes.clone(),
+                                fuel,
+                            })
+                            .is_ok()
+                    {
+                        loaded.pool_hits.fetch_add(1, Ordering::Relaxed);
+                        (w, true)
+                    } else {
+                        // Pooled worker exited while idle; spawn a fresh one.
+                        drop(w);
+                        loaded.pool_misses.fetch_add(1, Ordering::Relaxed);
+                        (
+                            self.spawn_script_worker(
+                                &loaded.slug,
+                                script,
+                                req_bytes.clone(),
+                                fuel,
+                                mem_bytes,
+                            )?,
+                            false,
+                        )
+                    }
+                } else {
+                    loaded.pool_misses.fetch_add(1, Ordering::Relaxed);
+                    (
+                        self.spawn_script_worker(
+                            &loaded.slug,
+                            script,
+                            req_bytes.clone(),
+                            fuel,
+                            mem_bytes,
+                        )?,
+                        false,
+                    )
+                };
+
+            let mut had_host_call = false;
+            let mut retry_fresh = false;
+            let resp_bytes = loop {
+                match worker.msg_rx.recv() {
+                    Ok(WorkerMsg::HostCall { call, reply }) => {
+                        had_host_call = true;
+                        let mut scope = CallScope {
+                            slug: &active.slug,
+                            permissions: &active.permissions,
+                            views_dir: active.views_dir.as_deref(),
+                            view_engine: &active.view_engine,
+                            sse_chunks: std::mem::take(&mut active.sse_chunks),
+                        };
+                        // Safety: `bridge_ptr` points to the live `WasmHostBridge`
+                        // on this caller's `dispatch()` stack frame.
+                        let bridge = unsafe { &mut *active.bridge_ptr };
+                        let resp = dispatch_host_call(call, &mut scope, bridge);
+                        active.sse_chunks = scope.sse_chunks;
+                        let _ = reply.send(resp);
+                    }
+                    Ok(WorkerMsg::Response(bytes)) => {
+                        Self::return_warm_script_worker(loaded, worker);
+                        break bytes;
+                    }
+                    Ok(WorkerMsg::Exited {
+                        exit_code,
+                        response_buf,
+                        stdout_log,
+                        stderr_log,
+                        trap_err,
+                    }) => {
+                        if !stdout_log.is_empty() {
+                            tracing::debug!(ext = %loaded.slug, %handler, stdout = %stdout_log, "WASM script stdout");
+                        }
+                        if !stderr_log.is_empty() {
+                            tracing::warn!(ext = %loaded.slug, %handler, stderr = %stderr_log, "WASM script stderr");
+                        }
+                        if let Some(err) = trap_err
+                            && exit_code != Some(0)
+                        {
+                            let exit_note = exit_code
+                                .map(|c| format!(" (exit_code={c})"))
+                                .unwrap_or_default();
+                            let diag = if !stderr_log.is_empty() {
+                                format!(" | stderr: {stderr_log}")
+                            } else if !stdout_log.is_empty() {
+                                format!(" | stdout: {stdout_log}")
+                            } else {
+                                String::new()
+                            };
+                            return Err(format!(
+                                "extension '{}' handler '{handler}' trapped{exit_note}: {err}{diag}",
+                                loaded.slug
+                            ));
+                        }
+                        if response_buf.is_empty() {
+                            let diag = if !stderr_log.is_empty() {
+                                stderr_log
+                            } else {
+                                stdout_log
+                            };
+                            return Err(format!(
+                                "extension '{}' handler '{handler}' wrote no /wprs/response (output: {diag})",
+                                loaded.slug
+                            ));
+                        }
+                        break response_buf;
+                    }
+                    Err(_) => {
+                        if from_pool && !had_host_call && !retried_dead_pool {
+                            retried_dead_pool = true;
+                            retry_fresh = true;
+                            break Vec::new();
+                        }
+                        return Err(format!(
+                            "extension '{}' handler '{handler}' worker exited unexpectedly",
+                            loaded.slug
+                        ));
+                    }
+                }
+            };
+
+            if retry_fresh {
+                continue;
+            }
+
+            if resp_bytes.is_empty() {
+                return Err(format!(
+                    "extension '{}' handler '{handler}' wrote empty /wprs/response",
+                    loaded.slug
+                ));
+            }
+
+            check_json_depth(&resp_bytes, MAX_JSON_DEPTH)
+                .map_err(|e| format!("decode script response from '{}': {e}", loaded.slug))?;
+            let resp: DispatchResponse = serde_json::from_slice(&resp_bytes)
+                .map_err(|e| format!("decode script response from '{}': {e}", loaded.slug))?;
+
+            if !resp.ok {
+                return Err(resp.error.unwrap_or_else(|| {
+                    format!("extension '{}' handler '{handler}' failed", loaded.slug)
+                }));
+            }
+
+            return Ok(DispatchOutput {
+                data: resp.data,
+                sse_chunks: active.sse_chunks,
+            });
+        }
+    }
+
     fn read_script_manifest(
         &self,
         script: &WasiScriptArtifact,
         slug: &str,
     ) -> Result<GuestManifest, String> {
-        let mut files = (*script.script_files).clone();
-        files.insert("request".to_owned(), br#"{"mode":"manifest"}"#.to_vec());
         let mut env = script.env.clone();
         env.push("WPRS_MODE=manifest".to_owned());
 
@@ -965,7 +1427,12 @@ impl WasmRuntime {
                 active: None,
                 in_host_call: false,
                 host_call_count: 0,
-                wasi: WasiState::for_command(script.args.clone(), env, files),
+                wasi: WasiState::for_command(
+                    script.args.clone(),
+                    env,
+                    Arc::clone(&script.script_files),
+                    br#"{"mode":"manifest"}"#.to_vec(),
+                ),
             },
         );
         store.limiter(|s| &mut s.limits);
@@ -1780,6 +2247,28 @@ fn execute_host_call_inner(caller: &mut Caller<'_, StoreState>, req_bytes: &[u8]
             let extra_fuel = io_extra_fuel(&call);
             if extra_fuel > 0 && !consume_fuel(caller, extra_fuel) {
                 return HostResponse::err("host_call fuel budget exhausted");
+            }
+            if let Some(msg_tx) = caller
+                .data()
+                .wasi
+                .vfs
+                .as_ref()
+                .and_then(|v| v.worker.as_ref())
+                .map(|w| w.msg_tx.clone())
+            {
+                let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+                if msg_tx
+                    .send(WorkerMsg::HostCall {
+                        call,
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    return HostResponse::err("host_call channel closed");
+                }
+                return reply_rx
+                    .recv()
+                    .unwrap_or_else(|_| HostResponse::err("host_call reply dropped"));
             }
             if let Some(mut active) = caller.data_mut().active.take() {
                 let mut scope = CallScope {

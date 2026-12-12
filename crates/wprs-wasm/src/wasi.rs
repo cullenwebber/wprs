@@ -20,6 +20,7 @@
 
 use crate::engine::{StoreState, consume_fuel, execute_host_call_slice};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use wasmtime::{Caller, Linker, Memory};
 
@@ -89,7 +90,7 @@ const VFS_PREOPEN_NAME: &[u8] = b"/wprs";
 
 enum OpenVfd {
     ReadOnly {
-        data: Vec<u8>,
+        data: Arc<[u8]>,
         cursor: usize,
     },
     ResponseWriter,
@@ -100,24 +101,81 @@ enum OpenVfd {
     },
 }
 
+/// Command sent from a caller thread to a warm WASI script worker thread.
+pub(crate) enum WorkerCmd {
+    Dispatch { req_bytes: Vec<u8>, fuel: u64 },
+    Shutdown,
+}
+
+/// Message sent from a warm WASI script worker thread back to the active caller thread.
+pub(crate) enum WorkerMsg {
+    HostCall {
+        call: crate::abi::HostCall,
+        reply: std::sync::mpsc::SyncSender<crate::abi::HostResponse>,
+    },
+    Response(Vec<u8>),
+    Exited {
+        exit_code: Option<i32>,
+        response_buf: Vec<u8>,
+        stdout_log: String,
+        stderr_log: String,
+        trap_err: Option<String>,
+    },
+}
+
+/// Persistent worker-loop channel attached to a warm WASI script store.
+pub(crate) struct ScriptWorkerLink {
+    pub(crate) cmd_rx: std::sync::mpsc::Receiver<WorkerCmd>,
+    pub(crate) msg_tx: std::sync::mpsc::Sender<WorkerMsg>,
+    pub(crate) sent_response: bool,
+    pub(crate) max_memory_bytes: usize,
+}
+
 /// Strictly in-memory virtual filesystem mounted at `/wprs` (`fd = 3`) for WASI
 /// Command (`_start`) interpreters such as PHP-in-WASM.
 pub(crate) struct VirtualFs {
-    /// Read-only relative path (e.g. `"bootstrap.php"`, `"request"`) -> bytes.
-    files: BTreeMap<String, Vec<u8>>,
+    /// Immutable script bytes shared across invocations.
+    files: Arc<BTreeMap<String, Arc<[u8]>>>,
+    request: Arc<[u8]>,
     /// Bytes written by the guest into `/wprs/response`.
     pub(crate) response_buf: Vec<u8>,
     open_fds: BTreeMap<i32, OpenVfd>,
     next_fd: i32,
+    pub(crate) worker: Option<ScriptWorkerLink>,
 }
 
 impl VirtualFs {
-    pub(crate) fn new(files: BTreeMap<String, Vec<u8>>) -> Self {
+    fn file(&self, path: &str) -> Option<&Arc<[u8]>> {
+        if path == "request" {
+            Some(&self.request)
+        } else {
+            self.files.get(path)
+        }
+    }
+
+    pub(crate) fn new(files: Arc<BTreeMap<String, Arc<[u8]>>>, request: Vec<u8>) -> Self {
         Self {
             files,
+            request: request.into(),
             response_buf: Vec::new(),
             open_fds: BTreeMap::new(),
             next_fd: VFS_PREOPEN_FD + 1,
+            worker: None,
+        }
+    }
+
+    pub(crate) fn new_worker(
+        files: Arc<BTreeMap<String, Arc<[u8]>>>,
+        request: Vec<u8>,
+        worker: ScriptWorkerLink,
+    ) -> Self {
+        Self {
+            files,
+            request: request.into(),
+            response_buf: Vec::new(),
+            open_fds: BTreeMap::new(),
+            next_fd: VFS_PREOPEN_FD + 1,
+            worker: Some(worker),
         }
     }
 
@@ -181,7 +239,8 @@ impl WasiState {
     pub(crate) fn for_command(
         args: Vec<String>,
         env: Vec<String>,
-        files: BTreeMap<String, Vec<u8>>,
+        files: Arc<BTreeMap<String, Arc<[u8]>>>,
+        request: Vec<u8>,
     ) -> Self {
         Self {
             monotonic_origin: Instant::now(),
@@ -190,7 +249,25 @@ impl WasiState {
             exit_code: None,
             args,
             env,
-            vfs: Some(VirtualFs::new(files)),
+            vfs: Some(VirtualFs::new(files, request)),
+        }
+    }
+
+    pub(crate) fn for_command_worker(
+        args: Vec<String>,
+        env: Vec<String>,
+        files: Arc<BTreeMap<String, Arc<[u8]>>>,
+        request: Vec<u8>,
+        worker: ScriptWorkerLink,
+    ) -> Self {
+        Self {
+            monotonic_origin: Instant::now(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            exit_code: None,
+            args,
+            env,
+            vfs: Some(VirtualFs::new_worker(files, request, worker)),
         }
     }
 
@@ -801,8 +878,15 @@ pub(crate) fn link_wasi_preview1(linker: &mut Linker<StoreState>) -> Result<(), 
                     return ESUCCESS;
                 }
                 if let Some(vfs) = caller.data_mut().wasi.vfs.as_mut()
-                    && vfs.open_fds.remove(&fd).is_some()
+                    && let Some(closed) = vfs.open_fds.remove(&fd)
                 {
+                    if matches!(closed, OpenVfd::ResponseWriter)
+                        && let Some(worker) = vfs.worker.as_mut()
+                    {
+                        let resp = std::mem::take(&mut vfs.response_buf);
+                        worker.sent_response = true;
+                        let _ = worker.msg_tx.send(WorkerMsg::Response(resp));
+                    }
                     return ESUCCESS;
                 }
                 EBADF
@@ -1038,9 +1122,10 @@ pub(crate) fn link_wasi_preview1(linker: &mut Linker<StoreState>) -> Result<(), 
                         Some((FILETYPE_REGULAR_FILE, vfs.response_buf.len() as u64, 100u64))
                     } else if rel == "host_call" {
                         Some((FILETYPE_REGULAR_FILE, 0u64, 101u64))
+                    } else if rel == "next_request" && vfs.worker.is_some() {
+                        Some((FILETYPE_REGULAR_FILE, 0u64, 102u64))
                     } else {
-                        vfs.files
-                            .get(&rel)
+                        vfs.file(&rel)
                             .map(|b| (FILETYPE_REGULAR_FILE, b.len() as u64, 200u64))
                     }
                 };
@@ -1079,6 +1164,62 @@ pub(crate) fn link_wasi_preview1(linker: &mut Linker<StoreState>) -> Result<(), 
                 let wants_write = ((fs_rights_base as u64) & RIGHT_FD_WRITE) != 0
                     || (oflags & (OFLAGS_CREAT | OFLAGS_TRUNC)) != 0;
 
+                if rel == "next_request" {
+                    if wants_write {
+                        return EROFS;
+                    }
+                    let over_mem = {
+                        let Some(vfs) = caller.data().wasi.vfs.as_ref() else {
+                            return EBADF;
+                        };
+                        let Some(worker) = vfs.worker.as_ref() else {
+                            return ENOENT;
+                        };
+                        mem.data_size(&caller) > worker.max_memory_bytes
+                    };
+                    let next_cmd = if over_mem {
+                        WorkerCmd::Shutdown
+                    } else {
+                        // Block on the worker channel until the next dispatch or shutdown arrives.
+                        let vfs = caller.data_mut().wasi.vfs.as_mut().unwrap();
+                        let worker = vfs.worker.as_mut().unwrap();
+                        worker.cmd_rx.recv().unwrap_or(WorkerCmd::Shutdown)
+                    };
+                    let data: Arc<[u8]> = match next_cmd {
+                        WorkerCmd::Dispatch { req_bytes, fuel } => {
+                            let state = caller.data_mut();
+                            state.host_call_count = 0;
+                            state.in_host_call = false;
+                            state.wasi.reset_for_reuse();
+                            let vfs = state.wasi.vfs.as_mut().unwrap();
+                            vfs.response_buf.clear();
+                            if let Some(worker) = vfs.worker.as_mut() {
+                                worker.sent_response = false;
+                            }
+                            let arc: Arc<[u8]> = req_bytes.into();
+                            vfs.request = Arc::clone(&arc);
+                            let _ = caller.set_fuel(fuel);
+                            arc
+                        }
+                        WorkerCmd::Shutdown => Arc::from([]),
+                    };
+                    let new_fd = {
+                        let vfs = caller.data_mut().wasi.vfs.as_mut().unwrap();
+                        if vfs.open_fds.len() >= MAX_OPEN_VFDS {
+                            return EMFILE;
+                        }
+                        let fd = vfs.next_fd;
+                        vfs.next_fd += 1;
+                        vfs.open_fds
+                            .insert(fd, OpenVfd::ReadOnly { data, cursor: 0 });
+                        fd
+                    };
+                    if write_u32(&mut caller, &mem, opened_fd_ptr, new_fd as u32).is_err() {
+                        return EFAULT;
+                    }
+                    return ESUCCESS;
+                }
+
                 let opened = {
                     let vfs = caller.data_mut().wasi.vfs.as_mut().unwrap();
                     if vfs.open_fds.len() >= MAX_OPEN_VFDS {
@@ -1103,7 +1244,7 @@ pub(crate) fn link_wasi_preview1(linker: &mut Linker<StoreState>) -> Result<(), 
                             },
                         );
                         Ok(fd)
-                    } else if let Some(data) = vfs.files.get(&rel).cloned() {
+                    } else if let Some(data) = vfs.file(&rel).cloned() {
                         if wants_write {
                             Err(EROFS)
                         } else {
