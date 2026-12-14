@@ -59,6 +59,22 @@ pub struct CsvImportReport {
     pub errors: Vec<String>,
 }
 
+fn csv_published(status: &str) -> &'static str {
+    match status {
+        "publish" => "1",
+        "private" => "-1",
+        _ => "0",
+    }
+}
+
+fn csv_in_stock(status: &str) -> &'static str {
+    match status {
+        "instock" => "1",
+        "onbackorder" => "backorder",
+        _ => "0",
+    }
+}
+
 /// Export all non-trashed products (including variations, tags, tax/shipping classes,
 /// upsells, cross-sells, and attributes) to a WooCommerce-compatible UTF-8 CSV (with BOM for Excel).
 pub fn export_products_csv<C: PluginHost>(cx: &mut C) -> Result<Vec<u8>, String> {
@@ -168,17 +184,12 @@ pub fn export_products_csv<C: PluginHost>(cx: &mut C) -> Result<Vec<u8>, String>
             p.product_type.as_str().to_owned(),
             p.sku.clone(),
             p.name.clone(),
-            if p.status == "publish" { "1" } else { "0" }.to_owned(),
+            csv_published(&p.status).to_owned(),
             if p.featured { "1" } else { "0" }.to_owned(),
             p.catalog_visibility.clone(),
             p.short_description.clone(),
             p.description.clone(),
-            if p.stock_status == "instock" {
-                "1"
-            } else {
-                "0"
-            }
-            .to_owned(),
+            csv_in_stock(&p.stock_status).to_owned(),
             if p.manage_stock {
                 p.stock_quantity.to_string()
             } else {
@@ -251,17 +262,12 @@ pub fn export_products_csv<C: PluginHost>(cx: &mut C) -> Result<Vec<u8>, String>
                     "variation".to_owned(),
                     v.sku.clone(),
                     vname,
-                    if v.status == "publish" { "1" } else { "0" }.to_owned(),
+                    csv_published(&v.status).to_owned(),
                     "0".to_owned(),
                     String::new(),
                     String::new(),
                     String::new(),
-                    if v.stock_status == "instock" {
-                        "1"
-                    } else {
-                        "0"
-                    }
-                    .to_owned(),
+                    csv_in_stock(&v.stock_status).to_owned(),
                     if v.manage_stock {
                         v.stock_quantity.to_string()
                     } else {
