@@ -221,18 +221,20 @@ fn parse_plural_forms_header(header: &str) -> (usize, Option<String>) {
     let mut nplurals = 2usize;
     let mut expr = None;
     for part in header.split(';') {
-        let part = part.trim();
-        if let Some(rest) = part.strip_prefix("nplurals=") {
-            if let Ok(n) = rest.trim().parse::<usize>()
-                && n > 0
-            {
-                nplurals = n;
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "nplurals" => {
+                if let Ok(n) = value.parse::<usize>()
+                    && n > 0
+                {
+                    nplurals = n;
+                }
             }
-        } else if let Some(rest) = part.strip_prefix("plural=") {
-            let cleaned = rest.trim();
-            if !cleaned.is_empty() {
-                expr = Some(cleaned.to_owned());
-            }
+            "plural" if !value.is_empty() => expr = Some(value.to_owned()),
+            _ => {}
         }
     }
     (nplurals, expr)
