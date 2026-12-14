@@ -182,18 +182,17 @@ impl PoCatalog {
     }
 
     fn nplurals(&self) -> usize {
-        if let Some(pf) = self.header("Plural-Forms")
-            && let Some(pos) = pf.find("nplurals=")
-        {
-            let rest = &pf[pos + 9..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(n) = digits.parse::<usize>()
-                && n >= 1
-            {
-                return n;
-            }
-        }
-        2
+        self.header("Plural-Forms")
+            .and_then(|header| {
+                header.split(';').find_map(|part| {
+                    let (key, value) = part.split_once('=')?;
+                    if key.trim() != "nplurals" {
+                        return None;
+                    }
+                    value.trim().parse::<usize>().ok().filter(|&n| n > 0)
+                })
+            })
+            .unwrap_or(2)
     }
 }
 
@@ -471,8 +470,7 @@ fn serialize_po(catalog: &PoCatalog, include_location: bool) -> String {
             let n = catalog
                 .nplurals()
                 .saturating_sub(1)
-                .max(entry.plural_translations.len())
-                .max(1);
+                .max(entry.plural_translations.len());
             for i in 0..n {
                 let val = entry
                     .plural_translations
@@ -1846,6 +1844,18 @@ fn update_po(quiet: bool, args: &[String]) -> Result<(), Halt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serialized_plural_slots_follow_the_catalog_header() {
+        let mut catalog = parse_po("msgid \"item\"\nmsgid_plural \"items\"\nmsgstr[0] \"件\"\n");
+        catalog.set_header("Plural-Forms", "nplurals=1; plural=0;".into());
+        let single = serialize_po(&catalog, true);
+        assert!(single.contains("msgstr[0] \"件\""));
+        assert!(!single.contains("msgstr[1]"));
+
+        catalog.set_header("Plural-Forms", "nplurals = 3; plural = n % 3;".into());
+        assert!(serialize_po(&catalog, true).contains("msgstr[2] \"\""));
+    }
 
     #[test]
     fn parses_adjacent_po_entries() {

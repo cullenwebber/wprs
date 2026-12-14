@@ -32,6 +32,21 @@ mod tests {
     }
 
     #[test]
+    fn spaced_plural_assignments_select_all_translated_forms() {
+        let mo = build_mo(&[
+            (
+                b"",
+                b"Plural-Forms: nplurals = 3; plural = n == 1 ? 0 : n == 2 ? 1 : 2;\n",
+            ),
+            (b"item\0items", b"one\0two\0many"),
+        ]);
+        let catalog = MoCatalog::from_bytes(&mo).unwrap();
+        assert_eq!(catalog.translate_plural("item", "items", 1, None), "one");
+        assert_eq!(catalog.translate_plural("item", "items", 2, None), "two");
+        assert_eq!(catalog.translate_plural("item", "items", 5, None), "many");
+    }
+
+    #[test]
     fn bcp47_formatting() {
         assert_eq!(locale_to_bcp47(""), "en-US");
         assert_eq!(locale_to_bcp47("en_US"), "en-US");
