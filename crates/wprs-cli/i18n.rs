@@ -1182,28 +1182,28 @@ fn read_quoted_literal(bytes: &[u8], start: usize) -> Option<(String, usize)> {
         return None;
     }
     let mut i = start + 1;
-    let mut out = String::new();
+    let mut out = Vec::new();
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' && i + 1 < bytes.len() {
             let next = bytes[i + 1];
             if quote == b'\'' {
                 if next == b'\'' || next == b'\\' {
-                    out.push(next as char);
+                    out.push(next);
                 } else {
-                    out.push('\\');
-                    out.push(next as char);
+                    out.push(b'\\');
+                    out.push(next);
                 }
             } else {
                 match next {
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'"' => out.push(b'"'),
+                    b'\\' => out.push(b'\\'),
                     other => {
-                        out.push('\\');
-                        out.push(other as char);
+                        out.push(b'\\');
+                        out.push(other);
                     }
                 }
             }
@@ -1211,18 +1211,10 @@ fn read_quoted_literal(bytes: &[u8], start: usize) -> Option<(String, usize)> {
             continue;
         }
         if b == quote {
-            return Some((out, i + 1));
+            return Some((String::from_utf8(out).ok()?, i + 1));
         }
-        // Decode UTF-8 char
-        let ch = std::str::from_utf8(&bytes[i..])
-            .ok()
-            .and_then(|s| s.chars().next());
-        if let Some(c) = ch {
-            out.push(c);
-            i += c.len_utf8();
-        } else {
-            i += 1;
-        }
+        out.push(b);
+        i += 1;
     }
     None
 }
@@ -1959,5 +1951,23 @@ msgstr "Ouvrir"
         assert!(purged.entries.is_empty());
         assert_eq!(fs::read(&mo).unwrap(), generate_mo(&purged));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn extract_unicode_literals_after_a_backslash() {
+        let mut entries = Vec::new();
+        extract_calls_from_source(
+            r#"__('C:\資料\手順', 'demo');
+               _x("C:\école", "path", "demo");"#,
+            "menu.php",
+            Some("demo"),
+            &mut entries,
+            &mut HashMap::new(),
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].original, r"C:\資料\手順");
+        assert_eq!(entries[1].original, r"C:\école");
+        assert_eq!(entries[1].context.as_deref(), Some("path"));
+        assert_eq!(entries[1].references, [("menu.php".into(), Some(2))]);
     }
 }
