@@ -1803,11 +1803,16 @@ fn update_po(quiet: bool, args: &[String]) -> Result<(), Halt> {
         let mut po = parse_po(&po_content);
 
         // Merge::ADD | Merge::REMOVE | COMMENTS_THEIRS | EXTRACTED_COMMENTS_THEIRS | REFERENCES_THEIRS
-        let pot_map: HashMap<String, &PoEntry> = pot.entries.iter().map(|e| (e.id(), e)).collect();
+        let pot_map: HashMap<String, &PoEntry> = pot
+            .entries
+            .iter()
+            .filter(|e| !e.disabled)
+            .map(|e| (e.id(), e))
+            .collect();
         let mut merged_entries: Vec<PoEntry> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
-        for mut existing in po.entries {
+        for mut existing in po.entries.into_iter().filter(|entry| !entry.disabled) {
             let id = existing.id();
             if let Some(pot_entry) = pot_map.get(&id) {
                 existing.references = pot_entry.references.clone();
@@ -1822,7 +1827,7 @@ fn update_po(quiet: bool, args: &[String]) -> Result<(), Halt> {
         }
         for pot_entry in &pot.entries {
             let id = pot_entry.id();
-            if !seen.contains(&id) {
+            if !pot_entry.disabled && seen.insert(id) {
                 merged_entries.push(pot_entry.clone());
             }
         }
@@ -1864,6 +1869,37 @@ mod tests {
         assert_eq!(compact.entries.len(), 5);
         assert_eq!(serialize_po(&compact, true), serialize_po(&spaced, true));
         assert_eq!(generate_mo(&compact), generate_mo(&spaced));
+    }
+
+    #[test]
+    fn update_po_adds_active_strings_even_if_an_obsolete_entry_matches() {
+        let dir = std::env::temp_dir().join(format!("wprs-update-po-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let pot = dir.join("demo.pot");
+        let po = dir.join("fr.po");
+        fs::write(
+            &pot,
+            "#: menu.php:7\nmsgid \"Save\"\nmsgstr \"\"\n\n#~ msgid \"Old\"\n#~ msgstr \"\"\n",
+        )
+        .unwrap();
+        fs::write(
+            &po,
+            "#~ msgid \"Save\"\n#~ msgstr \"Ancien\"\n\nmsgid \"Old\"\nmsgstr \"Vieux\"\n",
+        )
+        .unwrap();
+        let args = [
+            pot.to_str().unwrap().to_owned(),
+            po.to_str().unwrap().to_owned(),
+        ];
+        update_po(true, &args).unwrap();
+        let updated = parse_po(&fs::read_to_string(po).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(updated.entries.len(), 1);
+        let entry = &updated.entries[0];
+        assert!(!entry.disabled);
+        assert_eq!(entry.original, "Save");
+        assert!(entry.translation.is_empty());
+        assert_eq!(entry.references, [("menu.php".into(), Some(7))]);
     }
 
     #[test]
