@@ -1024,12 +1024,19 @@ fn make_json(quiet: bool, args: &[String], assoc: &Assoc) -> Result<(), Halt> {
             result_count += 1;
         }
 
-        if purge && all_json_written {
+        if purge && all_json_written && (map.is_none() || !grouped.is_empty()) {
             catalog.entries.retain(|entry| {
                 if entry.references.is_empty() {
                     return true;
                 }
-                entry.references.iter().any(|(f, _)| !f.ends_with(".js"))
+                entry.references.iter().any(|(file, _)| {
+                    !file.ends_with(".js")
+                        || map.as_ref().is_some_and(|mapping| {
+                            mapping.get(file).is_none_or(|targets| {
+                                targets.iter().all(|target| !target.ends_with(".js"))
+                            })
+                        })
+                })
             });
             let updated_po = serialize_po(&catalog, true);
             if fs::write(&file, updated_po).is_err() {
@@ -1916,6 +1923,50 @@ msgstr[1] "%d elements"
         let jed = generate_jed_json(&cat, &js_entries, "build/app.js", false);
         assert!(jed.contains("\"Save\":[\"Enregistrer\"]"));
         assert!(jed.contains("\"source\":\"build\\/app.js\""));
+    }
+
+    #[test]
+    fn make_json_only_purges_fully_mapped_js_entries() {
+        let dir = std::env::temp_dir().join(format!("wprs-use-map-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let po = dir.join("fr.po");
+        fs::write(
+            &po,
+            r#"#: a.js:1
+msgid "Open"
+msgstr "Ouvrir"
+
+#: b.js:2
+msgid "Close"
+msgstr "Fermer"
+
+#: a.js:3 b.js:4
+msgid "Save"
+msgstr "Enregistrer"
+
+#: c.js:5
+msgid "Edit"
+msgstr "Modifier"
+"#,
+        )
+        .unwrap();
+        let mut assoc = Assoc::default();
+        assoc.set(
+            "use-map",
+            crate::Arg::Str(r#"{"a.js":"bundle.js","c.js":"style.css"}"#.into()),
+        );
+        make_json(true, &[po.to_str().unwrap().to_owned()], &assoc).unwrap();
+        let hash = wprs_admin::admin_extras::md5_hex(b"bundle.js");
+        let json = fs::read_to_string(dir.join(format!("fr-{hash}.json"))).unwrap();
+        let kept = parse_po(&fs::read_to_string(po).unwrap());
+        let mo = fs::read(dir.join("fr.mo")).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(json.contains("Ouvrir") && json.contains("Enregistrer"));
+        assert_eq!(
+            kept.entries.iter().map(PoEntry::id).collect::<Vec<_>>(),
+            ["Close", "Save", "Edit"]
+        );
+        assert_eq!(mo, generate_mo(&kept));
     }
 
     #[test]
