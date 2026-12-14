@@ -1206,6 +1206,34 @@ mod tests {
     }
 
     #[test]
+    fn csv_round_trip_preserves_private_and_backordered_products_and_variations() {
+        let mut source = SqliteTestCtx::new();
+        WprsCommercePlugin.activate(&mut source);
+        WprsCommercePlugin.load(&mut source);
+        let csv = "Type,SKU,Name,Parent,Published,In stock?\n\
+            variable,BAG,Bag,,-1,backorder\n\
+            variation,BAG-S,Small bag,BAG,-1,backorder\n";
+        let report = csv_io::import_products_csv(&mut source, csv, true).unwrap();
+        assert_eq!(report.created, 2);
+        let exported =
+            String::from_utf8(csv_io::export_products_csv(&mut source).unwrap()).unwrap();
+
+        let mut target = SqliteTestCtx::new();
+        WprsCommercePlugin.activate(&mut target);
+        WprsCommercePlugin.load(&mut target);
+        let report = csv_io::import_products_csv(&mut target, &exported, true).unwrap();
+        assert_eq!(report.created, 2);
+        let products =
+            catalog::list_products(&mut target, &catalog::ProductFilter::default()).unwrap();
+        let bag = products.products.iter().find(|p| p.sku == "BAG").unwrap();
+        assert_eq!(bag.status, "private");
+        assert_eq!(bag.stock_status, "onbackorder");
+        let variations = catalog::list_variations(&mut target, bag.id).unwrap();
+        assert_eq!(variations[0].status, "private");
+        assert_eq!(variations[0].stock_status, "onbackorder");
+    }
+
+    #[test]
     fn full_parity_tags_attrs_shipping_classes_multi_class_tax_variation_csv_and_relations() {
         let mut cx = SqliteTestCtx::new();
         let plugin = WprsCommercePlugin;
