@@ -31,6 +31,7 @@ fn php_empty(value: &str) -> bool {
 
 /// The lines of the file, each with its line ending removed.
 fn lines(raw: &[u8]) -> Vec<&[u8]> {
+    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
     let mut out: Vec<&[u8]> = raw
         .split(|&b| b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -370,4 +371,24 @@ fn import_one(
 /// PHP trim()'s default characters.
 fn php_trim(value: &str) -> &str {
     value.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0B'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_readers_strip_only_the_initial_utf8_bom() {
+        for header in ["user_login", "\"user_login\""] {
+            let csv = format!(
+                "\u{feff}{header},user_email,display_name\r\nalice,alice@example.test,\u{feff}Alice\r\n"
+            );
+            for read in [csv_records, stdin_records] {
+                let records = read(csv.as_bytes()).unwrap();
+                assert_eq!(records.len(), 1);
+                assert_eq!(get(&records[0], "user_login"), Some("alice"));
+                assert_eq!(get(&records[0], "display_name"), Some("\u{feff}Alice"));
+            }
+        }
+    }
 }
