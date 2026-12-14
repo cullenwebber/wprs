@@ -316,6 +316,21 @@ fn csv_col(header_map: &HashMap<String, usize>, row: &[String], names: &[&str]) 
     String::new()
 }
 
+fn csv_weight_grams(headers: &HashMap<String, usize>, row: &[String]) -> Option<i32> {
+    if headers.contains_key("weight (g)") || !headers.contains_key("weight (kg)") {
+        return csv_col(headers, row, &["weight (g)", "weight"])
+            .parse()
+            .ok();
+    }
+    let kg = csv_col(headers, row, &["weight (kg)"])
+        .parse::<f64>()
+        .ok()?;
+    let grams = (kg * 1000.0).round();
+    (0.0..=f64::from(i32::MAX))
+        .contains(&grams)
+        .then_some(grams as i32)
+}
+
 fn resolve_product_ref<C: PluginHost>(
     cx: &mut C,
     raw: &str,
@@ -508,8 +523,7 @@ pub fn import_products_csv<C: PluginHost>(
                 _ => "no".into(),
             };
         }
-        let wt = col(&["weight (g)", "weight (kg)", "weight"]);
-        if let Ok(g) = wt.parse::<i32>() {
+        if let Some(g) = csv_weight_grams(&header_map, row) {
             prod.weight_grams = g;
         }
         let virt = col(&["virtual"]);
@@ -768,9 +782,7 @@ pub fn import_products_csv<C: PluginHost>(
                 _ => "instock".into(),
             }
         };
-        let weight_grams = col(&["weight (g)", "weight (kg)", "weight"])
-            .parse::<i32>()
-            .unwrap_or(0);
+        let weight_grams = csv_weight_grams(&header_map, row).unwrap_or(0);
         let image_url = col(&["images", "image_url"])
             .split(',')
             .map(str::trim)

@@ -1066,6 +1066,33 @@ mod tests {
     }
 
     #[test]
+    fn csv_import_converts_kilograms_for_products_and_variations() {
+        let mut cx = SqliteTestCtx::new();
+        WprsCommercePlugin.activate(&mut cx);
+        WprsCommercePlugin.load(&mut cx);
+        let csv = "Type,SKU,Name,Parent,Weight (kg)\n\
+            variable,BAG,Bag,,2\n\
+            variation,BAG-S,Small bag,BAG,0.375\n";
+        let report = csv_io::import_products_csv(&mut cx, csv, true).unwrap();
+        assert_eq!(report.created, 2);
+        let products = catalog::list_products(&mut cx, &catalog::ProductFilter::default()).unwrap();
+        let bag = products.products.iter().find(|p| p.sku == "BAG").unwrap();
+        assert_eq!(bag.weight_grams, 2000);
+        let variations = catalog::list_variations(&mut cx, bag.id).unwrap();
+        assert_eq!(variations[0].weight_grams, 375);
+
+        let invalid = "SKU,Name,Weight (kg)\nBAG,Bag,NaN\n";
+        csv_io::import_products_csv(&mut cx, invalid, true).unwrap();
+        let unchanged = catalog::get_product(&mut cx, bag.id).unwrap().unwrap();
+        assert_eq!(unchanged.weight_grams, 2000);
+
+        let update = "SKU,Name,Weight (g)\nBAG,Bag,750\n";
+        csv_io::import_products_csv(&mut cx, update, true).unwrap();
+        let updated = catalog::get_product(&mut cx, bag.id).unwrap().unwrap();
+        assert_eq!(updated.weight_grams, 750);
+    }
+
+    #[test]
     fn csv_import_export_digital_downloads_and_gutenberg_blocks() {
         let mut cx = SqliteTestCtx::new();
         WprsCommercePlugin.activate(&mut cx);
