@@ -521,7 +521,12 @@ pub fn build(
     );
     admin.scripts.add_inline_script("wp-edit-post", &init, true);
     if option_bytes(ctx, "page_for_posts")? == id.to_string().as_bytes() {
-        return unsupported("the posts page notice");
+        // _wp_block_editor_posts_page_notice().
+        admin.scripts.add_inline_script(
+            "wp-notices",
+            "wp.data.dispatch( \"core/notices\" ).createWarningNotice( \"You are currently editing the page that shows your latest posts.\", { isDismissible: false } )",
+            true,
+        );
     }
     body(ctx, admin, ty, post)
 }
