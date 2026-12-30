@@ -2445,10 +2445,27 @@ fn excerpt_render_inner_blocks<C: FeedContext>(
 
 fn close_comments_cb<C: FeedContext>(ctx: &mut C, a: &[Value]) -> Result<Value, FeedError> {
     let open = a.first().cloned().unwrap_or(Value::Bool(false));
-    if !open.to_bool() || !wprs_options::get(ctx, "close_comments_for_old_posts", None)?.to_bool() {
+    let close_old = wprs_options::get(ctx, "close_comments_for_old_posts", None)?;
+    if !open.to_bool() || !close_old.to_bool() {
         return Ok(open);
     }
-    unsupported("closing comments on old posts")
+    let days_old = wprs_options::get(ctx, "close_comments_days_old", None)?;
+    let id = a.get(1).map_or(0, Value::to_int);
+    let Some(post) = wprs_query::cache::get_post(ctx, id)? else {
+        return Ok(open);
+    };
+    let now = ctx.query_time()?;
+    Ok(wprs_model::comment_api::close_comments_for_old_post(
+        ctx,
+        open,
+        &wprs_model::comment_api::CloseCheckPost {
+            post_type: &field(&post, "post_type"),
+            post_date_gmt: &field(&post, "post_date_gmt"),
+        },
+        &close_old,
+        &days_old,
+        now,
+    ))
 }
 
 /// default-filters.php registrations used by the feed, in pinned order.
@@ -2966,6 +2983,14 @@ pub fn register_defaults<C: FeedContext + 'static>(registry: &mut Registry<C>) {
     add(
         registry,
         "comments_open",
+        "_close_comments_for_old_post",
+        10,
+        2,
+        close_comments_cb::<C>,
+    );
+    add(
+        registry,
+        "pings_open",
         "_close_comments_for_old_post",
         10,
         2,

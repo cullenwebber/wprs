@@ -123,6 +123,38 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // "Automatically close comments on old posts" closes old posts and leaves new ones open
+    ctx.check("close_comments_on_old_posts", || async {
+        let mut own = WprsSite::start().await?;
+        own.wp(&[
+            "post",
+            "create",
+            "--post_status=publish",
+            "--post_name=old-post",
+            "--post_title=Old post",
+            "--post_date=2020-01-01 00:00:00",
+            "--comment_status=open",
+        ])?;
+        let mut c = own.client();
+        c.get("/old-post/")
+            .await?
+            .assert_status(200)?
+            .assert_contains("id=\"commentform\"")?;
+        own.wp(&["option", "update", "close_comments_for_old_posts", "1"])?;
+        own.wp(&["option", "update", "close_comments_days_old", "14"])?;
+        own.restart().await?;
+        c.get("/old-post/")
+            .await?
+            .assert_status(200)?
+            .assert_not_contains("id=\"commentform\"")?;
+        c.get("/hello-world/")
+            .await?
+            .assert_status(200)?
+            .assert_contains("id=\"commentform\"")?;
+        Ok(())
+    })
+    .await?;
+
     // 2. Comment submission & display via wp-comments-post.php
     ctx.check("comment_submission_and_display", || async {
         // Admin submits a comment (auto-approved) and verifies it displays on the single post
