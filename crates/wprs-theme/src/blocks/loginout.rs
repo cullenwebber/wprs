@@ -35,7 +35,7 @@ fn bool_attr(block: &Block, name: &str, default: bool) -> bool {
 }
 
 /// `wp_login_url( $redirect )` (`wp-includes/general-template.php`).
-fn login_url<C: ThemeContext>(
+pub(crate) fn login_url<C: ThemeContext>(
     ctx: &mut C,
     siteurl: &[u8],
     redirect: &[u8],

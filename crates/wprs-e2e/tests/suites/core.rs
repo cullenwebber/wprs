@@ -164,6 +164,40 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // "Users must be registered and logged in to comment": visitors get login links
+    ctx.check("comments_require_login", || async {
+        let mut own = WprsSite::start().await?;
+        own.wp(&["option", "update", "comment_registration", "1"])?;
+        own.restart().await?;
+        let login = format!(
+            "{}/wp-login.php?redirect_to={}",
+            own.base_url(),
+            format!("{}/hello-world/", own.base_url())
+                .replace(':', "%3A")
+                .replace('/', "%2F")
+        );
+        own.client()
+            .get("/hello-world/")
+            .await?
+            .assert_status(200)?
+            .assert_contains(&format!(
+                "<p class=\"must-log-in\">You must be <a href=\"{login}\">logged in</a> to post a comment.</p>"
+            ))?
+            .assert_contains(&format!(
+                "<a rel=\"nofollow\" class=\"comment-reply-login\" href=\"{login}\">Log in to Reply</a>"
+            ))?
+            .assert_not_contains("id=\"commentform\"")?;
+        // A logged-in user still gets the form.
+        own.admin_client()
+            .await?
+            .get("/hello-world/")
+            .await?
+            .assert_status(200)?
+            .assert_contains("id=\"commentform\"")?;
+        Ok(())
+    })
+    .await?;
+
     // 3. All 4 shipped themes switching and rendering cleanly
     ctx.check("all_four_shipped_themes", || async {
         let mut a = site.admin_client().await?;

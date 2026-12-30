@@ -2094,55 +2094,70 @@ pub fn reply_link_with<C: ThemeContext>(
         .get(&key("after"))
         .map(Value::to_string_bytes)
         .unwrap_or_else(|| after.to_vec());
-    if ctx.current_user_id() == 0 && option(ctx, "comment_registration")?.to_bool() {
-        return unsupported("comment reply login links");
-    }
-    let id = field(comment, "comment_ID");
-    let author = comment_author(ctx, comment)?;
-    let reply_to = wprs_feeds::i18n::sprintf_str(
-        &String::from_utf8_lossy(&reply_to_tpl_val),
-        &[&String::from_utf8_lossy(&author)],
-    )
-    .into_bytes();
-    let mut data = Vec::new();
-    for (name, value) in [
-        ("commentid", id.clone()),
-        ("postid", post_id(&post).to_string().into_bytes()),
-        (
-            "belowelement",
-            [add_below_val.as_slice(), b"-", &id].concat(),
-        ),
-        ("respondelement", respond_id_val.clone()),
-        ("replyto", reply_to.clone()),
-    ] {
-        data.extend(format!(" data-{name}=\"").as_bytes());
-        data.extend(escaped(ctx, &value)?);
-        data.push(b'"');
-    }
-    let data = wprs_formatting::protocols::trim(&data).to_vec();
-    let href = add_query_arg(
-        ctx,
-        &[
-            (b"replytocom".to_vec(), text(&id)),
-            (b"unapproved".to_vec(), Value::Bool(false)),
-            (b"moderation-hash".to_vec(), Value::Bool(false)),
-        ],
-        &permalink,
-    )?;
-    let link = [
-        b"<a rel=\"nofollow\" class=\"comment-reply-link\" href=\"".as_slice(),
-        &content::esc_url(ctx, &href)?,
-        b"#",
-        &respond_id_val,
-        b"\" ",
-        &data,
-        b" aria-label=\"",
-        &escaped(ctx, &reply_to)?,
-        b"\">",
-        &reply_text_val,
-        b"</a>",
-    ]
-    .concat();
+    let link = if ctx.current_user_id() == 0 && option(ctx, "comment_registration")?.to_bool() {
+        let login_text = reply_args
+            .get(&key("login_text"))
+            .map(Value::to_string_bytes)
+            .unwrap_or_else(|| login_text_default.as_bytes().to_vec());
+        let siteurl = site_url(ctx, b"")?;
+        let redirect = content::get_permalink(ctx, &post)?;
+        let login = crate::loginout::login_url(ctx, &siteurl, &redirect)?;
+        [
+            b"<a rel=\"nofollow\" class=\"comment-reply-login\" href=\"".as_slice(),
+            &content::esc_url(ctx, &login)?,
+            b"\">",
+            &login_text,
+            b"</a>",
+        ]
+        .concat()
+    } else {
+        let id = field(comment, "comment_ID");
+        let author = comment_author(ctx, comment)?;
+        let reply_to = wprs_feeds::i18n::sprintf_str(
+            &String::from_utf8_lossy(&reply_to_tpl_val),
+            &[&String::from_utf8_lossy(&author)],
+        )
+        .into_bytes();
+        let mut data = Vec::new();
+        for (name, value) in [
+            ("commentid", id.clone()),
+            ("postid", post_id(&post).to_string().into_bytes()),
+            (
+                "belowelement",
+                [add_below_val.as_slice(), b"-", &id].concat(),
+            ),
+            ("respondelement", respond_id_val.clone()),
+            ("replyto", reply_to.clone()),
+        ] {
+            data.extend(format!(" data-{name}=\"").as_bytes());
+            data.extend(escaped(ctx, &value)?);
+            data.push(b'"');
+        }
+        let data = wprs_formatting::protocols::trim(&data).to_vec();
+        let href = add_query_arg(
+            ctx,
+            &[
+                (b"replytocom".to_vec(), text(&id)),
+                (b"unapproved".to_vec(), Value::Bool(false)),
+                (b"moderation-hash".to_vec(), Value::Bool(false)),
+            ],
+            &permalink,
+        )?;
+        [
+            b"<a rel=\"nofollow\" class=\"comment-reply-link\" href=\"".as_slice(),
+            &content::esc_url(ctx, &href)?,
+            b"#",
+            &respond_id_val,
+            b"\" ",
+            &data,
+            b" aria-label=\"",
+            &escaped(ctx, &reply_to)?,
+            b"\">",
+            &reply_text_val,
+            b"</a>",
+        ]
+        .concat()
+    };
     let link = [before_val.as_slice(), &link, after_val.as_slice()].concat();
     let filtered = filter(
         ctx,
@@ -3056,7 +3071,19 @@ pub fn comment_form_with<C: ThemeContext>(
         if args_get(&args, "must_log_in").is_some() {
             html.extend(args_bytes(&args, "must_log_in")?);
         } else {
-            return unsupported("comment forms that require login");
+            let permalink = content::get_permalink(ctx, post)?;
+            let permalink = filter_string(ctx, "the_permalink", &permalink, &[Value::Int(id)])?;
+            let siteurl = site_url(ctx, b"")?;
+            let login = crate::loginout::login_url(ctx, &siteurl, &permalink)?;
+            let message = wprs_feeds::i18n::translate(
+                ctx,
+                "You must be <a href=\"%s\">logged in</a> to post a comment.",
+            )?;
+            let message =
+                wprs_feeds::i18n::sprintf_str(&message, &[&String::from_utf8_lossy(&login)]);
+            html.extend(b"<p class=\"must-log-in\">");
+            html.extend(message.as_bytes());
+            html.extend(b"</p>");
         }
         html.extend(capture_action(ctx, "comment_form_must_log_in_after", &[]));
         html.extend(b"\t</div><!-- #respond -->\n\t");
