@@ -68,6 +68,25 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
         .await?;
     page_resp.assert_status(201)?;
 
+    // "For each post in a feed, include: Excerpt" drops the full content from RSS2
+    ctx.check("rss2_feed_with_excerpts", || async {
+        let mut own = WprsSite::start().await?;
+        let mut c = own.client();
+        c.get("/feed/")
+            .await?
+            .assert_status(200)?
+            .assert_contains("<content:encoded>")?;
+        own.wp(&["option", "update", "rss_use_excerpt", "1"])?;
+        own.restart().await?;
+        c.get("/feed/")
+            .await?
+            .assert_status(200)?
+            .assert_contains("<description><![CDATA[Welcome to")?
+            .assert_not_contains("<content:encoded>")?;
+        Ok(())
+    })
+    .await?;
+
     // 1. Core routes: home, single post, page, category, tag, author, date archive, search, 404, pagination
     ctx.check("frontend_routes_and_pagination", || async {
         let mut c = site.client();
