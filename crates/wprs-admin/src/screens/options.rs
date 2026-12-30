@@ -526,6 +526,10 @@ pub fn handle(ctx: &mut Ctx, admin: &mut Admin, request: &mut Request) -> Result
             updates.push((name.as_str(), value, direct));
         }
         for (name, value, direct) in updates {
+            let old_home = match name {
+                "home" => Some(option(ctx, "home")?),
+                _ => None,
+            };
             let changed = if direct {
                 save_option_direct(ctx, name, value)?
             } else {
@@ -533,6 +537,11 @@ pub fn handle(ctx: &mut Ctx, admin: &mut Admin, request: &mut Request) -> Result
             };
             if changed && matches!(name, "page_on_front" | "siteurl" | "home") {
                 super::permalink::flush_rewrite_rules(ctx)?;
+            }
+            if changed && let Some(old) = old_home {
+                let new = option(ctx, "home")?;
+                wprs_options::update_https_migration_required(ctx, &old, &new)
+                    .map_err(|e| e.to_string())?;
             }
             if changed && name == "new_admin_email" {
                 // The add_/update_option_new_admin_email action's default callback.

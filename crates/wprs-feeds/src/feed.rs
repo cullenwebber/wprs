@@ -991,7 +991,7 @@ fn the_content_default_fast<C: FeedContext>(
         {
             return unsupported("attachment content");
         }
-        check_insecure_home(ctx)?;
+        out = replace_insecure_home_url(ctx, out)?;
         out = autop::capital_p_dangit_content(&out);
         let mut state = std::mem::take(&mut ctx.feed_state().shortcodes);
         let sc_res = shortcodes::do_shortcode_with_state(ctx, &out, false, &mut state);
@@ -1181,7 +1181,7 @@ pub fn the_excerpt<C: FeedContext>(ctx: &mut C, excerpt: &[u8]) -> Result<Vec<u8
         let out = chars::convert_chars(&out)?;
         let out = autop::wpautop(&out, true)?;
         let out = autop::shortcode_unautop(ctx, &out)?;
-        check_insecure_home(ctx)?;
+        let out = replace_insecure_home_url(ctx, out)?;
         return crate::media::wp_filter_content_tags(ctx, &out, Some(b"the_excerpt"));
     }
     let out = apply_filters(ctx, "the_excerpt", text(excerpt), &[]);
@@ -2078,10 +2078,18 @@ fn prepend_attachment_cb<C: FeedContext>(ctx: &mut C, a: &[Value]) -> Result<Val
     }
     Ok(text(&arg(a)))
 }
-fn check_insecure_home<C: FeedContext>(ctx: &mut C) -> Result<(), FeedError> {
-    // wp_is_using_https() needs https home and site URLs.
-    let https = option_bytes(ctx, "home")?.starts_with(b"https://")
-        && option_bytes(ctx, "siteurl")?.starts_with(b"https://");
+/// https-migration.php::wp_replace_insecure_home_url.
+fn replace_insecure_home_url<C: FeedContext>(
+    ctx: &mut C,
+    content: Vec<u8>,
+) -> Result<Vec<u8>, FeedError> {
+    // wp_is_using_https() needs https home and site URLs, and both must be on
+    // the same host.
+    let home = option_bytes(ctx, "home")?;
+    let siteurl = option_bytes(ctx, "siteurl")?;
+    let https = home.starts_with(b"https://")
+        && siteurl.starts_with(b"https://")
+        && url_host(&home) == url_host(&siteurl);
     let default_should = if https {
         wprs_options::get(ctx, "https_migration_required", None)?.to_bool()
     } else {
@@ -2103,14 +2111,35 @@ fn check_insecure_home<C: FeedContext>(ctx: &mut C) -> Result<(), FeedError> {
         )
         .to_bool()
     };
-    if should {
-        return unsupported("insecure home URL replacement");
+    if !should {
+        return Ok(content);
     }
-    Ok(())
+    Ok(insecure_urls_to_https(&content, &home))
+}
+/// wp_parse_url( $url, PHP_URL_HOST ) of an absolute home or site URL.
+fn url_host(url: &[u8]) -> &[u8] {
+    let rest = wprs_php::find_bytes(url, b"://").map_or(url, |at| &url[at + 3..]);
+    let end = rest
+        .iter()
+        .position(|c| matches!(c, b'/' | b'?' | b'#' | b':'))
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+/// The str_replace() of wp_replace_insecure_home_url(): the http version of
+/// the home URL becomes https, also where its slashes are escaped.
+fn insecure_urls_to_https(content: &[u8], home: &[u8]) -> Vec<u8> {
+    // home_url( '', 'https' ).
+    let https_url = match home.strip_prefix(b"http://") {
+        Some(rest) => [b"https://".as_slice(), rest].concat(),
+        None => home.to_vec(),
+    };
+    let http_url = replace(&https_url, b"https://", b"http://");
+    let escape = |url: &[u8]| replace(url, b"/", b"\\/");
+    let out = replace(content, &http_url, &https_url);
+    replace(&out, &escape(&http_url), &escape(&https_url))
 }
 fn insecure_home_cb<C: FeedContext>(ctx: &mut C, a: &[Value]) -> Result<Value, FeedError> {
-    check_insecure_home(ctx)?;
-    Ok(text(&arg(a)))
+    Ok(text(&replace_insecure_home_url(ctx, arg(a))?))
 }
 #[path = "shortcodes.rs"]
 pub mod shortcodes;
@@ -2971,6 +3000,29 @@ pub fn register_defaults<C: FeedContext + 'static>(registry: &mut Registry<C>) {
         2,
         close_comments_cb::<C>,
     );
+}
+
+#[cfg(test)]
+mod insecure_home_url_tests {
+    use super::{insecure_urls_to_https, url_host};
+
+    #[test]
+    fn replaces_plain_and_escaped_http_home_urls_only() {
+        let out = insecure_urls_to_https(
+            br#"<a href="http://a.test/x">x</a> {"u":"http:\/\/a.test\/y"} http://b.test/ https://a.test/"#,
+            b"https://a.test",
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            r#"<a href="https://a.test/x">x</a> {"u":"https:\/\/a.test\/y"} http://b.test/ https://a.test/"#
+        );
+    }
+
+    #[test]
+    fn hosts_ignore_scheme_port_and_path() {
+        assert_eq!(url_host(b"https://a.test:8443/blog"), b"a.test");
+        assert_eq!(url_host(b"https://a.test"), b"a.test");
+    }
 }
 
 #[cfg(test)]
