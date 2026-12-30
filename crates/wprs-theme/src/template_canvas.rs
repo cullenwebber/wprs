@@ -2995,7 +2995,8 @@ pub fn render_embed<C: ThemeContext>(ctx: &mut C, main: &WpQuery) -> Result<Vec<
     // embed_footer: print_embed_sharing_dialog, print_embed_scripts, then
     // wp_print_footer_scripts (late styles and the emoji detection script).
     let suffix = format!("{id}-{}", random_u32());
-    let embed_html = post_embed_html(ctx, &permalink, &post_title, 600, 400)?;
+    let embed_url = get_post_embed_url(ctx, &post)?;
+    let embed_html = post_embed_html_with_url(ctx, &permalink, &embed_url, &post_title, 600, 400)?;
     let embed_html = String::from_utf8_lossy(&embed_html)
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -3184,37 +3185,7 @@ pub fn post_embed_html_for<C: ThemeContext>(
     post_embed_html_with_url(ctx, &permalink, &embed_url, &title, width, height)
 }
 
-/// get_post_embed_html( $width, $height, $post ) with plain permalinks.
-fn post_embed_html<C: ThemeContext>(
-    ctx: &mut C,
-    permalink: &[u8],
-    title: &[u8],
-    width: i64,
-    height: i64,
-) -> Result<Vec<u8>, ThemeError> {
-    if !option(ctx, "permalink_structure")?.is_empty() {
-        return unsupported("embed URLs with pretty permalinks");
-    }
-    // get_post_embed_url(): add_query_arg( embed=true ) and sanitize_url().
-    let embed_url = wprs_formatting::query_arg::add_query_arg(
-        ctx,
-        &[(b"embed".to_vec(), Value::String(b"true".to_vec()))],
-        permalink,
-    )
-    .map_err(|e| ThemeError::Unsupported(e.0.into()))?;
-    let embed_url = wprs_hooks::apply_filters(
-        ctx,
-        "post_embed_url",
-        Value::String(embed_url),
-        &[Value::Null],
-    )
-    .to_string_bytes();
-    let embed_url = wprs_formatting::url::sanitize_url(ctx, Value::String(embed_url), Value::Null)
-        .map_err(|e| ThemeError::Unsupported(e.to_string()))?
-        .to_string_bytes();
-    post_embed_html_with_url(ctx, permalink, &embed_url, title, width, height)
-}
-
+/// get_post_embed_html( $width, $height, $post ) for an embed URL.
 fn post_embed_html_with_url<C: ThemeContext>(
     ctx: &mut C,
     permalink: &[u8],

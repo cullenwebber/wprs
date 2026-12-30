@@ -4,7 +4,7 @@ use std::fs;
 
 use serde_json::json;
 use wprs_e2e::client::{extract_href_containing, to_request_path};
-use wprs_e2e::harness::WprsSite;
+use wprs_e2e::harness::{SiteOptions, WprsSite};
 use wprs_e2e::{E2eResult, SuiteContext, ensure};
 
 pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
@@ -358,6 +358,31 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
                 .assert_not_contains("SQLITE_SECRET")?
                 .assert_not_contains("TOML_SECRET")?;
         }
+        Ok(())
+    })
+    .await?;
+
+    // Embed pages work with pretty and plain permalinks
+    ctx.check("post_embed_pages", || async {
+        let own = WprsSite::start().await?;
+        own.client()
+            .get("/hello-world/embed/")
+            .await?
+            .assert_status(200)?
+            .assert_contains("wp-embed-share-dialog")?
+            .assert_contains(&format!("{}/hello-world/embed/#?secret=", own.base_url()))?;
+        let plain = WprsSite::start_with(SiteOptions {
+            pretty_permalinks: false,
+            ..SiteOptions::default()
+        })
+        .await?;
+        plain
+            .client()
+            .get("/?p=1&embed=true")
+            .await?
+            .assert_status(200)?
+            .assert_contains("wp-embed-share-dialog")?
+            .assert_contains("embed=true#?secret=")?;
         Ok(())
     })
     .await?;
