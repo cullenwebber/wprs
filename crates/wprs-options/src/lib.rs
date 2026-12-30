@@ -1002,6 +1002,36 @@ pub fn update<C: OptionsWriteContext>(
     Ok(true)
 }
 
+/// default-filters.php hooks wp_update_https_migration_required() to
+/// 'update_option_home'; call this once the home option has changed.
+pub fn update_https_migration_required<C: OptionsWriteContext>(
+    ctx: &mut C,
+    old: &Value,
+    new: &Value,
+) -> Result<(), OptionError> {
+    let installing = ctx.option_flags().installing;
+    let fresh_site = get(ctx, "fresh_site", None)?.to_bool();
+    let old = String::from_utf8_lossy(&old.to_string_bytes()).into_owned();
+    let new = String::from_utf8_lossy(&new.to_string_bytes()).into_owned();
+    match wprs_hooks::core_apis_compat::wp_update_https_migration_required(
+        installing, &old, &new, fresh_site,
+    ) {
+        Some(required) => {
+            update(
+                ctx,
+                "https_migration_required",
+                Value::Bool(required),
+                &Value::Null,
+            )?;
+        }
+        None if !installing => {
+            delete(ctx, "https_migration_required")?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 fn name_bytes(key: &Key) -> Vec<u8> {
     match key {
         Key::Int(number) => number.to_string().into_bytes(),

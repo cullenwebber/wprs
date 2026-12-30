@@ -425,5 +425,77 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // Switching the site address to HTTPS rewrites old http links in content
+    ctx.check("https_switch_rewrites_old_home_links", || async {
+        let mut own = WprsSite::start().await?;
+        let http = own.base_url();
+        let https = http.replacen("http://", "https://", 1);
+        own.wp(&[
+            "post",
+            "create",
+            "--post_status=publish",
+            "--post_name=linked",
+            "--post_title=Linked",
+            &format!("--post_content=<p><a href=\"{http}/about\">about</a></p>"),
+        ])?;
+        own.wp(&["option", "update", "fresh_site", "0"])?;
+        own.wp(&["option", "update", "siteurl", &https])?;
+        own.wp(&["option", "update", "home", &https])?;
+        own.restart().await?;
+        let mut c = own.client();
+        c.get("/linked/")
+            .await?
+            .assert_status(200)?
+            .assert_contains(&format!("{https}/about"))?
+            .assert_not_contains(&format!("{http}/about"))?;
+        c.get("/feed/")
+            .await?
+            .assert_status(200)?
+            .assert_contains(&format!("{https}/about"))?;
+
+        // General Settings records the switch too
+        own.wp(&["option", "update", "home", &http])?;
+        own.wp(&["option", "update", "siteurl", &http])?;
+        own.restart().await?;
+        let flag =
+            "SELECT option_value FROM wp_options WHERE option_name = 'https_migration_required'";
+        ensure!(
+            own.sqlite_query_string(flag)?.is_none(),
+            "https_migration_required should be gone after switching back"
+        );
+        let mut a = own.admin_client().await?;
+        let page = a
+            .get("/wp-admin/options-general.php")
+            .await?
+            .assert_status(200)?
+            .text();
+        let nonce = extract_input_value(&page, "_wpnonce").ok_or("missing options nonce")?;
+        a.post_form(
+            "/wp-admin/options.php",
+            &[
+                ("option_page", "general"),
+                ("action", "update"),
+                ("_wpnonce", &nonce),
+                ("blogname", "WPRS E2E Site"),
+                ("siteurl", &http),
+                ("home", &https),
+                ("new_admin_email", "admin@e2e.test"),
+                ("default_role", "subscriber"),
+                ("timezone_string", "UTC"),
+                ("date_format", "F j, Y"),
+                ("time_format", "g:i a"),
+                ("start_of_week", "1"),
+            ],
+        )
+        .await?
+        .assert_status(302)?;
+        ensure!(
+            own.sqlite_query_string(flag)?.as_deref() == Some("1"),
+            "General Settings did not set https_migration_required"
+        );
+        Ok(())
+    })
+    .await?;
+
     Ok(())
 }
