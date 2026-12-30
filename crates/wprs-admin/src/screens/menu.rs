@@ -65,11 +65,11 @@ impl Menu {
     }
 }
 
-fn number(n: i64) -> Result<String> {
-    if !(0..1000).contains(&n) {
-        return unsupported("number_format_i18n with thousands separators");
-    }
-    Ok(n.to_string())
+/// number_format_i18n( $n ).
+fn number(ctx: &mut Ctx, n: i64) -> String {
+    let formatted =
+        wprs_formatting::numbers::number_format_i18n(ctx, &Value::Int(n), &Value::Int(0));
+    String::from_utf8_lossy(&formatted.to_string_bytes()).into_owned()
 }
 
 /// menu.php's Appearance submenu for a classic theme, with
@@ -226,7 +226,7 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
     } else {
         "update_languages"
     };
-    let total = number(counts.total)?;
+    let total = number(ctx, counts.total);
     m.set_sub(
         "index.php",
         10,
@@ -299,7 +299,7 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
     if admin.can(ctx, "edit_posts")? {
         let p = ctx.table_prefix();
         let moderated = super::page::count_moderated(ctx, &p)?;
-        let n = number(moderated)?;
+        let n = number(ctx, moderated);
         let noun = if moderated == 1 {
             "Comment"
         } else {
@@ -413,7 +413,7 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
         format!(
             "<span class=\"update-plugins count-{}\"><span class=\"theme-count\">{}</span></span>",
             counts.themes,
-            number(counts.themes)?
+            number(ctx, counts.themes)
         )
     } else {
         String::new()
@@ -442,7 +442,7 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
         format!(
             "<span class=\"update-plugins count-{}\"><span class=\"plugin-count\">{}</span></span>",
             counts.plugins,
-            number(counts.plugins)?
+            number(ctx, counts.plugins)
         )
     } else {
         String::new()
@@ -558,7 +558,7 @@ pub fn build(ctx: &mut Ctx, admin: &mut Admin) -> Result<bool> {
         };
         site_health = format!(
             "<span class=\"menu-counter site-health-counter count-{critical}\"><span class=\"count\">{}</span></span>",
-            number(critical)?
+            number(ctx, critical)
         );
     }
     m.set_menu(

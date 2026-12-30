@@ -115,6 +115,33 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // wp-admin stays usable with four-digit counts in the menu
+    ctx.check("admin_menu_with_1000_pending_comments", || async {
+        let own = WprsSite::start().await?;
+        own.sqlite_exec(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO wp_comments (comment_post_ID, comment_author, comment_author_email,
+               comment_author_url, comment_author_IP, comment_date, comment_date_gmt,
+               comment_content, comment_karma, comment_approved, comment_agent, comment_type,
+               comment_parent, user_id)
+             SELECT 1, 'Pending', 'p@e2e.test', '', '127.0.0.1', '2026-01-01 00:00:00',
+               '2026-01-01 00:00:00', 'Pending ' || i, 0, '0', '', 'comment', 0, 0 FROM n",
+        )?;
+        let mut a = own.admin_client().await?;
+        for path in [
+            "/wp-admin/",
+            "/wp-admin/edit-comments.php",
+            "/wp-admin/edit.php",
+            "/wp-admin/options-general.php",
+        ] {
+            a.get(path).await?.assert_status(200)?.assert_contains(
+                "<span class=\"awaiting-mod count-1000\"><span class=\"pending-count\" aria-hidden=\"true\">1,000</span>",
+            )?;
+        }
+        Ok(())
+    })
+    .await?;
+
     // 2. Full CRUD lifecycles via admin forms + nonces
     ctx.check("admin_form_nonce_crud_lifecycles", || async {
         let mut a = site.admin_client().await?;
