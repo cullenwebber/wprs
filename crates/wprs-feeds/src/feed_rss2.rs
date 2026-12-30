@@ -1337,21 +1337,23 @@ fn item<C: FeedContext>(ctx: &mut C, post: &Row) -> Result<Vec<u8>, FeedError> {
     ));
     out.extend(esc_url(ctx, &guid)?);
     out.extend_from_slice(b"</guid>\n\n\t\t");
-    if wprs_options::get(ctx, "rss_use_excerpt", None)?.to_bool() {
-        return unsupported("rss_use_excerpt feeds");
-    }
+    let use_excerpt = wprs_options::get(ctx, "rss_use_excerpt", None)?.to_bool();
     let excerpt = content::the_excerpt_rss(ctx, post)?;
     out.extend_from_slice(b"\t\t\t<description><![CDATA[");
     out.extend(escape_cdata(&excerpt));
-    out.extend_from_slice(b"]]></description>\n\t\t\t\t\t\t\t\t\t\t<content:encoded><![CDATA[");
-    let feed_content = get_the_content_feed(ctx, post, b"rss2")?;
-    if feed_content.is_empty() {
-        let fallback_excerpt = content::the_excerpt_rss(ctx, post)?;
-        out.extend(escape_cdata(&fallback_excerpt));
-    } else {
-        out.extend(escape_cdata(&feed_content));
+    out.extend_from_slice(b"]]></description>\n\t\t");
+    if !use_excerpt {
+        out.extend_from_slice(b"\t\t\t\t\t\t\t\t<content:encoded><![CDATA[");
+        let feed_content = get_the_content_feed(ctx, post, b"rss2")?;
+        if feed_content.is_empty() {
+            let fallback_excerpt = content::the_excerpt_rss(ctx, post)?;
+            out.extend(escape_cdata(&fallback_excerpt));
+        } else {
+            out.extend(escape_cdata(&feed_content));
+        }
+        out.extend_from_slice(b"]]></content:encoded>\n\t\t\t\t\t");
     }
-    out.extend_from_slice(b"]]></content:encoded>\n\t\t\t\t\t\n\t\t");
+    out.extend_from_slice(b"\n\t\t");
     if show_comments {
         let url = crate::permalinks::get_post_comments_feed_link(ctx, post)?;
         out.extend_from_slice(b"\t\t\t<wfw:commentRss>");
