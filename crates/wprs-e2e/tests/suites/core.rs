@@ -200,6 +200,37 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // Comments over 10,000 characters are saved, shown and linkified
+    ctx.check("comments_over_10000_characters", || async {
+        let own = WprsSite::start().await?;
+        let words = format!("{}https://example.com/end", "word ".repeat(2400));
+        let unbroken = "x".repeat(10_001);
+        let mut a = own.admin_client().await?;
+        for comment in [&words, &unbroken] {
+            a.post_form(
+                "/wp-comments-post.php",
+                &[
+                    ("comment_post_ID", "1"),
+                    ("comment", comment.as_str()),
+                    ("comment_parent", "0"),
+                ],
+            )
+            .await?
+            .assert_status(302)?;
+        }
+        own.client()
+            .get("/hello-world/")
+            .await?
+            .assert_status(200)?
+            .assert_contains("<a href=\"https://example.com/end\"")?
+            .assert_contains(&unbroken)?;
+        a.get("/wp-admin/edit-comments.php")
+            .await?
+            .assert_status(200)?;
+        Ok(())
+    })
+    .await?;
+
     // 4. Feeds, Sitemaps, robots.txt, oEmbed
     ctx.check("feeds_sitemaps_robots_oembed", || async {
         let mut c = site.client();

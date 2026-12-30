@@ -1,6 +1,6 @@
 //! formatting.php::make_clickable and its callbacks, with
 //! link-template.php::wp_is_internal_link/wp_internal_hosts.
-use crate::{FeedContext, FeedError, content, unsupported};
+use crate::{FeedContext, FeedError, content};
 use wprs_formatting::url_parse::wp_parse_url;
 use wprs_hooks::apply_filters;
 use wprs_php::Value;
@@ -229,8 +229,16 @@ pub fn make_clickable<C: FeedContext>(ctx: &mut C, text: &[u8]) -> Result<Vec<u8
             r.extend_from_slice(&piece);
             continue;
         }
+        // Long strings might contain expensive edge cases: break them up.
         if piece.len() > 10000 {
-            return unsupported("make_clickable on pieces over 10000 bytes");
+            for chunk in wprs_formatting::strings::split_str_by_whitespace(&piece, 2100) {
+                if chunk.len() > 2101 {
+                    r.extend_from_slice(&chunk);
+                } else {
+                    r.extend(make_clickable(ctx, &chunk)?);
+                }
+            }
+            continue;
         }
         let ret = [b" ".as_slice(), &piece, b" "].concat();
         let ret = replace_with(ctx, URL_CLICKABLE, &ret, url_cb::<C>)?;
