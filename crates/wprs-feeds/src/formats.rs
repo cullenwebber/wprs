@@ -130,9 +130,10 @@ pub fn atom<C: FeedContext>(
     do_action(ctx, "atom_head", &[]);
     take_error(ctx)?;
     out.extend(the_generator_of(ctx, "atom")?);
-    if wprs_options::get(ctx, "site_icon", None)?.to_int() != 0 {
-        return unsupported("Atom site icons");
-    }
+    let icon = ctx.site_icon_url(32)?;
+    out.extend_from_slice(
+        crate::feed_tags_compat::atom_site_icon(Some(&String::from_utf8_lossy(&icon))).as_bytes(),
+    );
     let use_excerpt = wprs_options::get(ctx, "rss_use_excerpt", None)?.to_bool();
     let type_rss = html_type_rss(ctx)?;
     out.extend(each_post(ctx, query, |ctx, post| {
