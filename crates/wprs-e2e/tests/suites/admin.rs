@@ -370,6 +370,37 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // The page chosen as the posts page opens in the block editor with its notice
+    ctx.check("edit_the_posts_page", || async {
+        let mut own = WprsSite::start().await?;
+        let id = own
+            .wp(&[
+                "post",
+                "create",
+                "--post_type=page",
+                "--post_status=publish",
+                "--post_title=Blog",
+                "--porcelain",
+            ])?
+            .trim()
+            .to_string();
+        let edit = format!("/wp-admin/post.php?post={id}&action=edit");
+        let notice = "You are currently editing the page that shows your latest posts.";
+        let mut a = own.admin_client().await?;
+        a.get(&edit)
+            .await?
+            .assert_status(200)?
+            .assert_not_contains(notice)?;
+        own.wp(&["option", "update", "page_for_posts", &id])?;
+        own.restart().await?;
+        a.get(&edit)
+            .await?
+            .assert_status(200)?
+            .assert_contains(notice)?;
+        Ok(())
+    })
+    .await?;
+
     // 4. Media upload via async-upload.php & permanent delete via REST
     ctx.check("media_upload_and_delete", || async {
         let mut a = site.admin_client().await?;
