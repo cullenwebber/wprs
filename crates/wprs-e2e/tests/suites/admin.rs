@@ -263,6 +263,35 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // The block editor opens a page that uses one of the theme's custom templates
+    ctx.check("edit_page_with_custom_template", || async {
+        let mut own = WprsSite::start().await?;
+        let id = own
+            .wp(&[
+                "post",
+                "create",
+                "--post_type=page",
+                "--post_status=publish",
+                "--post_title=Templated",
+                "--porcelain",
+            ])?
+            .trim()
+            .to_string();
+        let mut a = own.admin_client().await?;
+        let edit = format!("/wp-admin/post.php?post={id}&action=edit");
+        a.get(&edit).await?.assert_status(200)?;
+        for template in ["page-no-title", "no-such-template"] {
+            own.wp(&["post", "meta", "update", &id, "_wp_page_template", template])?;
+            own.restart().await?;
+            a.get(&edit)
+                .await?
+                .assert_status(200)?
+                .assert_contains("initializeEditor")?;
+        }
+        Ok(())
+    })
+    .await?;
+
     // 3. admin-ajax.php & admin-post.php
     ctx.check("admin_ajax_and_admin_post", || async {
         let mut a = site.admin_client().await?;
