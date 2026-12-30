@@ -107,6 +107,12 @@ impl wprs_feeds::FeedContext for Ctx {
             }),
         )
     }
+    fn site_icon_url(&mut self, size: i64) -> Result<Vec<u8>, wprs_feeds::FeedError> {
+        wprs_theme::page::site_icon_url(self, size).map_err(|e| match e {
+            wprs_theme::ThemeError::Unsupported(what) => wprs_feeds::FeedError::Unsupported(what),
+            other => wprs_feeds::FeedError::Unsupported(other.to_string()),
+        })
+    }
     fn has_plugin_shortcodes(&self) -> bool {
         self.plugin_extensions.has_shortcodes()
     }

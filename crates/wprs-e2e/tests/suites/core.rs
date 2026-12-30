@@ -249,6 +249,51 @@ pub async fn run(ctx: &SuiteContext) -> E2eResult<()> {
     })
     .await?;
 
+    // A site icon appears in the RSS2 and Atom feeds
+    ctx.check("feeds_with_site_icon", || async {
+        let mut own = WprsSite::start().await?;
+        let mut a = own.admin_client().await?;
+        let nonce = a.fetch_rest_nonce().await?;
+        let png = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+        )
+        .map_err(|e| format!("png: {e}"))?;
+        let media = a
+            .request(
+                "POST",
+                "/wp-json/wp/v2/media",
+                &[
+                    ("X-WP-Nonce", &nonce),
+                    ("Content-Type", "image/png"),
+                    ("Content-Disposition", "attachment; filename=\"icon.png\""),
+                ],
+                &png,
+                true,
+            )
+            .await?;
+        media.assert_status(201)?;
+        let media = media.json()?;
+        let id = media["id"].as_i64().ok_or("missing media id")?.to_string();
+        let url = media["source_url"].as_str().ok_or("missing media url")?;
+        own.wp(&["option", "update", "site_icon", &id])?;
+        own.restart().await?;
+        let mut c = own.client();
+        c.get("/feed/")
+            .await?
+            .assert_status(200)?
+            .assert_contains(&format!(
+                "<image>\n\t<url>{url}</url>\n\t<title>WPRS E2E Site</title>\n\t<link>{}</link>\n\t<width>32</width>\n\t<height>32</height>\n</image>",
+                own.base_url()
+            ))?;
+        c.get("/feed/atom/")
+            .await?
+            .assert_status(200)?
+            .assert_contains(&format!("<icon>{url}</icon>"))?;
+        Ok(())
+    })
+    .await?;
+
     // 5. Static & upload asset serving: ETag/304, gzip/brotli, Range, SVG sandbox CSP, sensitive files blocked
     ctx.check("static_assets_compression_range_svg_and_blocks", || async {
         let uploads = site.root().join("wp-content/uploads");

@@ -185,6 +185,11 @@ pub trait FeedContext:
     fn playlist_shortcode(&mut self, _attr: &PhpArray) -> Option<Result<Vec<u8>, FeedError>> {
         None
     }
+    /// get_site_icon_url( $size ), resolved by the theme layer (its attachment
+    /// helpers live there).
+    fn site_icon_url(&mut self, _size: i64) -> Result<Vec<u8>, FeedError> {
+        Err(FeedError::Unsupported("site icon URLs".into()))
+    }
     /// Whether any active compiled-in plugin registered shortcodes.
     fn has_plugin_shortcodes(&self) -> bool {
         false

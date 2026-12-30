@@ -988,8 +988,27 @@ pub fn render<C: FeedContext>(
     do_action(ctx, "rss2_head", &[]);
     take_error(ctx)?;
     out.extend(the_generator(ctx)?);
-    if wprs_options::get(ctx, "site_icon", None)?.to_int() != 0 {
-        return unsupported("RSS2 site icons");
+    let icon = ctx.site_icon_url(32)?;
+    if !icon.is_empty() {
+        let title = document_title(ctx, query)?;
+        let mut title = bytes(&apply_filters(
+            ctx,
+            "get_wp_title_rss",
+            text(&title),
+            &[text(b"&#8211;")],
+        ));
+        if title.is_empty() || title == b"0" {
+            title = bloginfo_rss(ctx, "name")?;
+        }
+        let link = bloginfo_rss(ctx, "url")?;
+        out.extend_from_slice(
+            crate::feed_tags_compat::rss2_site_icon(
+                Some(&String::from_utf8_lossy(&icon)),
+                &String::from_utf8_lossy(&title),
+                &String::from_utf8_lossy(&link),
+            )
+            .as_bytes(),
+        );
     }
     ctx.feed_state().wp_query = Some(std::sync::Arc::new(query.clone()));
     // The feed query's update_post_caches() primed its posts' terms and authors.
