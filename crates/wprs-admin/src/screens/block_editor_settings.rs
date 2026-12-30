@@ -657,15 +657,13 @@ fn post_content_attributes(ctx: &mut Ctx, post: &Row) -> Result<Option<Value>> {
     )
     .map_err(|e| e.to_string())?;
     let slug = match meta.first() {
-        Some(slug) if !slug.is_empty() && slug != b"default" => {
-            return unsupported("posts with a page template");
-        }
+        Some(slug) if !slug.is_empty() && slug != b"0" && slug != b"default" => lossy(slug),
         _ => {
             // The theme has single and page templates (get_block_templates()).
             if post_type == "page" {
-                "page"
+                "page".to_string()
             } else {
-                "single"
+                "single".to_string()
             }
         }
     };
