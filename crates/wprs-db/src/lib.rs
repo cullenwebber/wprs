@@ -2992,113 +2992,6 @@ fn delete_expired_transient_sql(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn pinned_db_version_matches_reference() {
-        assert_eq!(DB_VERSION, "64486");
-    }
-    #[test]
-    fn server_floor_handles_mariadb_compatibility_prefix() {
-        for version in ["8.0.40", "9.3.0", "10.6.1-MariaDB", "5.5.5-10.11.0-MariaDB"] {
-            assert!(supported_server(version));
-        }
-        for version in ["5.7.44", "10.5.27-MariaDB", "garbage"] {
-            assert!(!supported_server(version));
-        }
-    }
-
-    #[test]
-    fn sql_write_and_dirty_session_classification() {
-        assert!(!sql_may_write("SELECT * FROM wp_posts WHERE ID = 1"));
-        assert!(!sql_may_write("  /* comment */ SELECT 1"));
-        assert!(!sql_may_write("SHOW FULL TABLES"));
-        assert!(!sql_may_write("SET NAMES 'utf8mb4'"));
-        assert!(sql_may_write(
-            "INSERT INTO wp_posts (post_title) VALUES ('hi')"
-        ));
-        assert!(sql_may_write("UPDATE wp_options SET option_value = 'x'"));
-        assert!(sql_may_write(
-            "DELETE FROM wp_comments WHERE comment_ID = 5"
-        ));
-        assert!(sql_may_write(
-            "REPLACE INTO wp_options VALUES (1, 'a', 'b', 'on')"
-        ));
-        assert!(sql_may_write("TRUNCATE TABLE wp_posts"));
-
-        assert!(!sql_may_dirty_session(
-            "SELECT * FROM wp_users WHERE user_email = 'alice@example.test'"
-        ));
-        assert!(!sql_may_dirty_session(
-            "UPDATE wp_posts SET post_title = 'ok' WHERE ID = 1"
-        ));
-        assert!(sql_may_dirty_session("SET @wprs_request_probe = 1"));
-        assert!(sql_may_dirty_session("SET NAMES latin1"));
-        assert!(sql_may_dirty_session(
-            "SET SESSION sql_mode = 'STRICT_ALL_TABLES'"
-        ));
-        assert!(sql_may_dirty_session(
-            "CREATE TEMPORARY TABLE `t` LIKE `wp_options`"
-        ));
-        assert!(sql_may_dirty_session("SELECT @x := 1"));
-        assert!(sql_may_dirty_session("SELECT GET_LOCK('a', 0)"));
-        assert!(sql_may_dirty_session("START TRANSACTION"));
-    }
-
-    #[test]
-    fn rewrite_global_tables_isolates_subsite_and_preserves_literals() {
-        let q1 = "SELECT * FROM wp_users WHERE ID = 1";
-        assert_eq!(rewrite_global_tables(q1, "wp_", "wp_").as_ref(), q1);
-
-        let q2 = "SELECT u.ID, m.meta_value FROM wp_2_users u \
-                  JOIN `wp_2_usermeta` m ON u.ID = m.user_id \
-                  WHERE m.meta_key = 'wp_2_capabilities' AND u.display_name = 'wp_2_users ü عربى'";
-        let expected = "SELECT u.ID, m.meta_value FROM wp_users u \
-                        JOIN `wp_usermeta` m ON u.ID = m.user_id \
-                        WHERE m.meta_key = 'wp_2_capabilities' AND u.display_name = 'wp_2_users ü عربى'";
-        assert_eq!(rewrite_global_tables(q2, "wp_2_", "wp_").as_ref(), expected);
-
-        let q3 = "SELECT * FROM wp_2_posts p JOIN wp_2_blogs b ON b.blog_id = 2";
-        assert_eq!(
-            rewrite_global_tables(q3, "wp_2_", "wp_").as_ref(),
-            "SELECT * FROM wp_2_posts p JOIN wp_blogs b ON b.blog_id = 2"
-        );
-
-        let q4 = "SELECT * FROM wp_2_sitemeta WHERE meta_key = 'site_admins'";
-        assert_eq!(
-            rewrite_global_tables(q4, "wp_2_", "wp_").as_ref(),
-            "SELECT * FROM wp_sitemeta WHERE meta_key = 'site_admins'"
-        );
-    }
-
-    #[test]
-    fn multisite_and_blog_schema_generators_match_counts() {
-        let blog = schema::blog_tables("wp_2_", "utf8mb4", "utf8mb4_unicode_ci").unwrap();
-        assert_eq!(blog.len(), 10);
-        assert!(
-            blog.iter()
-                .any(|s| s.starts_with("CREATE TABLE `wp_2_posts`"))
-        );
-        assert!(
-            blog.iter()
-                .any(|s| s.starts_with("CREATE TABLE `wp_2_options`"))
-        );
-        assert!(!blog.iter().any(|s| s.contains("`wp_2_users`")));
-        assert!(!blog.iter().any(|s| s.contains("`wp_2_usermeta`")));
-
-        let ms = schema::multisite_global_tables("wp_", "utf8mb4", "utf8mb4_unicode_ci").unwrap();
-        assert_eq!(ms.len(), 6);
-        for tbl in schema::MS_GLOBAL_TABLES {
-            assert!(
-                ms.iter()
-                    .any(|s| s.starts_with(&format!("CREATE TABLE `wp_{tbl}`"))),
-                "missing table {tbl}"
-            );
-        }
-    }
-}
-
 /// A bound wpdb field value: `%s` bytes or `%d` integer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -3558,4 +3451,111 @@ fn split_invalid_literals(sql: &[u8]) -> (String, Vec<Vec<u8>>) {
         }
     }
     (String::from_utf8_lossy(&text).into_owned(), params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinned_db_version_matches_reference() {
+        assert_eq!(DB_VERSION, "64486");
+    }
+    #[test]
+    fn server_floor_handles_mariadb_compatibility_prefix() {
+        for version in ["8.0.40", "9.3.0", "10.6.1-MariaDB", "5.5.5-10.11.0-MariaDB"] {
+            assert!(supported_server(version));
+        }
+        for version in ["5.7.44", "10.5.27-MariaDB", "garbage"] {
+            assert!(!supported_server(version));
+        }
+    }
+
+    #[test]
+    fn sql_write_and_dirty_session_classification() {
+        assert!(!sql_may_write("SELECT * FROM wp_posts WHERE ID = 1"));
+        assert!(!sql_may_write("  /* comment */ SELECT 1"));
+        assert!(!sql_may_write("SHOW FULL TABLES"));
+        assert!(!sql_may_write("SET NAMES 'utf8mb4'"));
+        assert!(sql_may_write(
+            "INSERT INTO wp_posts (post_title) VALUES ('hi')"
+        ));
+        assert!(sql_may_write("UPDATE wp_options SET option_value = 'x'"));
+        assert!(sql_may_write(
+            "DELETE FROM wp_comments WHERE comment_ID = 5"
+        ));
+        assert!(sql_may_write(
+            "REPLACE INTO wp_options VALUES (1, 'a', 'b', 'on')"
+        ));
+        assert!(sql_may_write("TRUNCATE TABLE wp_posts"));
+
+        assert!(!sql_may_dirty_session(
+            "SELECT * FROM wp_users WHERE user_email = 'alice@example.test'"
+        ));
+        assert!(!sql_may_dirty_session(
+            "UPDATE wp_posts SET post_title = 'ok' WHERE ID = 1"
+        ));
+        assert!(sql_may_dirty_session("SET @wprs_request_probe = 1"));
+        assert!(sql_may_dirty_session("SET NAMES latin1"));
+        assert!(sql_may_dirty_session(
+            "SET SESSION sql_mode = 'STRICT_ALL_TABLES'"
+        ));
+        assert!(sql_may_dirty_session(
+            "CREATE TEMPORARY TABLE `t` LIKE `wp_options`"
+        ));
+        assert!(sql_may_dirty_session("SELECT @x := 1"));
+        assert!(sql_may_dirty_session("SELECT GET_LOCK('a', 0)"));
+        assert!(sql_may_dirty_session("START TRANSACTION"));
+    }
+
+    #[test]
+    fn rewrite_global_tables_isolates_subsite_and_preserves_literals() {
+        let q1 = "SELECT * FROM wp_users WHERE ID = 1";
+        assert_eq!(rewrite_global_tables(q1, "wp_", "wp_").as_ref(), q1);
+
+        let q2 = "SELECT u.ID, m.meta_value FROM wp_2_users u \
+                  JOIN `wp_2_usermeta` m ON u.ID = m.user_id \
+                  WHERE m.meta_key = 'wp_2_capabilities' AND u.display_name = 'wp_2_users ü عربى'";
+        let expected = "SELECT u.ID, m.meta_value FROM wp_users u \
+                        JOIN `wp_usermeta` m ON u.ID = m.user_id \
+                        WHERE m.meta_key = 'wp_2_capabilities' AND u.display_name = 'wp_2_users ü عربى'";
+        assert_eq!(rewrite_global_tables(q2, "wp_2_", "wp_").as_ref(), expected);
+
+        let q3 = "SELECT * FROM wp_2_posts p JOIN wp_2_blogs b ON b.blog_id = 2";
+        assert_eq!(
+            rewrite_global_tables(q3, "wp_2_", "wp_").as_ref(),
+            "SELECT * FROM wp_2_posts p JOIN wp_blogs b ON b.blog_id = 2"
+        );
+
+        let q4 = "SELECT * FROM wp_2_sitemeta WHERE meta_key = 'site_admins'";
+        assert_eq!(
+            rewrite_global_tables(q4, "wp_2_", "wp_").as_ref(),
+            "SELECT * FROM wp_sitemeta WHERE meta_key = 'site_admins'"
+        );
+    }
+
+    #[test]
+    fn multisite_and_blog_schema_generators_match_counts() {
+        let blog = schema::blog_tables("wp_2_", "utf8mb4", "utf8mb4_unicode_ci").unwrap();
+        assert_eq!(blog.len(), 10);
+        assert!(
+            blog.iter()
+                .any(|s| s.starts_with("CREATE TABLE `wp_2_posts`"))
+        );
+        assert!(
+            blog.iter()
+                .any(|s| s.starts_with("CREATE TABLE `wp_2_options`"))
+        );
+        assert!(!blog.iter().any(|s| s.contains("`wp_2_users`")));
+        assert!(!blog.iter().any(|s| s.contains("`wp_2_usermeta`")));
+
+        let ms = schema::multisite_global_tables("wp_", "utf8mb4", "utf8mb4_unicode_ci").unwrap();
+        assert_eq!(ms.len(), 6);
+        for tbl in schema::MS_GLOBAL_TABLES {
+            assert!(
+                ms.iter()
+                    .any(|s| s.starts_with(&format!("CREATE TABLE `wp_{tbl}`"))),
+                "missing table {tbl}"
+            );
+        }
+    }
 }

@@ -368,7 +368,7 @@ pub fn maybe_disable_automattic_widgets<C: UpgradeDbContext>(
     let mut found_idx: Option<usize> = None;
     for (idx, (_, val)) in arr.iter().enumerate() {
         let bytes = val.to_string_bytes();
-        let trimmed = bytes.as_slice().trim_ascii_end();
+        let trimmed = bytes.trim_ascii_end();
         let base = trimmed
             .rsplit(|&b| b == b'/' || b == b'\\')
             .next()
