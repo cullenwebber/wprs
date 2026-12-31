@@ -1227,7 +1227,7 @@ pub fn wp_widget_rss_form<C: wprs_formatting::url::UrlContext + EscapeContext>(
     let (summary, author, date) = (flag("show_summary"), flag("show_author"), flag("show_date"));
     let mut out: Vec<u8> = Vec::new();
     let mut put = |s: &[u8]| out.extend_from_slice(s);
-    if args.get_bytes(b"error").is_some_and(&truthy) {
+    if args.get_bytes(b"error").is_some_and(truthy) {
         let error = args
             .get_bytes(b"error")
             .map(Value::to_string_bytes)

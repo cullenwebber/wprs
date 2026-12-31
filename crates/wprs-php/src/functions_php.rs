@@ -1718,7 +1718,7 @@ pub fn xmlrpc_removepostdata(content: &[u8]) -> Vec<u8> {
     let step1 = crate::pcre::preg_replace(br"/<title>(.+?)<\/title>/si", b"", content, None)
         .map_or_else(|_| content.to_vec(), |(out, _)| out);
     let step2 = crate::pcre::preg_replace(br"/<category>(.+?)<\/category>/si", b"", &step1, None)
-        .map_or_else(|_| step1, |(out, _)| out);
+        .map_or(step1, |(out, _)| out);
     trim_default(&step2).to_vec()
 }
 

@@ -44,73 +44,6 @@ fn accept_may_select_json_or_xml(accept: &[u8]) -> bool {
     XML.iter().any(|t| contains(t)) || accept.to_ascii_lowercase().windows(4).any(|w| w == b"json")
 }
 
-#[cfg(test)]
-mod accept_tests {
-    use super::accept_may_select_json_or_xml as f;
-
-    #[test]
-    fn browser_accept_headers_are_html() {
-        assert!(!f(
-            b"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-        ));
-        assert!(!f(b"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"));
-        assert!(!f(b"*/*"));
-    }
-
-    #[test]
-    fn json_and_wp_xml_types_are_refused() {
-        assert!(f(b"application/json"));
-        assert!(f(b"application/ld+json"));
-        assert!(f(b"text/xml"));
-        assert!(f(b"application/rss+xml"));
-        assert!(f(b"application/xml+oembed"));
-    }
-
-    #[test]
-    fn sanitize_redirect_handles_spaces_utf8_and_crlf() {
-        assert_eq!(
-            super::sanitize_redirect(b"https://example.com/hello world?a=1%0d%0ab=2"),
-            b"https://example.com/hello%20world?a=1b=2"
-        );
-        assert_eq!(
-            super::sanitize_redirect("https://example.com/café".as_bytes()),
-            b"https://example.com/caf%C3%A9"
-        );
-        assert_eq!(
-            super::validate_redirect_sanitized(" /日本語 ".as_bytes()),
-            Some(b"/%E6%97%A5%E6%9C%AC%E8%AA%9E".to_vec())
-        );
-    }
-
-    #[test]
-    fn form_parsers_handle_extra_and_array_fields() {
-        use wprs_php::{Key, Value};
-        let parsed = super::parse_form_urlencoded_flat(
-            b"log=admin&pwd=secret&extra_ext=1&arr[]=one&arr[]=two",
-        );
-        assert_eq!(
-            parsed.get(&Key::from_bytes(b"log".to_vec())),
-            Some(&Value::String(b"admin".to_vec()))
-        );
-        assert_eq!(
-            parsed.get(&Key::from_bytes(b"extra_ext".to_vec())),
-            Some(&Value::String(b"1".to_vec()))
-        );
-
-        let body = b"--B123\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\nHello world\r\n--B123\r\nContent-Disposition: form-data; name=\"comment_post_ID\"\r\n\r\n42\r\n--B123--\r\n";
-        let mp =
-            super::parse_multipart_form_fields(body, Some(b"multipart/form-data; boundary=B123"));
-        assert_eq!(
-            mp.get(&Key::from_bytes(b"comment".to_vec())),
-            Some(&Value::String(b"Hello world".to_vec()))
-        );
-        assert_eq!(
-            mp.get(&Key::from_bytes(b"comment_post_ID".to_vec())),
-            Some(&Value::String(b"42".to_vec()))
-        );
-    }
-}
-
 fn text(value: &[u8]) -> Value {
     Value::String(value.to_vec())
 }
@@ -3242,4 +3175,71 @@ pub(crate) fn die_page(
         headers,
         body: page.out,
     })
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use super::accept_may_select_json_or_xml as f;
+
+    #[test]
+    fn browser_accept_headers_are_html() {
+        assert!(!f(
+            b"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        ));
+        assert!(!f(b"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"));
+        assert!(!f(b"*/*"));
+    }
+
+    #[test]
+    fn json_and_wp_xml_types_are_refused() {
+        assert!(f(b"application/json"));
+        assert!(f(b"application/ld+json"));
+        assert!(f(b"text/xml"));
+        assert!(f(b"application/rss+xml"));
+        assert!(f(b"application/xml+oembed"));
+    }
+
+    #[test]
+    fn sanitize_redirect_handles_spaces_utf8_and_crlf() {
+        assert_eq!(
+            super::sanitize_redirect(b"https://example.com/hello world?a=1%0d%0ab=2"),
+            b"https://example.com/hello%20world?a=1b=2"
+        );
+        assert_eq!(
+            super::sanitize_redirect("https://example.com/café".as_bytes()),
+            b"https://example.com/caf%C3%A9"
+        );
+        assert_eq!(
+            super::validate_redirect_sanitized(" /日本語 ".as_bytes()),
+            Some(b"/%E6%97%A5%E6%9C%AC%E8%AA%9E".to_vec())
+        );
+    }
+
+    #[test]
+    fn form_parsers_handle_extra_and_array_fields() {
+        use wprs_php::{Key, Value};
+        let parsed = super::parse_form_urlencoded_flat(
+            b"log=admin&pwd=secret&extra_ext=1&arr[]=one&arr[]=two",
+        );
+        assert_eq!(
+            parsed.get(&Key::from_bytes(b"log".to_vec())),
+            Some(&Value::String(b"admin".to_vec()))
+        );
+        assert_eq!(
+            parsed.get(&Key::from_bytes(b"extra_ext".to_vec())),
+            Some(&Value::String(b"1".to_vec()))
+        );
+
+        let body = b"--B123\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\nHello world\r\n--B123\r\nContent-Disposition: form-data; name=\"comment_post_ID\"\r\n\r\n42\r\n--B123--\r\n";
+        let mp =
+            super::parse_multipart_form_fields(body, Some(b"multipart/form-data; boundary=B123"));
+        assert_eq!(
+            mp.get(&Key::from_bytes(b"comment".to_vec())),
+            Some(&Value::String(b"Hello world".to_vec()))
+        );
+        assert_eq!(
+            mp.get(&Key::from_bytes(b"comment_post_ID".to_vec())),
+            Some(&Value::String(b"42".to_vec()))
+        );
+    }
 }
